@@ -1,0 +1,61 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "shell-v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Verify tag matches package.json
+        run: |
+          version="$(python3 -c 'import json;print(json.load(open("package.json"))["version"])')"
+          test "shell-v${version}" = "${GITHUB_REF_NAME}" || {
+            echo "tag ${GITHUB_REF_NAME} does not match package.json ${version}" >&2
+            exit 1
+          }
+
+      - name: Package bundle
+        env:
+          SOURCE_DATE_EPOCH: "0"
+        run: python3 scripts/package.py
+
+      - name: Sign manifest
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${MINISIGN_SECRET_KEY:-}" ]]; then
+            echo "MINISIGN_SECRET_KEY is not configured" >&2
+            exit 1
+          fi
+          key="$RUNNER_TEMP/minisign.key"
+          printf '%s' "$MINISIGN_SECRET_KEY" > "$key"
+          chmod 600 "$key"
+          minisign -Sm dist/ORQELLA_SHELL_UPDATE.json \
+            -s "$key" \
+            -t "shell version:$(python3 -c 'import json;print(json.load(open("dist/ORQELLA_SHELL_UPDATE.json"))["version"])')"
+          rm -f "$key"
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            dist/orqella-shell-*.tar.gz \
+            dist/orqella-shell-*.tar.gz.sha256 \
+            dist/ORQELLA_SHELL_UPDATE.json \
+            dist/ORQELLA_SHELL_UPDATE.json.minisig \
+            --title "$GITHUB_REF_NAME" \
+            --notes "Orqella shell ${GITHUB_REF_NAME#shell-v}"

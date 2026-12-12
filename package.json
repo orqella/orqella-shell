@@ -1,0 +1,14 @@
+{
+  "name": "orqella-shell",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The Orqella dashboard shell: static HTML, CSS, and JavaScript served by the daemon on its own origin.",
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "package": "python3 scripts/package.py"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

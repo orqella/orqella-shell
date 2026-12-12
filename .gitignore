@@ -1,0 +1,5 @@
+dist/
+sdk.js
+node_modules/
+.DS_Store
+*.log

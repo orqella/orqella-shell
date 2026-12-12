@@ -1,0 +1,31 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  shell:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Check out the daemon-owned SDK
+        uses: actions/checkout@v4
+        with:
+          repository: orqella/orqella
+          ref: main
+          path: core
+      - name: Syntax check
+        run: |
+          node --check app.js
+          for file in js/*.js; do node --check "$file"; done
+      - name: Unit tests
+        env:
+          ORQELLA_SDK: ${{ github.workspace }}/core/src/assets/sdk.js
+        run: node --test tests/*.test.mjs
+      - name: Package bundle
+        run: python3 scripts/package.py
