@@ -4,6 +4,11 @@ on:
   push:
     tags:
       - "shell-v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing shell-v* tag
+        required: true
 
 permissions:
   contents: write
@@ -13,16 +18,23 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
+      - name: Install minisign
+        run: sudo apt-get update && sudo apt-get install -y minisign
+
       - name: Verify tag matches package.json
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           version="$(python3 -c 'import json;print(json.load(open("package.json"))["version"])')"
-          test "shell-v${version}" = "${GITHUB_REF_NAME}" || {
-            echo "tag ${GITHUB_REF_NAME} does not match package.json ${version}" >&2
+          test "shell-v${version}" = "${TAG}" || {
+            echo "tag ${TAG} does not match package.json ${version}" >&2
             exit 1
           }
 
@@ -52,10 +64,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" \
+          tag="${{ inputs.tag || github.ref_name }}"
+          gh release create "$tag" \
             dist/orqella-shell-*.tar.gz \
             dist/orqella-shell-*.tar.gz.sha256 \
             dist/ORQELLA_SHELL_UPDATE.json \
             dist/ORQELLA_SHELL_UPDATE.json.minisig \
-            --title "$GITHUB_REF_NAME" \
-            --notes "Orqella shell ${GITHUB_REF_NAME#shell-v}"
+            --title "$tag" \
+            --notes "Orqella shell ${tag#shell-v}"
