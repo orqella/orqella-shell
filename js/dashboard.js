@@ -251,21 +251,6 @@
     if (dashboardIdFromView(state.view)) renderDashboard();
   }
 
-  function moveOverviewCardTo(id, targetId) {
-    const profile = activeOverviewProfile();
-    const modules = orderedOverviewModules(
-      state.modules.filter((module) => module.enabled && module.has_overview),
-      profile,
-    );
-    const from = modules.findIndex((module) => module.id === id);
-    const to = modules.findIndex((module) => module.id === targetId);
-    if (from < 0 || to < 0 || from === to) return;
-    const order = modules.map((module) => module.id);
-    order.splice(to, 0, order.splice(from, 1)[0]);
-    profile.order = order;
-    saveOverviewLayout();
-  }
-
   function resetOverviewLayout() {
     const dashboard = activeDashboard();
     if (!dashboard) return;
@@ -299,13 +284,6 @@
   function pageRank(key) {
     const index = state.pageOrder.indexOf(key);
     return index >= 0 ? index : Number.POSITIVE_INFINITY;
-  }
-
-  function orderedPageModules(modules) {
-    return modules
-      .map((module, index) => ({ module, index, rank: pageRank(moduleKey(module)) }))
-      .sort((a, b) => a.rank - b.rank || a.index - b.index)
-      .map((entry) => entry.module);
   }
 
   function orderedPageEntries() {

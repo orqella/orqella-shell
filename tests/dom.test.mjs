@@ -114,9 +114,6 @@ const info = (origin) => ({
     sidecar: { sandbox: true, max_memory_mb: 1024 },
     update: {},
     theme: "nocturne",
-    web: { enabled: false, stun_urls: [] },
-    link: { enabled: false },
-    github: { bridge_url: "" },
     agent: { preset: "opencode", command: "opencode", args: [], env: {}, timeout_secs: 0, viewer: {}, resolved_viewer: {} },
     agent_presets: [],
   },
@@ -1016,35 +1013,6 @@ test("build view renders the prompt form", { skip: domSkip }, async () => {
     await page.waitForSelector("#buildPrompt");
     await page.waitForSelector("#startBuild");
     assert.deepEqual(errors, []);
-  });
-});
-
-test("legacy overview storage is migrated before the first render", { skip: domSkip }, async () => {
-  await withPage(async (page, errors) => {
-    const stored = await page.evaluate(() => ({
-      dashboards: localStorage.getItem("orqella.dashboards.v1"),
-      marker: localStorage.getItem("orqella.migrations.v1"),
-      legacyVisible: localStorage.getItem("orqella.overview.visible"),
-    }));
-    assert.equal(stored.legacyVisible, null);
-    assert.equal(stored.marker.includes('"ecosystemHome":true'), true);
-    if (stored.dashboards) {
-      const parsed = JSON.parse(stored.dashboards);
-      assert.ok(parsed.dashboards.every((dashboard) => dashboard.id !== "overview"));
-    }
-    await page.waitForSelector("#ecosystem");
-    assert.deepEqual(errors, []);
-  }, {
-    dashboardHome: false,
-    dashboards: false,
-    localStorage: {
-      "orqella.dashboards.v1": JSON.stringify({
-        version: 1,
-        dashboards: [{ id: "overview", name: "Overview", visible: { demo: true } }],
-      }),
-      "orqella.overview.visible": JSON.stringify({ demo: true }),
-      "orqella.overview.layout": JSON.stringify({ columns: 2 }),
-    },
   });
 });
 

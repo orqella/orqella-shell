@@ -11,8 +11,9 @@ daemon and served from the daemon's origin.
 - Use theme tokens from `theme.css`; do not hard-code colors.
 - Keep `/assets/...` URLs root-relative. The shell is always served at `/`.
 - `package.json` `version` and `SHELL_VERSION` in `app.js` must match.
-- Treat `/api/v1` as additive-only. Gate new daemon features on
-  `state.info.capabilities` and the `api` range, not on the daemon version.
+- Treat `/api/v1` as additive-only. Gate new daemon features on the
+  `api` range reported by the daemon, not on the daemon version. (The shell does
+  not rely on `state.info.capabilities`; it does not exist.)
 - Run `node --check app.js && for f in js/*.js; do node --check "$f"; done`
   and `node --test tests/*.test.mjs` before committing.
 - Playwright DOM tests need `scripts/fetch-sdk.sh` or `ORQELLA_SDK`.

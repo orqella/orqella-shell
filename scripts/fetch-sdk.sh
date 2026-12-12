@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Fetch the daemon-owned sdk.js at the core commit this shell is pinned to.
+# Fetch the daemon-owned sdk.js for local shell tests.
 #
 # The shell repository does not own sdk.js: the daemon injects it into module
-# documents as a compatibility anchor. Shell tests need it locally.
+# documents as a compatibility anchor. Shell tests need it locally. The ref
+# defaults to main; set ORQELLA_CORE_REF or add a core.ref file to pin one.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

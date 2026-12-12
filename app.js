@@ -174,11 +174,6 @@
     mergeSharedDashboards,
   } = Store;
 
-  // The migration lives in js/migrations.js so it can be unit tested.
-  if (window.OrqellaMigrations) {
-    window.OrqellaMigrations.migrateDashboardStorage(localStorage);
-  }
-
   const initialDashboards = loadDashboards();
   const initialView = loadViewState();
   const initialViewDashboardId = dashboardIdFromView(initialView.view);
@@ -197,8 +192,8 @@
     view: initialView.view,
     module: initialView.module,
     modulePath: initialView.modulePath,
-    // Reported by the active module frame (see web/sdk.js); true until it says
-    // otherwise so a freshly loaded page is refreshable at the top.
+    // Reported by the active module frame (see the daemon's src/assets/sdk.js);
+    // true until it says otherwise so a freshly loaded page is refreshable at the top.
     moduleAtTop: true,
     jobs: [],
     buildEditModule: null,
@@ -2057,8 +2052,8 @@
         && textInputTypes.has(String(active.type || "text").toLowerCase());
     };
     // Module pages are just as refreshable as the home page: the page frame
-    // reports its scroll position (web/sdk.js), and the shell reloads whatever
-    // surface is active.
+    // reports its scroll position (daemon src/assets/sdk.js), and the shell
+    // reloads whatever surface is active.
     const moduleHost = $("moduleHost");
     const moduleActive = () => Boolean(moduleHost && !moduleHost.hidden);
     const refreshable = () => {

@@ -24,8 +24,9 @@ repository:
   `module-bridge.js` — the isolated module-origin transport.
 
 The shell tests load `sdk.js` from `ORQELLA_SDK` (or `../orqella/src/assets/sdk.js`
-in a sibling checkout). Run `scripts/fetch-sdk.sh` to download the pinned SDK
-from the core repository.
+in a sibling checkout). Run `scripts/fetch-sdk.sh` to download it from the core
+repository; it fetches `main` unless `ORQELLA_CORE_REF` or a local `core.ref`
+file names a specific ref.
 
 ## Release contract
 
