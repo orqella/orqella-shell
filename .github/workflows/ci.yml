@@ -24,9 +24,14 @@ jobs:
         run: |
           node --check app.js
           for file in js/*.js; do node --check "$file"; done
-      - name: Unit tests
+      - name: Install Playwright
+        run: |
+          npm install --no-save playwright
+          npx playwright install --with-deps chromium
+      - name: Unit and DOM tests
         env:
           ORQELLA_SDK: ${{ github.workspace }}/core/src/assets/sdk.js
+          ORQELLA_TEST_BROWSER: chromium
         run: node --test tests/*.test.mjs
       - name: Package bundle
         run: python3 scripts/package.py

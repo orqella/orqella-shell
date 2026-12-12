@@ -363,6 +363,33 @@ async function withPage(fn, {
         },
       });
     }
+    if (path === "/api/v1/shell/status") {
+      return route.fulfill({
+        json: {
+          active: {
+            version: "0.1.0",
+            source: "embedded",
+            api_min: "1",
+            api_max: "1",
+            bundled_version: "0.1.0",
+            compatible: true,
+          },
+          update: {
+            checked_at: "2026-01-01T00:00:00Z",
+            latest: "0.1.0",
+            update_available: false,
+            error: null,
+          },
+          config: {
+            auto_check: true,
+            auto_apply: false,
+            repository: "orqella/orqella-shell",
+            public_key_configured: false,
+          },
+        },
+      });
+    }
+    if (path === "/api/v1/shell/peer-status") return route.fulfill({ json: [] });
     if (path === "/api/v1/link") {
       return route.fulfill({
         json: {
@@ -756,14 +783,10 @@ test("settings tabs render and switch", { skip: domSkip }, async () => {
     await page.waitForSelector(".module-index-item");
     assert.match(await page.locator(".module-index-item").first().textContent(), /Demo index/);
     assert.equal(await page.locator("#auditToggle").count(), 1);
-    assert.equal(await page.locator("#linkRefresh").textContent(), "Refresh");
     await page.waitForFunction(() =>
-      document.querySelector("#linkStatusLine")?.textContent === "Not signed in"
+      document.querySelector("#shellStatusLine")?.textContent?.includes("v0.1.0")
     );
-    assert.equal(await page.locator("#linkSignIn").textContent(), "Sign In");
-    assert.equal(await page.locator("#linkSignIn").isVisible(), true);
-    assert.equal(await page.locator("#linkRestart").isVisible(), false);
-    assert.equal(await page.locator("#linkSignOut").isVisible(), false);
+    assert.equal(await page.locator("#shellUpdate").isVisible(), true);
     await page.click("[data-settings-tab='dashboards']");
     await page.waitForSelector("[data-settings-tab='dashboards'].active");
     await page.click("[data-settings-tab='modules']");
@@ -910,21 +933,6 @@ test("theme prompt starts the default agent and applies the result", { skip: dom
     assert.equal(await page.locator("#themeSelect").inputValue(), "custom-moonlit-12345678");
     assert.equal(await page.locator("#themeSelect option:checked").textContent(), "Moonlit");
     assert.equal(await page.locator("#themePrompt").inputValue(), "");
-    assert.deepEqual(errors, []);
-  });
-});
-
-test("link sign-in fallback restores the connected actions", { skip: domSkip }, async () => {
-  await withPage(async (page, errors) => {
-    await page.click("[data-view='settings']");
-    assert.equal(await page.locator("#linkSignIn").isVisible(), true);
-    await page.click("#linkSignIn");
-    await page.waitForSelector("#linkSignIn", { state: "hidden" });
-    assert.match(await page.locator("#linkStatusLine").textContent(), /Connected as test/);
-    assert.equal(await page.locator("#linkRestart").isVisible(), true);
-    assert.equal(await page.locator("#linkSignOut").isVisible(), true);
-    assert.equal(await page.locator("#linkRefresh").isVisible(), true);
-    assert.match(await page.locator("#linkSignInStatus").textContent(), /Signed in/);
     assert.deepEqual(errors, []);
   });
 });
