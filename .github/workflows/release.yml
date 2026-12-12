@@ -98,16 +98,17 @@ jobs:
           out = pathlib.Path(os.environ["RUNNER_TEMP"]) / "minisign.key"
           out.write_bytes(data)
           out.chmod(0o600)
-          first = data.split(b"\n", 1)[0][:64].decode("utf-8", "replace")
+          head = data.split(b"\n", 1)[0]
           print(f"key shape={shape} bytes={len(data)} lines={data.count(b'\n')}")
-          print(f"first line: {first}")
-          if b"public key" in data.split(b"\n", 1)[0]:
-              print("ERROR: this looks like a minisign PUBLIC key, not a secret key", file=os.sys.stderr)
+          if head.startswith(b"untrusted comment: minisign public key"):
+              print(
+                  "ERROR: this is a minisign PUBLIC key, not a secret key",
+                  file=os.sys.stderr,
+              )
           PY
 
       - name: Sign manifest
         env:
-          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
           MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
         run: |
           set -euo pipefail
