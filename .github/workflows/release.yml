@@ -26,7 +26,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install minisign
-        run: sudo apt-get update && sudo apt-get install -y minisign
+        run: sudo apt-get update && sudo apt-get install -y minisign expect
 
       - name: Verify tag matches package.json
         env:
@@ -43,7 +43,7 @@ jobs:
           SOURCE_DATE_EPOCH: "0"
         run: python3 scripts/package.py
 
-      - name: Sign manifest
+      - name: Prepare signing key
         env:
           MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
         run: |
@@ -52,12 +52,74 @@ jobs:
             echo "MINISIGN_SECRET_KEY is not configured" >&2
             exit 1
           fi
+          python3 - <<'PY'
+          import base64
+          import os
+          import pathlib
+
+          raw = os.environ["MINISIGN_SECRET_KEY"]
+          candidate = raw.strip()
+          is_path = False
+          if "\n" not in candidate and len(candidate) < 4096:
+              try:
+                  is_path = pathlib.Path(candidate).is_file()
+              except OSError:
+                  is_path = False
+          if is_path:
+              data = pathlib.Path(candidate).read_bytes()
+              shape = "path"
+          elif "\\n" in raw and "\n" not in raw:
+              data = raw.replace("\\n", "\n").encode()
+              shape = "escaped-newlines"
+          elif raw.lstrip().startswith("untrusted comment:"):
+              data = raw.encode()
+              shape = "key-file"
+          else:
+              try:
+                  data = base64.b64decode(raw, validate=True)
+                  shape = "base64"
+              except Exception:
+                  data = raw.encode()
+                  shape = "raw"
+          if not data.endswith(b"\n"):
+              data += b"\n"
+          out = pathlib.Path(os.environ["RUNNER_TEMP"]) / "minisign.key"
+          out.write_bytes(data)
+          out.chmod(0o600)
+          first = data.split(b"\n", 1)[0][:64].decode("utf-8", "replace")
+          print(f"key shape={shape} bytes={len(data)} lines={data.count(b'\n')}")
+          print(f"first line: {first}")
+          if b"public key" in data.split(b"\n", 1)[0]:
+              print("ERROR: this looks like a minisign PUBLIC key, not a secret key", file=os.sys.stderr)
+          PY
+
+      - name: Sign manifest
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
+        run: |
+          set -euo pipefail
           key="$RUNNER_TEMP/minisign.key"
-          printf '%s' "$MINISIGN_SECRET_KEY" > "$key"
-          chmod 600 "$key"
-          minisign -Sm dist/ORQELLA_SHELL_UPDATE.json \
-            -s "$key" \
-            -t "shell version:$(python3 -c 'import json;print(json.load(open("dist/ORQELLA_SHELL_UPDATE.json"))["version"])')"
+          manifest="dist/ORQELLA_SHELL_UPDATE.json"
+          version="$(python3 -c 'import json;print(json.load(open("dist/ORQELLA_SHELL_UPDATE.json"))["version"])')"
+          comment="shell version:${version}"
+          if [[ -n "${MINISIGN_PASSWORD:-}" ]]; then
+            KEY="$key" MANIFEST="$manifest" COMMENT="$comment" PASS="$MINISIGN_PASSWORD" expect <<'EOF'
+          set timeout 60
+          log_user 0
+          spawn minisign -S -s $env(KEY) -m $env(MANIFEST) -t $env(COMMENT)
+          expect {
+            -re {[Pp]assword:} { send -- "$env(PASS)\r"; exp_continue }
+            eof {}
+            timeout { exit 1 }
+          }
+          catch wait result
+          exit [lindex $result 3]
+          EOF
+          else
+            minisign -S -s "$key" -m "$manifest" -t "$comment"
+          fi
+          test -s "${manifest}.minisig"
           rm -f "$key"
 
       - name: Publish
