@@ -143,11 +143,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           tag="${{ inputs.tag || github.ref_name }}"
-          gh release create "$tag" \
-            dist/orqella-shell-*.tar.gz \
-            dist/orqella-shell-*.tar.gz.sha256 \
-            dist/ORQELLA_SHELL_UPDATE.json \
-            dist/ORQELLA_SHELL_UPDATE.json.minisig \
-            --title "$tag" \
-            --notes "Orqella shell ${tag#shell-v}"
+          files=(
+            dist/orqella-shell-*.tar.gz
+            dist/orqella-shell-*.tar.gz.sha256
+            dist/ORQELLA_SHELL_UPDATE.json
+            dist/ORQELLA_SHELL_UPDATE.json.minisig
+          )
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "${files[@]}" --clobber
+            gh release edit "$tag" --title "$tag" --notes "Orqella shell ${tag#shell-v}"
+          else
+            gh release create "$tag" "${files[@]}" \
+              --title "$tag" \
+              --notes "Orqella shell ${tag#shell-v}"
+          fi
