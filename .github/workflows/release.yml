@@ -56,6 +56,7 @@ jobs:
           import base64
           import os
           import pathlib
+          import re
 
           raw = os.environ["MINISIGN_SECRET_KEY"]
           candidate = raw.strip()
@@ -81,6 +82,17 @@ jobs:
               except Exception:
                   data = raw.encode()
                   shape = "raw"
+          data = data.replace(b"\r\n", b"\n")
+          # A secret pasted into a single-line field arrives as
+          # "untrusted comment: ... <base64>" with a space instead of a
+          # newline. Split it back into the two-line minisign format.
+          if b"\n" not in data:
+              match = re.match(
+                  rb"^(untrusted comment:.*?)\s+([A-Za-z0-9+/=]{40,})$",
+                  data.rstrip(),
+              )
+              if match:
+                  data = match.group(1) + b"\n" + match.group(2) + b"\n"
           if not data.endswith(b"\n"):
               data += b"\n"
           out = pathlib.Path(os.environ["RUNNER_TEMP"]) / "minisign.key"
