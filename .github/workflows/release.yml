@@ -129,7 +129,11 @@ jobs:
           exit [lindex $result 3]
           EOF
           else
-            minisign -S -s "$key" -m "$manifest" -t "$comment"
+            if ! output=$(minisign -S -s "$key" -m "$manifest" -t "$comment" 2>&1); then
+              printf '%s\n' "$output" >&2
+              echo "If this signing key is password-protected, add a MINISIGN_PASSWORD repository secret." >&2
+              exit 1
+            fi
           fi
           test -s "${manifest}.minisig"
           rm -f "$key"
