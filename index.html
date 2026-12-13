@@ -52,6 +52,7 @@
       <section class="content" id="content">
         <div class="core" id="coreView"></div>
         <div class="module-host" id="moduleHost" hidden>
+          <span id="moduleLoading" role="status" hidden></span>
           <iframe id="moduleFrame" title="Module" allow="clipboard-write; fullscreen" allowfullscreen sandbox="allow-scripts allow-forms allow-popups"></iframe>
         </div>
         <div class="app-surface" id="appSurface" hidden>
@@ -68,20 +69,47 @@
   <div class="onboarding" id="onboarding" role="dialog" aria-modal="true" aria-labelledby="welcomeTitle" hidden>
     <div class="onboarding-box">
       <img class="brand-mark" src="/assets/logo.png" alt="" width="44" height="44" aria-hidden="true">
-      <h1 id="welcomeTitle">Welcome to Orqella</h1>
+      <h1 id="welcomeTitle" tabindex="-1">Welcome to Orqella</h1>
       <p class="lede" id="welcomeInventory"></p>
+      <p class="small muted" id="welcomeExample">Try <b>System</b> for live CPU and memory readings. Review its permissions, install it, then open <b>Dashboard</b> to see the card.</p>
       <div class="row wrap welcome-actions">
-        <button class="button" id="openHarness" hidden>Open Agent Harness</button>
-        <button class="button" id="browseApps">Browse apps</button>
-        <button class="button ghost" id="buildApp" hidden>Build an app</button>
-        <button class="button ghost" id="setupAgents">Set up agents</button>
-        <button class="button ghost" id="finishOnboarding">Enter Orqella</button>
+        <button class="button" id="trySystem">Find System</button>
+        <button class="button ghost" id="browseApps">Browse apps</button>
       </div>
-      <div class="onboarding-steps">
-        <div><b>01</b><span>Install an app</span><small>Browse the module catalog and review permissions. No coding agent needed.</small></div>
-        <div><b>02</b><span>Arrange your cards</span><small>Open a dashboard and choose Edit to add or move cards.</small></div>
-        <div><b>03</b><span>Build your own</span><small>Connect a coding agent in Settings → Agents, then describe an app in Build.</small></div>
+      <p class="eyebrow welcome-options">Optional · also in Settings</p>
+      <details class="welcome-choice" id="welcomeRemote">
+        <summary>Use another device <span>Direct over Tailscale</span></summary>
+        <p>Recommended for phone or remote access. Install and sign in to Tailscale on the computer running Orqella, then enable Direct to share this dashboard on your private network.</p>
+        <p id="welcomeAccess"></p>
+        <div class="row wrap">
+          <button class="button small-button" id="enableDirect">Enable Direct</button>
+          <button class="button ghost small-button" id="manageDirect">Direct settings</button>
+        </div>
+        <p role="status" id="welcomeDirectStatus"></p>
+      </details>
+      <details class="welcome-choice" id="welcomeAgents">
+        <summary>Build your own apps <span>Choose a coding agent</span></summary>
+        <p>Describe an app in Build, like a reading list with a progress chart. The agent runs on this computer, can edit files without asking, and may send data to its provider. Sign-in or fees may apply.</p>
+        <div id="welcomeAgentPicker">
+          <div class="row wrap">
+            <select class="field" id="welcomeAgent" aria-label="Coding agent for Build"></select>
+            <button class="button small-button" id="useAgent">Use agent</button>
+          </div>
+          <p id="welcomeAgentHelp"></p>
+        </div>
+        <p role="status" id="welcomeAgentStatus"></p>
+        <div class="row wrap">
+          <button class="button ghost small-button" id="setupAgents">Agent settings</button>
+          <button class="button small-button" id="buildApp" hidden>Build an app</button>
+        </div>
+        <p>Want interactive conversations? Agent Harness is a separate workspace with its own agent choice.</p>
+        <button class="button ghost small-button" id="openHarness">Find Agent Harness</button>
+      </details>
+      <div class="row wrap welcome-actions">
+        <button class="button ghost" id="finishOnboarding">Continue to Home</button>
+        <span class="small muted" id="welcomeProgress" role="status"></span>
       </div>
+      <p id="welcomeError" role="alert" hidden></p>
     </div>
   </div>
 
@@ -119,6 +147,7 @@
   <script src="/assets/js/sync.js?v=20261213-2"></script>
   <script src="/assets/js/persistence.js?v=20261213-1"></script>
   <script src="/assets/js/session.js?v=20261213-1"></script>
+  <script src="/assets/js/onboarding.js?v=20261213-1"></script>
   <script src="/assets/js/dialogs.js?v=20261213-2"></script>
   <script src="/assets/js/module-origins.js?v=20261208-2"></script>
   <script src="/assets/js/frames.js?v=20261203-1"></script>

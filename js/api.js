@@ -30,5 +30,24 @@
     return body;
   }
 
-  global.OrqellaApi = { api };
+  // A stalled inventory read must not block startup or the next refresh
+  // forever. Mutations have separate confirmation and recovery semantics.
+  async function read(path, { signal, ...options } = {}) {
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    if (signal?.aborted) abort();
+    signal?.addEventListener("abort", abort, { once: true });
+    const timeout = setTimeout(abort, 15000);
+    try {
+      return await api(path, { ...options, signal: controller.signal });
+    } catch (error) {
+      if (controller.signal.aborted && !signal?.aborted) throw new Error("Hub request timed out.");
+      throw error;
+    } finally {
+      clearTimeout(timeout);
+      signal?.removeEventListener("abort", abort);
+    }
+  }
+
+  global.OrqellaApi = { api, read };
 })(typeof window !== "undefined" ? window : globalThis);

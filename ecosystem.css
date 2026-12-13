@@ -292,8 +292,9 @@
   display: inline-block;
   width: auto;
   max-width: none;
-  white-space: nowrap;
-  overflow: visible;
+  white-space: pre;
+  height: 0;
+  overflow: hidden;
   -webkit-line-clamp: unset;
 }
 .app-pin {
@@ -538,25 +539,6 @@
 
 .eco[data-room="3"] .pinned-grid { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
 .eco[data-room="3"] .apps { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
-
-.eco[data-wall="true"] .machines {
-  grid-auto-rows: minmax(0, 1fr);
-  align-content: stretch;
-}
-.eco[data-wall="true"] .machine { min-height: 0; }
-.eco[data-wall="true"] .machines .apps {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  scrollbar-width: thin;
-}
-.eco[data-wall="true"] .machines .app-tile { flex: 0 0 auto; }
-.eco[data-wall="true"] .machines .app-open { padding: 7px 8px; }
-.eco[data-wall="true"] .machines .app-mark { width: 27px; height: 27px; }
-.eco[data-wall="true"] .machines .app-icon { width: 17px; height: 17px; }
 
 @media (max-width: 680px) {
   .eco { padding: 12px 12px 10px; gap: 8px; }

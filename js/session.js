@@ -5,10 +5,30 @@
     window.__orqellaSessionReady = false;
     let sessionKind = "local";
 
-    async function sessionStatus() {
-      const response = await fetch("/__orqella/session", { cache: "no-store" });
-      if (!response.ok) throw new Error("Session status unavailable");
-      return response.json();
+    // Keep a lost connection from leaving the client on Checking access
+    // indefinitely. Never retry a credential exchange automatically.
+    async function sessionRequest(endpoint, options) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 15000);
+      try {
+        const response = await fetch(`/__orqella/${endpoint}`, {
+          ...options, cache: "no-store", signal: controller.signal,
+        });
+        const body = await response.json().catch(() => ({}));
+        return { ok: response.ok, body };
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    let checking;
+    function sessionStatus() {
+      // Focus and several simultaneous API 401s can all check the same cookie.
+      checking ??= sessionRequest("session").then(({ ok, body }) => {
+        if (!ok || typeof body?.privileged !== "boolean") throw new Error("Session status unavailable");
+        return body;
+      }).finally(() => { checking = null; });
+      return checking;
     }
 
     async function bootstrapSession() {
@@ -29,16 +49,15 @@
         if (status.privileged === true) return true;
         if (!nativeCode && !token && !remote) return false;
         const endpoint = nativeCode ? "native-session" : token ? "bootstrap" : "tailnet-session";
-        const response = await fetch(`/__orqella/${endpoint}`, {
+        const response = await sessionRequest(endpoint, {
           method: "POST",
-          cache: "no-store",
           headers: token && !nativeCode
             ? { "X-Orqella-Bootstrap": token }
             : { "Content-Type": "application/json", "X-Orqella": "1" },
           body: nativeCode ? JSON.stringify({ code: nativeCode }) : undefined,
         });
         if (!response.ok) {
-          window.__orqellaSessionError = await response.json().catch(() => ({}));
+          window.__orqellaSessionError = response.body;
           return false;
         }
         // A gateway or a browser blocking cookies may discard Set-Cookie.

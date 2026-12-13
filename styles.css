@@ -259,6 +259,20 @@ a { color: inherit; }
 .content { flex: 1; min-height: 0; position: relative; overflow: hidden; }
 .core { height: 100%; overflow: auto; padding: 30px 34px 46px; }
 .module-host, .app-surface { position: absolute; inset: 0; background: var(--bg); }
+#moduleLoading {
+  position: absolute;
+  inset: 12px 12px auto auto;
+  z-index: 1;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--ink);
+  font-size: 12px;
+  pointer-events: none;
+  animation: module-loading 100ms 150ms backwards;
+}
+@keyframes module-loading { from { opacity: 0; } }
+#nodeButton[aria-busy=true] { cursor: progress; color: var(--mint); }
 .module-host iframe, .app-surface iframe { width: 100%; height: 100%; border: 0; display: block; background: transparent; }
 .app-surface { display: flex; flex-direction: column; }
 .app-surface iframe { flex: 1; min-height: 0; transition: opacity 140ms ease; }
@@ -421,6 +435,13 @@ label.form-label { display: block; color: var(--muted); font-size: 11px; margin-
 }
 .settings-tab:hover { color: var(--ink); background: var(--hover); }
 .settings-tab.active { color: var(--ink); background: var(--accent-soft); }
+.settings-jumps { display: flex; flex-wrap: wrap; gap: 6px; }
+.settings-jumps .button { min-height: 32px; }
+#generalPanel { overflow-wrap: anywhere; }
+#generalPanel .settings-section, #changeHistory { scroll-margin-top: 12px; }
+#changeHistory:empty { display: none; }
+.settings-section-head { flex-wrap: wrap; }
+.settings-section-head h2:focus-visible { outline: 2px solid var(--focus-border); outline-offset: 3px; }
 .tab-count { min-width: 14px; height: 14px; border-radius: 99px; background: var(--amber); color: var(--badge-ink); font-size: 9px; display: grid; place-items: center; padding: 0 3px; }
 .settings-module-picker { display: flex; align-items: center; gap: 12px; }
 .settings-module-picker .form-label { margin: 0; white-space: nowrap; }
@@ -634,6 +655,7 @@ label.form-label { display: block; color: var(--muted); font-size: 11px; margin-
 .overview-stack {
   max-width: none;
   overflow-x: clip;
+  overflow-anchor: none;
 }
 .overview-grid {
   position: relative;
@@ -745,28 +767,26 @@ label.form-label { display: block; color: var(--muted); font-size: 11px; margin-
   position: fixed;
   z-index: 80;
   pointer-events: none;
-  opacity: .94;
+  opacity: .88;
   border-color: var(--mint);
+  background: var(--accent-faint);
   box-shadow: var(--shadow);
-  transform: rotate(-.35deg) scale(1.01);
+  will-change: transform;
   overflow: hidden;
 }
-.overview-drag-clone iframe { display: none; }
 .overview-drop-preview {
   position: absolute;
+  top: 0;
+  left: 0;
   z-index: 4;
   border: 2px dashed var(--mint);
   border-radius: var(--radius);
   background: var(--accent-faint);
   pointer-events: none;
-  transition: left .06s, top .06s, width .06s, height .06s;
-}
-.overview-drop-preview.is-invalid {
-  border-color: var(--red);
-  background: color-mix(in srgb, var(--red) 8%, transparent);
 }
 .overview-drop-line {
   position: absolute;
+  top: 0;
   z-index: 5;
   left: 0;
   right: 0;
@@ -957,7 +977,9 @@ label.form-label { display: block; color: var(--muted); font-size: 11px; margin-
   .overview-columns { display: none; }
   .overview-grid { grid-template-columns: 1fr; }
   .overview-card { grid-column: 1 / -1; grid-row: auto / span var(--overview-card-height, 3); }
-  .overview-resize-handle { width: 34px; height: 34px; font-size: 18px; }
+  .overview-card.is-editing .overview-card-head, .overview-drag-clone .overview-card-head { padding: 4px 8px; }
+  .overview-drag-handle { width: 36px; height: 36px; font-size: 18px; }
+  .overview-resize-handle { width: 40px; height: 40px; font-size: 18px; cursor: ns-resize; }
   .mobile-menu-button { display: grid; width: 44px; height: 44px; font-size: 18px; }
   .mobile-menu {
     display: block;
@@ -979,7 +1001,7 @@ label.form-label { display: block; color: var(--muted); font-size: 11px; margin-
   .mobile-menu .nav-item { width: 100%; padding: 10px 12px; gap: 12px; font-size: 14px; }
   .mobile-menu .nav-item span:not(.nav-glyph):not(.page-drag-handle) { display: inline; }
   .mobile-menu .nav-label { display: inline; }
-  .mobile-menu .nav-item .page-drag-handle { display: grid; margin-left: auto; }
+  .mobile-menu .nav-item .page-drag-handle { display: grid; margin: -6px -6px -6px auto; width: 36px; height: 36px; flex-basis: 36px; font-size: 18px; }
   .mobile-menu-section + .mobile-menu-section { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line-soft); }
   .mobile-menu-heading { margin: 2px 10px 6px; color: var(--muted-2); font-size: 10px; letter-spacing: .14em; text-transform: uppercase; }
   .main { flex: 1 1 auto; min-height: 0; min-width: 0; }
@@ -1017,11 +1039,15 @@ label.form-label { display: block; color: var(--muted); font-size: 11px; margin-
 .onboarding-box { width: min(620px, 100%); max-height: calc(var(--app-height, 100dvh) - 40px); overflow-y: auto; border: 1px solid var(--line); border-radius: 22px; padding: clamp(24px, 5vw, 42px); background: linear-gradient(145deg, var(--panel-2), var(--panel)); box-shadow: var(--shadow); }
 .onboarding-box > .brand-mark { width: 44px; height: 44px; margin-bottom: 14px; }
 .onboarding-box h1 { font-size: clamp(38px, 7vw, 62px); }
-.onboarding-steps { display: grid; gap: 8px; margin: 24px 0; }
-.onboarding-steps div { display: grid; grid-template-columns: 34px 1fr; gap: 2px 12px; border-top: 1px solid var(--line-soft); padding-top: 10px; }
-.onboarding-steps b { grid-row: span 2; color: var(--mint); font: 11px var(--font-mono); }
-.onboarding-steps span { color: var(--ink); }
-.onboarding-steps small { color: var(--muted); font-size: 11px; }
+.welcome-options { margin: 24px 0 10px; }
+.welcome-choice { border-top: 1px solid var(--line); padding: 14px 0; }
+.welcome-choice summary { cursor: pointer; font-weight: 600; }
+.welcome-choice summary span { display: block; margin: 4px 0 0 18px; color: var(--mint); font-size: 13px; font-weight: 400; }
+.welcome-choice p, #welcomeExample, #welcomeError { margin: 12px 0; font-size: 14px; line-height: 1.5; color: var(--muted); overflow-wrap: anywhere; }
+.welcome-choice p[role="status"]:not(:empty) { color: var(--ink); }
+#welcomeError { color: var(--red); }
+#welcomeAgent { flex: 1 1 180px; min-width: 0; }
+#welcomeTitle:focus { outline: none; }
 
 /* Desktop native fullscreen hides the shell chrome so a module viewer can use
    the whole window. The shell host API sets this class only when the desktop
@@ -1048,7 +1074,9 @@ body:has(> #sessionBanner:not([hidden])) > :not(#sessionBanner) { display: none 
   .onboarding-box { padding: 18px; max-height: calc(var(--app-height, 100dvh) - 24px); }
   .onboarding-box > .brand-mark { width: 30px; height: 30px; margin-bottom: 8px; }
   .onboarding-box .lede { margin: 8px 0; font-size: 14px; }
-  .onboarding-steps { margin: 16px 0 0; }
   #unlockCommand { width: 100%; }
   .launcher-start { padding: 16px; }
 }
+
+.nav-item.page-drop-before { box-shadow: 0 -2px var(--mint); }
+.nav-item.page-drop-after { box-shadow: 0 2px var(--mint); }

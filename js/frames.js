@@ -4,12 +4,14 @@
   let state;
   let $;
   let api;
-  let render;
   let currentNode;
+  let releaseInactiveViews;
+  let appRequest;
+  const bootstrapRequests = new Map();
   const ModuleOrigins = global.OrqellaModuleOrigins;
 
   function install(ctx) {
-    ({ state, $, api, render, currentNode } = ctx);
+    ({ state, $, api, currentNode, releaseInactiveViews } = ctx);
     if (!state.moduleBrokers) state.moduleBrokers = new Map();
   }
 
@@ -79,7 +81,7 @@
     return `${prefix}${inner}`;
   }
 
-  async function fetchModuleDocument(module, surface, path) {
+  async function fetchModuleDocument(module, surface, path, signal) {
     const target = moduleDocumentPath(module, surface, path);
     const prefix = module.remote_node
       ? `/n/${encodeURIComponent(module.remote_node)}/m/${encodeURIComponent(module.id)}`
@@ -92,6 +94,7 @@
       throw new Error("module path left its origin scope");
     }
     const response = await fetch(target, {
+      signal,
       credentials: "same-origin",
       cache: "no-store",
       redirect: "error",
@@ -121,14 +124,19 @@
       : "";
   }
 
-  async function fetchBundleAsset(target) {
+  async function fetchBundleAsset(target, signal) {
     const response = await fetch(target, {
+      signal,
       credentials: "same-origin",
       cache: "no-store",
       redirect: "error",
       headers: { "X-Orqella": "1" },
     });
     if (!response.ok) throw new Error(`asset ${target} failed with HTTP ${response.status}`);
+    if (Number(response.headers.get("content-length")) > 16 * 1024 * 1024) {
+      await response.body?.cancel();
+      throw new Error(`asset ${target} is too large`);
+    }
     const bytes = new Uint8Array(await response.arrayBuffer());
     if (bytes.length > 16 * 1024 * 1024) throw new Error(`asset ${target} is too large`);
     return {
@@ -138,14 +146,10 @@
   }
 
   function assetDataUrl(asset) {
-    let text = "";
-    for (let index = 0; index < asset.bytes.length; index += 0x8000) {
-      text += String.fromCharCode(...asset.bytes.subarray(index, index + 0x8000));
-    }
-    return `data:${asset.type.split(";")[0] || "application/octet-stream"};base64,${btoa(text)}`;
+    return `data:${asset.type.split(";")[0] || "application/octet-stream"};base64,${base64FromBytes(asset.bytes)}`;
   }
 
-  async function inlineCss(css, cssBase, module, depth = 0, seen = new Set()) {
+  async function inlineCss(css, cssBase, module, assetFor, depth = 0, seen = new Set()) {
     let out = String(css || "");
     if (depth > 4) return out;
     const imports = [...out.matchAll(/@import\s+(?:url\(\s*)?(["']?)([^"')\s]+)\1\s*\)?\s*;/gi)];
@@ -154,11 +158,12 @@
       if (!target || seen.has(target)) continue;
       try {
         seen.add(target);
-        const asset = await fetchBundleAsset(target);
+        const asset = await assetFor(target);
         const imported = await inlineCss(
           new TextDecoder().decode(asset.bytes),
           target,
           module,
+          assetFor,
           depth + 1,
           seen,
         );
@@ -170,7 +175,7 @@
       const target = moduleAssetTarget(module, cssBase, match[2]);
       if (!target) continue;
       try {
-        const asset = await fetchBundleAsset(target);
+        const asset = await assetFor(target);
         out = out.replace(match[0], `url("${assetDataUrl(asset)}")`);
       } catch (_) {}
     }
@@ -178,7 +183,8 @@
   }
 
   async function bundleModuleDocument(module, surface, path, options = {}) {
-    let html = await fetchModuleDocument(module, surface, path);
+    const { signal } = options;
+    let html = await fetchModuleDocument(module, surface, path, signal);
     const baseMatch = html.match(/<base\b[^>]*\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*>/i);
     const baseHref = baseMatch?.[1] || baseMatch?.[2]
       || (module.remote_node
@@ -198,11 +204,22 @@
       }
     }
 
-    for (const link of [...doc.querySelectorAll('link[rel~="stylesheet"][href]')]) {
+    // Inline transports used to wait one round trip per asset. Transform
+    // independent nodes in a bounded pool. Nothing executes until serialization,
+    // so replacing in place preserves script and stylesheet order.
+    const pending = new Map();
+    function assetFor(target) {
+      if (!pending.has(target)) {
+        pending.set(target, fetchBundleAsset(target, signal).finally(() => pending.delete(target)));
+      }
+      return pending.get(target);
+    }
+    const tasks = [];
+    for (const link of doc.querySelectorAll('link[rel~="stylesheet"][href]')) {
       const target = moduleAssetTarget(module, baseHref, link.getAttribute("href"));
       if (!target) continue;
-      try {
-        const asset = await fetchBundleAsset(target);
+      tasks.push(async () => {
+        const asset = await assetFor(target);
         const style = doc.createElement("style");
         const media = link.getAttribute("media");
         if (media) style.setAttribute("media", media);
@@ -210,26 +227,28 @@
           new TextDecoder().decode(asset.bytes),
           target,
           module,
+          assetFor,
         );
         link.replaceWith(style);
-      } catch (_) {}
+      });
     }
 
-    for (const style of [...doc.querySelectorAll("style")]) {
-      style.textContent = await inlineCss(style.textContent, baseHref, module);
+    for (const style of doc.querySelectorAll("style")) {
+      tasks.push(async () => {
+        style.textContent = await inlineCss(style.textContent, baseHref, module, assetFor);
+      });
     }
-    for (const element of [...doc.querySelectorAll("[style]")]) {
-      element.setAttribute(
-        "style",
-        await inlineCss(element.getAttribute("style"), baseHref, module),
-      );
+    for (const element of doc.querySelectorAll("[style]")) {
+      tasks.push(async () => {
+        element.setAttribute("style", await inlineCss(element.getAttribute("style"), baseHref, module, assetFor));
+      });
     }
 
-    for (const script of [...doc.querySelectorAll("script[src]")]) {
+    for (const script of doc.querySelectorAll("script[src]")) {
       const target = moduleAssetTarget(module, baseHref, script.getAttribute("src"));
       if (!target) continue;
-      try {
-        const asset = await fetchBundleAsset(target);
+      tasks.push(async () => {
+        const asset = await assetFor(target);
         const replacement = doc.createElement("script");
         for (const attribute of [...script.attributes]) {
           if (["src", "integrity", "crossorigin"].includes(attribute.name.toLowerCase())) continue;
@@ -239,7 +258,7 @@
           .decode(asset.bytes)
           .replace(/<\/(script)/gi, "<\\/$1");
         script.replaceWith(replacement);
-      } catch (_) {}
+      });
     }
 
     const sources = [
@@ -254,29 +273,37 @@
         if (!value) continue;
         const target = moduleAssetTarget(module, baseHref, value);
         if (!target) continue;
-        try {
-          const asset = await fetchBundleAsset(target);
+        tasks.push(async () => {
+          const asset = await assetFor(target);
           element.setAttribute(attribute, assetDataUrl(asset));
-        } catch (_) {}
+        });
       }
     }
 
-    for (const element of [...doc.querySelectorAll("[srcset]")]) {
+    for (const element of doc.querySelectorAll("[srcset]")) {
       const entries = String(element.getAttribute("srcset") || "").split(",").map((entry) => entry.trim()).filter(Boolean);
-      const rewritten = [];
-      for (const entry of entries) {
+      entries.forEach((entry, index) => {
         const [value, descriptor] = entry.split(/\s+/, 2);
         const target = moduleAssetTarget(module, baseHref, value);
-        if (!target) { rewritten.push(entry); continue; }
-        try {
-          const asset = await fetchBundleAsset(target);
-          rewritten.push(`${assetDataUrl(asset)}${descriptor ? ` ${descriptor}` : ""}`);
-        } catch (_) {
-          rewritten.push(entry);
-        }
-      }
-      element.setAttribute("srcset", rewritten.join(", "));
+        if (!target) return;
+        tasks.push(async () => {
+          const asset = await assetFor(target);
+          entries[index] = `${assetDataUrl(asset)}${descriptor ? ` ${descriptor}` : ""}`;
+          element.setAttribute("srcset", entries.join(", "));
+        });
+      });
     }
+
+    let cursor = 0;
+    async function worker() {
+      while (!signal.aborted && cursor < tasks.length) {
+        const task = tasks[cursor++];
+        // Preserve the original reference if an optional asset didn't load.
+        try { await task(); } catch {}
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(4, tasks.length) }, worker));
+    if (signal.aborted) return "";
 
     const serialized = doc.documentElement.outerHTML;
     const escapedBase = baseHref
@@ -314,11 +341,31 @@
     const entry = state.moduleBrokers?.get(key);
     if (!entry) return;
     entry.closed = true;
+    entry.controller.abort();
     for (const socket of entry.sockets?.values() || []) {
       try { socket.close(); } catch (_) {}
     }
     try { entry.port.close(); } catch (_) {}
     state.moduleBrokers.delete(key);
+  }
+
+  function releaseFrame(surface, id) {
+    const key = frameKey(surface, id);
+    if (state.recordings.get(id)?.surface === surface) discardRecording(id);
+    bootstrapRequests.get(key)?.abort();
+    bootstrapRequests.delete(key);
+    closeModuleBroker(surface, id);
+    state.readyFrames.delete(key);
+    state.framePorts.get(key)?.port.close();
+    state.framePorts.delete(key);
+  }
+
+  // Detaching an iframe alone does not close the shell's end of its ports,
+  // in-flight broker requests, or WebSockets. Release them before replacing DOM.
+  function releaseSurface(surface) {
+    const frames = surface === "overview" ? state.overviewFrames : state.settingsFrames;
+    for (const id of frames.keys()) releaseFrame(surface, id);
+    frames.clear();
   }
 
   function frameKey(surface, id) {
@@ -348,10 +395,8 @@
     if (frame.dataset.frameId) {
       const previousSurface = frame.dataset.frameSurface || surface;
       const previousId = frame.dataset.frameId;
-      closeModuleBroker(previousSurface, previousId);
-      state.readyFrames.delete(frameKey(previousSurface, previousId));
+      releaseFrame(previousSurface, previousId);
     }
-    closeModuleBroker(surface, id);
     const nonce = newFrameNonce();
     frame.dataset.frameNonce = nonce;
     frame.dataset.frameSurface = surface;
@@ -377,7 +422,9 @@
   }
 
   function frameNonceMatches(frame, surface, id, nonce) {
-    return Boolean(frame?.dataset.frameNonce) && frame.dataset.frameNonce === nonce;
+    if (!nonce || !frame?.isConnected || frame.dataset.frameNonce !== nonce) return false;
+    if (surface === "page") return frame === $("moduleFrame") && frame.dataset.frameId === id;
+    return (surface === "overview" ? state.overviewFrames : state.settingsFrames).get(id) === frame;
   }
 
   function moduleContext(id, surface) {
@@ -417,6 +464,7 @@
   function sendContextTo(frame, id, surface) {
     if (!frame?.contentWindow || !state.readyFrames.has(frameKey(surface, id))) return;
     const key = frameKey(surface, id);
+    const context = moduleContext(id, surface);
     const nonce = frame.dataset.frameNonce || "";
     let entry = state.framePorts?.get(key);
     if (!entry || entry.nonce !== nonce) {
@@ -425,19 +473,20 @@
       entry = { nonce, port: channel.port1 };
       state.framePorts?.set(key, entry);
       entry.port.onmessage = (event) => {
-        state.frameMessage?.(frame, surface, id, event.data, entry.port);
+        if (state.framePorts.get(key) === entry) state.frameMessage?.(frame, surface, id, event.data, entry.port);
       };
       // The window message carries no token. The private context, including
       // ws_token, only travels over the transferred port so a document that
       // navigates the iframe after the handshake cannot receive it.
-      const publicContext = { ...moduleContext(id, surface), ws_token: "" };
+      const publicContext = { ...context, ws_token: "" };
+      if (publicContext.module) publicContext.module = { ...publicContext.module, ws_token: undefined };
       frame.contentWindow.postMessage(
         { type: "orqella:init", context: publicContext },
         frameTargetOrigin(frame, surface, id),
         [channel.port2],
       );
     }
-    entry.port.postMessage({ type: "orqella:context", context: moduleContext(id, surface) });
+    entry.port.postMessage({ type: "orqella:context", context });
   }
 
   function sendContext() {
@@ -478,19 +527,28 @@
       try { port.close(); } catch (_) {}
       return;
     }
+    const key = frameKey(target.surface, target.id);
+    bootstrapRequests.get(key)?.abort();
+    const controller = new AbortController();
+    bootstrapRequests.set(key, controller);
     const load = message.inline === true
-      ? bundleModuleDocument(module, target.surface, message.path || "")
-      : fetchModuleDocument(module, target.surface, message.path || "");
+      ? bundleModuleDocument(module, target.surface, message.path || "", { signal: controller.signal })
+      : fetchModuleDocument(module, target.surface, message.path || "", controller.signal);
     load
       .then((html) => {
+        if (controller.signal.aborted) return;
         // Do not close immediately after postMessage. Firefox can discard a
         // queued message when the sending port closes in the same task.
         port.postMessage({ type: "orqella:module-document", html });
       })
       .catch((error) => {
+        if (controller.signal.aborted) return;
         try {
           port.postMessage({ type: "orqella:module-error", error: String(error?.message || error) });
         } catch (_) {}
+      })
+      .finally(() => {
+        if (bootstrapRequests.get(key) === controller) bootstrapRequests.delete(key);
       });
   }
 
@@ -512,6 +570,7 @@
       frame: target.frame,
       nonce: target.nonce,
       port,
+      controller: new AbortController(),
       sockets: new Map(),
     };
     state.moduleBrokers.set(frameKey(target.surface, target.id), entry);
@@ -585,9 +644,7 @@
     }
     let body;
     if (!["GET", "HEAD"].includes(method) && message.body) {
-      const view = message.body instanceof ArrayBuffer
-        ? new Uint8Array(message.body)
-        : new Uint8Array(message.body);
+      const view = new Uint8Array(message.body);
       if (view.byteLength > 32 * 1024 * 1024) {
         entry.port.postMessage({ type: "http.response", id, status: 413, headers: {}, body: null });
         return;
@@ -597,6 +654,7 @@
     try {
       const response = await fetch(target, {
         method,
+        signal: entry.controller.signal,
         headers: brokerHeaders(message.headers),
         body,
         credentials: "same-origin",
@@ -607,6 +665,7 @@
       });
       const declared = Number(response.headers.get("content-length") || 0);
       if (declared > 32 * 1024 * 1024) {
+        await response.body?.cancel();
         entry.port.postMessage({ type: "http.response", id, status: 413, headers: {}, body: null });
         return;
       }
@@ -622,7 +681,7 @@
         status: response.status,
         headers: brokerResponseHeaders(response.headers),
         body: buffer,
-      });
+      }, buffer ? [buffer] : []);
     } catch (error) {
       if (entry.closed) return;
       entry.port.postMessage({
@@ -732,6 +791,7 @@
       else throw new Error("nested module document is outside this module");
       if (!inner.startsWith("/")) inner = `/${inner}`;
       const html = await bundleModuleDocument(entry.module, "page", inner, {
+        signal: entry.controller.signal,
         nested: true,
         urlPath: `${localPrefix}${inner}`,
       });
@@ -809,13 +869,17 @@
     });
   }
 
-  function waitForAppFrame() {
+  function waitForAppFrame(frame, signal, timeout) {
     return new Promise((resolve) => {
-      const frame = $("appFrame");
-      let done = false;
-      const finish = () => { if (done) return; done = true; frame.removeEventListener("load", finish); setTimeout(resolve, 120); };
+      const finish = () => {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", finish);
+        frame.removeEventListener("load", finish);
+        resolve();
+      };
+      const timer = setTimeout(finish, timeout);
       frame.addEventListener("load", finish);
-      setTimeout(finish, 7000);
+      signal.addEventListener("abort", finish, { once: true });
     });
   }
 
@@ -852,8 +916,12 @@
   // webview that is merely hidden. On WebKitGTK that can keep a core busy and
   // eventually abort the web process.
   function unloadAppFrame() {
+    appRequest?.abort();
+    appRequest = null;
     const frame = $("appFrame");
     if (!frame) return;
+    $("appLoading").hidden = true;
+    frame.classList.remove("app-frame-loading");
     const src = frame.getAttribute("src") || "";
     if (!src || src === "about:blank") return;
     frame.removeAttribute("allow");
@@ -921,16 +989,18 @@
     if (!src || src === "about:blank") return;
     const surface = frame.dataset.frameSurface || "page";
     const id = frame.dataset.frameId || "";
-    if (id) closeModuleBroker(surface, id);
-    state.readyFrames?.delete?.(frameKey(surface, id));
+    if (id) releaseFrame(surface, id);
     frame.dataset.module = "";
+    frame.dataset.frameNonce = "";
     frame.dataset.frameId = "";
     frame.dataset.frameSurface = "";
-    frame.removeAttribute("allow");
     frame.src = "about:blank";
   }
 
   async function openApp(payload) {
+    appRequest?.abort();
+    appRequest = new AbortController();
+    const { signal } = appRequest;
     // Native clients can place full apps on a transport-owned origin. The
     // resolver is optional, so browsers keep the canonical host behavior.
     const hasOriginResolver = typeof window.__ORQELLA_APP_ORIGIN_RESOLVER === "function";
@@ -947,6 +1017,7 @@
         console.warn("Orqella app origin resolver failed", error);
       }
     }
+    if (signal.aborted) return;
     // A browser has no resolver. A native shell that has one must never fall
     // back to the shell origin or a hub URL: both share the shell cookie jar
     // and defeat app isolation (and hub hostnames do not resolve on a phone).
@@ -1032,13 +1103,13 @@
         console.warn("Orqella native app opener failed", error);
       }
     }
+    if (signal.aborted) return;
     state.app = payload;
+    releaseInactiveViews();
     // The module page is hidden behind the app. Unload it so its timers,
     // polling, and web sockets stop while the app is in front; re-entering the
     // module loads a fresh document and repeats its launch flow.
-    const hiddenModule = state.module;
     unloadModuleFrame();
-    if (hiddenModule) closeModuleBroker("page", hiddenModule);
     const appLabel = payload.title || payload.mount || "Application";
     const frame = $("appFrame");
     // Delegate media only to the app's resolved origin. A frame that
@@ -1068,35 +1139,30 @@
     $("appSurface").hidden = false;
     $("coreView").hidden = true;
     $("moduleHost").hidden = true;
-    const loadFrame = async (url) => {
-      const loaded = waitForAppFrame();
-      frame.src = url;
-      await loaded;
-    };
-    const loadHandoff = (url) => new Promise((resolve) => {
+    const loadHandoff = async (url) => {
       const hidden = document.createElement("iframe");
-      let done = false;
-      const finish = () => {
-        if (done) return;
-        done = true;
-        setTimeout(() => { hidden.remove(); resolve(); }, 120);
-      };
       hidden.tabIndex = -1;
       hidden.setAttribute("aria-hidden", "true");
       hidden.style.cssText = "position:absolute;width:1px;height:1px;opacity:0;pointer-events:none;border:0";
-      hidden.addEventListener("load", finish, { once: true });
+      const loaded = waitForAppFrame(hidden, signal, 5000);
       hidden.src = url;
       $("appSurface").append(hidden);
-      setTimeout(finish, 5000);
-    });
+      await loaded;
+      hidden.remove();
+    };
     try {
       if (typeof payload.handoff === "string" && payload.handoff.startsWith("/") && !payload.handoff.startsWith("//")) {
         try { await loadHandoff(new URL(payload.handoff, baseUrl).toString()); } catch {}
       }
-      await loadFrame(appUrl);
+      if (signal.aborted) return;
+      const loaded = waitForAppFrame(frame, signal, 7000);
+      frame.src = appUrl;
+      await loaded;
     } finally {
-      $("appLoading").hidden = true;
-      frame.classList.remove("app-frame-loading");
+      if (!signal.aborted) {
+        $("appLoading").hidden = true;
+        frame.classList.remove("app-frame-loading");
+      }
     }
   }
 
@@ -1130,11 +1196,7 @@
     });
   }
 
-  function mediaTimeout(ms) {
-    return new Promise((resolve) => setTimeout(resolve, ms));
-  }
-
-  async function startModuleRecording(moduleId) {
+  async function startModuleRecording(moduleId, surface, nonce) {
     const module = state.modules.find((entry) => entry.id === moduleId);
     if (!module) throw new Error("module not found");
     if (!module.granted_permissions?.includes("media.record")) {
@@ -1152,20 +1214,26 @@
     const pending = navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     });
-    let stream;
+    let stream, timer;
     try {
       stream = await Promise.race([
         pending,
-        mediaTimeout(30000).then(() => {
-          throw new Error("Microphone permission did not respond.");
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error("Microphone permission did not respond.")), 30000);
         }),
       ]);
+      // The permission sheet may have outlived the page which requested it.
+      if (state.framePorts.get(frameKey(surface, moduleId))?.nonce !== nonce || state.recordings.has(moduleId)) {
+        throw new Error("Microphone request superseded.");
+      }
     } catch (error) {
       // If the late stream still arrives, release the microphone immediately.
       pending
         .then((late) => late.getTracks().forEach((track) => track.stop()))
         .catch(() => {});
       throw error;
+    } finally {
+      clearTimeout(timer);
     }
     if (!stream.getAudioTracks().length) {
       stream.getTracks().forEach((track) => track.stop());
@@ -1183,7 +1251,7 @@
         throw error;
       }
     }
-    const entry = { stream, recorder, chunks: [], mime: recorder.mimeType || type || "audio/webm", error: null };
+    const entry = { surface, stream, recorder, chunks: [], mime: recorder.mimeType || type || "audio/webm", error: null };
     recorder.ondataavailable = (event) => { if (event.data?.size) entry.chunks.push(event.data); };
     recorder.addEventListener("error", (event) => {
       entry.error = event.error || new Error("microphone recording failed");
@@ -1202,13 +1270,17 @@
     return { ok: true };
   }
 
+  function discardRecording(id) {
+    const entry = state.recordings.get(id);
+    state.recordings.delete(id);
+    entry.recorder.ondataavailable = null;
+    try { entry.recorder.stop(); } catch {}
+    entry.stream.getTracks().forEach((track) => track.stop());
+    entry.chunks.length = 0;
+  }
+
   function stopAllRecordings() {
-    for (const entry of state.recordings.values()) {
-      try { entry.recorder.stop(); } catch {}
-      entry.stream.getTracks().forEach((track) => track.stop());
-      entry.chunks.length = 0;
-    }
-    state.recordings.clear();
+    for (const id of state.recordings.keys()) discardRecording(id);
   }
 
   function stopModuleRecording(moduleId) {
@@ -1299,6 +1371,8 @@
     handleModuleBootstrap,
     handleModuleBroker,
     closeModuleBroker,
+    releaseFrame,
+    releaseSurface,
     moduleContext,
     sendContextTo,
     sendContext,
@@ -1306,7 +1380,6 @@
     sendSettingsContext,
     sendThemeContext,
     rpc,
-    waitForAppFrame,
     appPayloadForSelectedNode,
     openApp,
     triggerDownload,

@@ -387,16 +387,20 @@
       }
     }
 
-    async function loadSharedDashboards({ rerender = true, quiet = true } = {}) {
+    async function loadSharedDashboards({ rerender = true, quiet = true, initial } = {}) {
       if (dashboardsPushInFlight || dashboardsPushAgain || layoutPushRunning) return false;
       if (draft) {
         layoutsLoaded = true;
         if (!await pushSharedDashboards({ quiet })) return false;
+        // The startup read predates our recovered write.
+        initial = undefined;
       }
       const generation = ++syncGeneration;
       let remote;
       try {
-        remote = await api("/api/v1/dashboards", { cache: "no-store" });
+        remote = initial === undefined
+          ? await window.OrqellaApi.read("/api/v1/dashboards", { cache: "no-store" })
+          : initial;
       } catch (error) {
         if (!quiet) toast("Could not load dashboards", error.message, "bad");
         return false;

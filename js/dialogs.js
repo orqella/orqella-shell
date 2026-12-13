@@ -5,7 +5,7 @@
   // hiding it directly would leave pending picker requests or wakes alive.
   const dialogs = [
     { id: "ecoOverlay", cancel: "ecoOverlayClose" },
-    { id: "onboarding", cancel: "finishOnboarding" },
+    { id: "onboarding", cancel: "finishOnboarding", initial: "welcomeTitle" },
     { id: "moduleEditModal", cancel: "cancelModuleEdit", initial: "moduleEditPrompt" },
     { id: "permissionModal", cancel: "cancelPermissions" },
     { id: "wakeModal", cancel: "cancelWake" },
@@ -16,7 +16,7 @@
   let lastFocused = null;
 
   function tabStops(dialog) {
-    return [...dialog.querySelectorAll("button, input, select, textarea, a[href], [tabindex]")]
+    return [...dialog.querySelectorAll("button, input, select, textarea, summary, a[href], [tabindex]")]
       .filter((node) => node.tabIndex >= 0 && !node.matches(":disabled")
         && node.getClientRects().length && getComputedStyle(node).visibility === "visible");
   }

@@ -43,13 +43,13 @@
     return el;
   }
 
-  function mount({ container, state, api, toast, render }) {
+  function mount({ container, state, api, toast, render, defer = false }) {
     const current = state.info?.api?.current || state.info?.api_version;
     if (!container || String(current).split(".")[0] !== "1") return;
     const hub = state.info?.node?.name || state.nodes?.find((node) => node.local)?.name || "this machine";
     const card = element("article", "card flat settings-section");
     const header = element("div", "card-title settings-section-head row wrap spread");
-    const refresh = button("Refresh", load);
+    const refresh = button(defer ? "Show changes" : "Refresh", load);
     header.append(element("h2", "", "Change history"), refresh);
     const body = element("div", "settings-section-body stack-sm");
     const status = element("p", "small muted");
@@ -133,6 +133,7 @@
 
     async function load() {
       refresh.disabled = true;
+      refresh.textContent = "Refresh";
       list.replaceChildren();
       status.hidden = false;
       status.textContent = "Reading local history…";
@@ -169,7 +170,7 @@
         refresh.disabled = false;
       }
     }
-    return load();
+    if (!defer) return load();
   }
 
   global.OrqellaHistory = { mount };

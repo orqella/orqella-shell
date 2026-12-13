@@ -7,6 +7,7 @@
   let $;
   let esc;
   let api;
+  let read;
   let openModuleOnNode;
   let state;
 
@@ -31,13 +32,8 @@
   const HOST_MIN_HEIGHT = 240;
 
   const sheet = {
-    context: null,
     layout: null,
-    nodes: [],
-    nodesError: "",
-    inventory: [],
-    loadedNodes: new Set(),
-    inventoryError: "",
+    inventory: new Map(),
     errors: [],
     cache: { nodes: {} },
     pins: {},
@@ -45,12 +41,11 @@
     pinsDirty: false,
     loading: false,
     loadedAt: null,
-    lastLoadAt: 0,
-    loadToken: 0,
+    request: null,
     timer: null,
     statusTimer: null,
     status: null,
-    opening: "",
+    opening: null,
     offlineExpanded: false,
     overlay: null,
   };
@@ -60,7 +55,7 @@
   let globalsInstalled = false;
 
   function install(ctx) {
-    ({ $, esc, api, openModuleOnNode, state } = ctx);
+    ({ $, esc, api, read, openModuleOnNode, state } = ctx);
     if (globalsInstalled) return;
     globalsInstalled = true;
     document.addEventListener("keydown", (event) => {
@@ -71,11 +66,8 @@
     global.addEventListener("resize", () => scheduleMeasure());
     global.addEventListener("orientationchange", () => scheduleMeasure());
     document.addEventListener("visibilitychange", () => {
-      if (!document.hidden
-        && mounted?.root.isConnected
-        && Date.now() - sheet.lastLoadAt > REFRESH_SECONDS * 1000) {
-        load();
-      }
+      if (document.hidden) global.clearTimeout(sheet.timer);
+      else if (mounted?.root.isConnected) resume();
     });
   }
 
@@ -90,10 +82,6 @@
     return String(value);
   };
 
-  const truncate = (value, limit = 140) => {
-    const text = String(value ?? "").replace(/\s+/g, " ").trim();
-    return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
-  };
 
   const plural = (count, singular, many = `${singular}s`) =>
     count === 1 ? singular : many;
@@ -173,10 +161,6 @@
       room,
       mobile: mobileLayout(width),
       pinned: room >= 1,
-      // A full-page launcher keeps its machine cards at content height. The
-      // former card-sized wall mode stretched rows to fill the card, which
-      // leaves large empty slabs on a page with only a few machines.
-      wall: false,
       foot: room >= 1,
       tileMin: room >= 3 ? 250 : room >= 2 ? 220 : 160,
     };
@@ -187,7 +171,6 @@
     const root = mounted.root;
     root.dataset.room = String(sheet.layout.room);
     root.dataset.mobile = sheet.layout.mobile ? "true" : "false";
-    root.dataset.wall = sheet.layout.wall ? "true" : "false";
     mounted.els.machines.style.setProperty(
       "--tile-min",
       `${sheet.layout.tileMin}px`,
@@ -206,6 +189,7 @@
       description: module.description ? String(module.description) : "",
       icon: module.icon ? String(module.icon) : null,
       has_page: module.has_page === true,
+      has_overview: module.has_overview === true,
       enabled: module.enabled !== false,
     };
   }
@@ -268,8 +252,6 @@
         && module.has_page === true
         && module.enabled !== false
       )
-      .map((module) => compactModule(module))
-      .filter(Boolean)
       .sort((a, b) => {
         const aPin = isPinned(nodeId, a.id);
         const bPin = isPinned(nodeId, b.id);
@@ -278,21 +260,17 @@
       });
   }
 
-  function buildNodes() {
-    const liveByNode = new Map([...sheet.loadedNodes].map(id => [id, []]));
-    for (const module of sheet.inventory) {
-      if (
-        !module
-        || typeof module.id !== "string"
-        || typeof module.node !== "string"
-      ) {
-        continue;
-      }
-      const list = liveByNode.get(module.node) || [];
-      list.push(module);
-      liveByNode.set(module.node, list);
-    }
+  // Reuse the inventory fetched at startup and machine selection. Never keep
+  // full module settings or socket credentials for every peer in the launcher.
+  function seed(id, modules) {
+    sheet.inventory.set(id, {
+      at: Date.now(),
+      modules: modules.map(compactModule).filter(Boolean).sort(byId),
+    });
+    sheet.errors = sheet.errors.filter(entry => entry.node !== id);
+  }
 
+  function buildNodes() {
     const errorByNode = new Map();
     for (const entry of sheet.errors) {
       if (entry && typeof entry.node === "string") {
@@ -300,28 +278,12 @@
       }
     }
 
-    const known = new Map();
-    for (const node of state.nodes || sheet.nodes) {
-      if (!node || typeof node.id !== "string") continue;
-      known.set(node.id, node);
-    }
-    for (const nodeId of liveByNode.keys()) {
-      if (known.has(nodeId)) continue;
-      const sample = liveByNode.get(nodeId).find((module) => module.node_name);
-      known.set(nodeId, {
-        id: nodeId,
-        name: sample?.node_name || nodeId,
-        online: true,
-        local: nodeId === "local",
-      });
-    }
-
     const nodes = [];
-    for (const node of known.values()) {
-      const live = liveByNode.has(node.id);
+    for (const node of state.nodes) {
+      const snapshot = sheet.inventory.get(node.id);
+      const live = Boolean(snapshot && node.online !== false && !errorByNode.has(node.id));
       const cached = sheet.cache.nodes[node.id];
-      const raw = live ? liveByNode.get(node.id) : cached?.modules;
-      const all = Array.isArray(raw) ? raw : [];
+      const all = snapshot?.modules || cached?.modules || [];
       const modules = usableModules(all, node.id).map((module) => ({
         ...module,
         node: node.id,
@@ -350,14 +312,12 @@
   }
 
   function pinnedItems(nodes) {
+    if (!Object.keys(sheet.pins).length) return [];
     const found = new Map();
     for (const node of nodes) {
       for (const module of node.modules) {
-        found.set(pinKey(node.id, module.id), {
-          node,
-          module,
-          at: Number(sheet.pins[pinKey(node.id, module.id)]) || 0,
-        });
+        const key = pinKey(node.id, module.id);
+        if (Object.hasOwn(sheet.pins, key)) found.set(key, { node, module, at: Number(sheet.pins[key]) || 0 });
       }
     }
     return Object.keys(sheet.pins)
@@ -374,38 +334,24 @@
       0,
     );
     const pinned = pinnedItems(nodes);
-    return { online, offline, apps, pinned, errors: sheet.errors.length };
+    return { online, offline, apps, pinned };
   }
 
   function persistCache(nodes) {
-    if (sheet.inventoryError || sheet.nodesError || !sheet.nodes.length) {
-      return;
-    }
-    const grouped = new Map();
-    for (const module of sheet.inventory) {
-      if (!module || typeof module.node !== "string") continue;
-      const list = grouped.get(module.node) || [];
-      list.push(module);
-      grouped.set(module.node, list);
-    }
-    const keep = new Set(sheet.nodes.map((node) => node.id));
+    if (!nodes.length) return;
+    const keep = new Set(nodes.map(node => node.id));
+    for (const id of sheet.inventory.keys()) if (!keep.has(id)) sheet.inventory.delete(id);
     const next = {};
     for (const [id, entry] of Object.entries(sheet.cache.nodes || {})) {
       if (keep.has(id)) next[id] = entry;
     }
-    const errorIds = new Set(
-      sheet.errors.map((entry) => entry?.node).filter(Boolean),
-    );
     const savedAt = new Date().toISOString();
-    let changed = false;
+    let changed = Object.keys(sheet.cache.nodes).length !== Object.keys(next).length;
     for (const node of nodes) {
-      if (!node.online || errorIds.has(node.id)) continue;
-      const modules = (grouped.get(node.id) || [])
-        .map(compactModule)
-        .filter(Boolean)
-        .sort(byId);
+      if (!node.live) continue;
+      const { modules } = sheet.inventory.get(node.id);
       const previous = next[node.id];
-      const unchanged = previous
+      const unchanged = previous?.name === node.name
         && JSON.stringify(previous.modules) === JSON.stringify(modules);
       const lastSaved = Date.parse(previous?.saved_at || "") || 0;
       const refreshStamp = Date.now() - lastSaved > 5 * 60 * 1000;
@@ -473,9 +419,9 @@
     const local = normalizePins(readJson(PINS_KEY, {}));
     sheet.pins = local;
     pinChanges = { ...readJson(CHANGES_KEY, {}), ...pinChanges };
-    render();
+    requestRender();
     try {
-      const result = await api("/api/v1/ecosystem/pins", { cache: "no-store" });
+      const result = await read("/api/v1/ecosystem/pins", { cache: "no-store" });
       const remote = normalizePins(result?.pins || {});
       patchSupported = result?.patch === true;
       if (!pinsMigrationDone() || (pinsPending() && !Object.keys(pinChanges).length)) {
@@ -487,8 +433,10 @@
         sheet.pins = normalizePins(Object.fromEntries(
           Object.entries({ ...remote, ...pinChanges }).filter(([, value]) => value !== null),
         ));
-        savePinsLocal();
-        render();
+        if (JSON.stringify(sheet.pins) !== JSON.stringify(local)) {
+          savePinsLocal();
+          requestRender();
+        }
         if (Object.keys(pinChanges).length) await syncPins();
         else clearPinsPending();
       }
@@ -627,17 +575,11 @@
 
   function hostWidthFor(nodes, availableWidth) {
     const measure = mounted?.els.measure;
-    let longest = 0;
-    if (measure) {
-      for (const node of nodes) {
-        for (const module of node.modules) {
-          measure.textContent = module.name || "";
-          const width = measure.getBoundingClientRect().width;
-          if (width > longest) longest = width;
-        }
-      }
-      measure.textContent = "";
-    }
+    // A preformatted block sizes to its longest line. Force layout once,
+    // rather than alternating DOM writes and reads for every installed app.
+    const names = nodes.flatMap(node => node.modules.map(module => module.name)).join("\n");
+    if (measure.textContent !== names) measure.textContent = names;
+    const longest = measure.getBoundingClientRect().width;
     const minWidth = Math.min(HOST_MIN_WIDTH, availableWidth);
     const desired = Math.ceil(longest + HOST_CHROME);
     return Math.floor(
@@ -751,8 +693,8 @@
       els.machines.innerHTML = `<div class="empty eco-empty">${esc(emptyMessage())}</div>`;
       return;
     }
-    if (!sheet.loading && online.every((node) => !node.error && !node.modules.length) && !sheet.inventoryError) {
-      const cards = sheet.inventory.some((module) => module.enabled && module.has_overview);
+    if (!sheet.loading && online.every(node => node.live && !node.error && !node.modules.length)) {
+      const cards = online.some(node => sheet.inventory.get(node.id).modules.some(m => m.enabled && m.has_overview));
       els.machines.className = "machines";
       els.machines.innerHTML = `<div class="empty eco-empty launcher-start">
         <h2>${cards ? "Your modules provide cards" : "Add your first app"}</h2>
@@ -830,10 +772,7 @@
     let text = sheet.status?.text || "";
     let bad = Boolean(sheet.status?.bad);
     if (!text) {
-      if (sheet.inventoryError) {
-        text = "Module inventory unavailable";
-        bad = true;
-      } else if (sheet.errors.length) {
+      if (sheet.errors.length) {
         text = `${sheet.errors.length} ${plural(sheet.errors.length, "machine")} could not be read`;
         bad = true;
       } else if (summary.offline.length) {
@@ -846,7 +785,6 @@
     els.status.className = `eco-status${bad ? " bad" : ""}`;
     els.status.title = [
       text,
-      sheet.inventoryError,
       ...sheet.errors.map((entry) =>
         `${entry.name || entry.node}: ${entry.error || "error"}`
       ),
@@ -876,12 +814,6 @@
   }
 
   function emptyMessage() {
-    if (sheet.nodesError) {
-      return `Could not read machines. ${truncate(sheet.nodesError)}`;
-    }
-    if (sheet.inventoryError) {
-      return "Module inventory unavailable. Update Orqella or check the daemon.";
-    }
     if (sheet.loading || !sheet.loadedAt) return "Reading machines…";
     return "No machines reported.";
   }
@@ -896,18 +828,12 @@
     }
     let text;
     let tone = "";
-    if (!nodes.length && sheet.nodesError) {
-      text = "Machine list unavailable";
-      tone = "bad";
-    } else if (!nodes.length && sheet.inventoryError) {
-      text = "Module inventory unavailable";
-      tone = "bad";
-    } else if (!nodes.length && (sheet.loading || !sheet.loadedAt)) {
+    if (!nodes.length && (sheet.loading || !sheet.loadedAt)) {
       text = "Reading the ecosystem…";
     } else if (!nodes.length) {
       text = "No machines reported";
-    } else if (sheet.inventoryError) {
-      text = `${summary.online.length}/${nodes.length} online · inventory unavailable`;
+    } else if (sheet.errors.length) {
+      text = `${summary.online.length}/${nodes.length} online · ${sheet.errors.length} unavailable`;
       tone = "warn";
     } else {
       const parts = [
@@ -919,9 +845,7 @@
     }
     els.summary.textContent = text;
     els.summary.className = `eco-summary${tone ? ` ${tone}` : ""}`;
-    els.summary.title = [text, sheet.nodesError, sheet.inventoryError]
-      .filter(Boolean)
-      .join("\n");
+    els.summary.title = text;
   }
 
   function renderUpdated() {
@@ -933,8 +857,15 @@
         : "";
   }
 
+  let renderFrame = 0;
+  function requestRender() {
+    if (!renderFrame && mounted && !document.hidden) renderFrame = global.requestAnimationFrame(render);
+  }
+
   function render() {
-    if (!mounted || !sheet.layout) return;
+    if (renderFrame) global.cancelAnimationFrame(renderFrame);
+    renderFrame = 0;
+    if (!mounted?.root.isConnected || !sheet.layout) return;
     if (sheet.status?.until && Date.now() > sheet.status.until) {
       sheet.status = null;
     }
@@ -943,11 +874,18 @@
     const summary = summarize(nodes);
     renderSummary(nodes, summary);
     renderUpdated();
-    renderPinned(summary);
     renderOffline(nodes);
     renderFoot(summary);
-    renderMachines(nodes);
-    renderOverlay(nodes);
+    // Status updates and unchanged polls must not recreate buttons (losing
+    // keyboard focus and restarting icon loads) or force a board measurement.
+    const signature = JSON.stringify([nodes, sheet.pins, sheet.layout, sheet.overlay,
+      !summary.apps && sheet.loading, sheet.offlineExpanded]);
+    if (signature !== mounted.signature) {
+      mounted.signature = signature;
+      renderPinned(summary);
+      renderMachines(nodes);
+      renderOverlay(nodes);
+    }
     mounted.els.refresh.disabled = sheet.loading;
     mounted.els.refresh.classList.toggle("is-loading", sheet.loading);
     mounted.els.machines.setAttribute(
@@ -967,108 +905,106 @@
         render();
       }, ttl);
     }
-    render();
+    requestRender();
   }
 
   // ---------------------------------------------------------------------------
   // Loading
   // ---------------------------------------------------------------------------
 
-  async function fetchInventory() {
-    const rawNodes = state.nodes?.length ? state.nodes : await api("/api/v1/nodes");
-    const nodes = Array.isArray(rawNodes) ? rawNodes : [];
-    const modules = [];
-    const errors = [];
-    sheet.loadedNodes.clear();
-    sheet.nodes = nodes;
-    sheet.nodesError = "";
-    sheet.inventoryError = "";
-    sheet.inventory = modules;
-    sheet.errors = errors;
-    await Promise.all(
-      nodes
-        .filter((node) => node && typeof node.id === "string" && node.online !== false)
-        .map(async (node) => {
-          try {
-            const list = await api(
-              `/api/v1/nodes/${encodeURIComponent(node.id)}/modules`,
-            );
-            sheet.loadedNodes.add(node.id);
-            for (const module of Array.isArray(list) ? list : []) {
-              if (module && typeof module.id === "string") {
-                modules.push({ ...module, node: node.id, node_name: node.name });
-              }
-            }
-          } catch (error) {
-            errors.push({
-              node: node.id,
-              name: node.name || node.id,
-              error: errorText(error),
-            });
-          }
-          // A sleeping peer should not hold back the rest of the launcher.
-          if (!mounted?.els.machines.contains(document.activeElement)) render();
-        }),
-    );
-    return { nodes, modules, errors };
+  async function fetchInventory(node, signal, force) {
+    const previous = sheet.inventory.get(node.id);
+    if (!force && previous && Date.now() - previous.at < REFRESH_SECONDS * 1000) return;
+    try {
+      const modules = await read(`/api/v1/nodes/${encodeURIComponent(node.id)}/modules`, { signal });
+      if (signal.aborted || previous !== sheet.inventory.get(node.id)) return;
+      seed(node.id, modules);
+    } catch (error) {
+      if (signal.aborted || previous !== sheet.inventory.get(node.id)) return;
+      sheet.errors.push({ node: node.id, name: node.name || node.id, error: errorText(error) });
+    }
+    // Batch responses in one paint without waiting for a slow peer.
+    requestRender();
   }
 
-  async function load() {
+  async function load(force = false) {
     if (sheet.loading) return;
     if (
-      mounted
+      !force && mounted
       && (mounted.els.machines.contains(document.activeElement)
         || mounted.els.overlay.contains(document.activeElement))
     ) {
-      schedule();
+      schedule(5000);
       return;
     }
     sheet.loading = true;
     sheet.status = null;
     global.clearTimeout(sheet.statusTimer);
-    render();
-    const token = ++sheet.loadToken;
+    requestRender();
+    const controller = new AbortController();
+    sheet.request = controller;
     try {
-      const result = await fetchInventory();
-      if (token !== sheet.loadToken) return;
-      sheet.nodes = result.nodes;
-      sheet.nodesError = "";
-      sheet.inventory = result.modules;
-      sheet.errors = result.errors;
-      sheet.inventoryError = "";
-    } catch (error) {
-      if (token !== sheet.loadToken) return;
-      sheet.nodesError = errorText(error);
-      sheet.inventory = [];
+      const nodes = state.nodes.filter(node => node.online !== false);
       sheet.errors = [];
-      sheet.inventoryError = sheet.nodesError;
+      await Promise.all(nodes.map(node => fetchInventory(node, controller.signal, force)));
     } finally {
-      if (token === sheet.loadToken) {
+      if (!controller.signal.aborted) {
+        sheet.request = null;
         sheet.loading = false;
         sheet.loadedAt = new Date();
-        sheet.lastLoadAt = Date.now();
-        const nodes = buildNodes();
-        if (!sheet.nodesError && !sheet.inventoryError) persistCache(nodes);
-        render();
+        persistCache(buildNodes());
+        requestRender();
         schedule();
       }
     }
   }
 
-  function schedule() {
+  function schedule(delay = REFRESH_SECONDS * 1000) {
     global.clearTimeout(sheet.timer);
+    if (!mounted || document.hidden) return;
     sheet.timer = global.setTimeout(() => {
-      if (!mounted || !mounted.root.isConnected || $("coreView").hidden) {
-        schedule();
-        return;
-      }
-      if (document.hidden) {
-        schedule();
-        return;
-      }
+      if (!mounted?.root.isConnected || document.hidden) return;
       void loadPins();
       load();
-    }, REFRESH_SECONDS * 1000);
+    }, delay);
+  }
+
+  function resume() {
+    void loadPins();
+    const remaining = REFRESH_SECONDS * 1000 - (Date.now() - sheet.loadedAt);
+    if (remaining <= 0 || state.nodes.some(n => n.online && !sheet.inventory.has(n.id))) load();
+    else schedule(remaining);
+  }
+
+  function nodesChanged(previous) {
+    if (!mounted) return;
+    const before = new Map(previous.map(n => [n.id, n]));
+    const changed = previous.length !== state.nodes.length || state.nodes.some(n => {
+      const old = before.get(n.id);
+      return !old || old.online !== n.online || old.name !== n.name || old.error !== n.error;
+    });
+    if (!changed) return;
+    for (const node of state.nodes) {
+      if (node.online && !before.get(node.id)?.online) sheet.inventory.delete(node.id);
+    }
+    sheet.request?.abort();
+    sheet.loading = false;
+    requestRender();
+    void load();
+  }
+
+  function unmount() {
+    if (!mounted) return;
+    mounted.observer?.disconnect();
+    mounted = null;
+    global.clearTimeout(sheet.timer);
+    global.clearTimeout(sheet.statusTimer);
+    sheet.request?.abort();
+    sheet.request = null;
+    sheet.loading = false;
+    sheet.opening = null;
+    sheet.overlay = null;
+    sheet.status = null;
   }
 
   // ---------------------------------------------------------------------------
@@ -1084,9 +1020,12 @@
   }
 
   async function openModule(node, module) {
-    if (!node || !module || sheet.opening) return;
+    if (!node || !module) return;
     const wake = !node.online;
-    sheet.opening = pinKey(node.id, module.id);
+    const key = pinKey(node.id, module.id);
+    if (sheet.opening?.key === key) return;
+    const attempt = { key };
+    sheet.opening = attempt;
     setStatus(wake ? `Waking ${node.name}…` : `Opening ${module.name}…`);
     try {
       await openModuleOnNode({
@@ -1096,12 +1035,13 @@
         path: "/",
         wake,
       });
-      setStatus(`Opened ${module.name} on ${node.name}`, false, 2500);
     } catch (error) {
-      setStatus(`Could not open ${module.name}: ${errorText(error)}`, true);
+      if (sheet.opening === attempt) setStatus(`Could not open ${module.name}: ${errorText(error)}`, true);
     } finally {
-      sheet.opening = "";
-      render();
+      if (sheet.opening === attempt) {
+        sheet.opening = null;
+        requestRender();
+      }
     }
   }
 
@@ -1166,16 +1106,14 @@
       || next.room !== previous.room
       || next.mobile !== previous.mobile
       || next.pinned !== previous.pinned
-      || next.wall !== previous.wall
       || next.foot !== previous.foot
       || sizeChanged;
     sheet.layout = next;
-    applyLayout();
     if (changed) render();
   }
 
   function scheduleMeasure() {
-    if (measureFrame) return;
+    if (!mounted || measureFrame) return;
     measureFrame = global.requestAnimationFrame(() => {
       measureFrame = 0;
       measure();
@@ -1258,7 +1196,7 @@
     mounted = { root: els.root, els, observer: null };
 
     els.refresh.addEventListener("click", () => {
-      if (!sheet.loading) load();
+      if (!sheet.loading) load(true);
     });
     els.offlineToggle.addEventListener("click", () => {
       sheet.offlineExpanded = !sheet.offlineExpanded;
@@ -1285,22 +1223,16 @@
     }
 
     sheet.layout = layoutFor(els.root.clientWidth, els.root.clientHeight);
-    applyLayout();
+    resume();
     render();
-    void loadPins();
-    schedule();
-    if (!sheet.loadedAt || Date.now() - sheet.lastLoadAt > REFRESH_SECONDS * 1000) {
-      load();
-    }
   }
 
   function renderView() {
     const core = $("coreView");
     core.classList.add("is-ecosystem");
     if (mounted && mounted.root.isConnected) {
-      applyLayout();
       render();
-      if (!sheet.loadedAt || Date.now() - sheet.lastLoadAt > REFRESH_SECONDS * 1000) {
+      if (!sheet.loadedAt || Date.now() - sheet.loadedAt > REFRESH_SECONDS * 1000) {
         load();
       }
       return;
@@ -1308,5 +1240,5 @@
     mount();
   }
 
-  global.OrqellaEcosystem = { install, render: renderView, inventory: buildNodes, loadPins, isPinned, togglePin };
+  global.OrqellaEcosystem = { install, seed, nodesChanged, unmount, render: renderView, inventory: buildNodes, loadPins, isPinned, togglePin };
 })(typeof window !== "undefined" ? window : globalThis);

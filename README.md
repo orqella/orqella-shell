@@ -1,7 +1,18 @@
 # orqella-shell
 
-The Orqella dashboard shell. This repository contains only the static browser
-application served by the `orqella` daemon at its canonical origin.
+This is the dashboard you see in Orqella Desktop, on your phone and in a
+browser. Home opens apps, dashboards combine live cards, and Build lets you
+describe a new app to a coding agent.
+
+**Want to use Orqella?** [Install the complete app](https://orqella.io/getting-started/)
+on the computer that will run your apps. Launch Desktop or run `orqella open`.
+Choose **Find System** to try a first module. Coding agents and remote access
+are optional. You don't need to clone this repository.
+
+## Developing the shell
+
+The `orqella` daemon serves these static files alongside the API. Opening
+`index.html` directly will not give you a working dashboard.
 
 Orqella core pins this repository as a git submodule at `web/` (the embedded
 fallback) and can additionally install signed shell bundles at runtime, so UI
@@ -47,7 +58,7 @@ web/logo.png
 ```json
 {
   "schema": 1,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "api_min": "1.1",
   "api_max": "1.1",
   "built_at": "2026-01-01T00:00:00Z",

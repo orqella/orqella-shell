@@ -211,6 +211,7 @@ const pageModules = Array.from({ length: 10 }, (_, index) => ({
 }));
 
 async function withPage(fn, {
+  firstRun = false,
   dashboards = null,
   dashboardHome = true,
   localStorage: localStorageSeed = null,
@@ -312,7 +313,22 @@ async function withPage(fn, {
     const url = new URL(route.request().url());
     const path = url.pathname;
     if (path === "/api/v1/info") {
-      return route.fulfill({ json: { ...info(origin), themes: themeCatalog } });
+      const data = info(origin);
+      if (firstRun) {
+        data.onboarding.completed = false;
+        data.config.agent = { preset: "custom", command: "", args: [] };
+        data.config.agent_presets = [
+          { id: "opencode", name: "OpenCode", command: "opencode", args: ["run"], detected: false },
+          { id: "codex", name: "Codex CLI", command: "/tools/codex", args: ["exec"], detected: true },
+          { id: "claude", name: "Claude Code", command: "claude", args: [], detected: false },
+        ];
+        data.config.tailnet = { enabled: false };
+      }
+      return route.fulfill({ json: { ...data, themes: themeCatalog } });
+    }
+    if (path === "/api/v1/onboarding/complete") {
+      firstRun = false;
+      return route.fulfill({ json: { ok: true } });
     }
     if (path === "/api/v1/ecosystem/pins") {
       if (route.request().method() === "PUT") {
@@ -356,10 +372,6 @@ async function withPage(fn, {
       }
       return route.fulfill({ json: { ok: true, result: {} } });
     }
-    if (path === "/api/v1/nodes") {
-      return route.fulfill({ json: [{ id: "local", name: "test", online: true, local: true, latency_ms: 0 }] });
-    }
-    if (path === "/api/v1/peers") return route.fulfill({ json: [] });
     if (path === "/api/v1/update/check/local") {
       return route.fulfill({
         json: {
@@ -597,6 +609,89 @@ test("two verified browsers merge stale edits against an isolated real daemon",
     assert.deepEqual(result.dashboards.map(d => d.name), ["Dashboard", "Studio", "Lab", "Workshop"]);
   });
 
+const firstVisit = { firstRun: true, dashboardHome: false, modules: [] };
+
+test("first run can go straight to System without opting into any integration", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.waitForSelector("#onboarding");
+    const writes = [];
+    page.on("request", request => {
+      if (request.method() === "POST") writes.push(new URL(request.url()).pathname);
+    });
+    await page.click("#welcomeAgents summary");
+    await page.locator("#welcomeAgent").selectOption("opencode");
+    assert.equal(await page.locator("#useAgent").innerText(), "Install OpenCode");
+    await page.click("#welcomeRemote summary");
+    assert.match(await page.locator("#welcomeAccess").innerText(), /full access/);
+    assert.equal(await page.locator(".onboarding-box:visible").evaluate(el => el.scrollWidth <= el.clientWidth), true);
+    await page.route("**/module-index", route => route.fulfill({ json: {
+      ...demoIndex, modules: [
+        { ...demoIndex.modules[0], category: "System" },
+        { ...demoIndex.modules[0], name: "System", id: "system", change_action: "install" },
+      ],
+    } }));
+    await page.click("#trySystem");
+    await page.waitForSelector("[data-install-index='system']");
+    assert.equal(await page.locator("[data-index-id]").first().getAttribute("data-index-id"), "system");
+    assert.equal(await page.locator("#moduleIndexSettings h2:focus").count(), 1);
+    assert.ok(await page.locator("[data-install-index='system']").evaluate(el => {
+      const box = el.getBoundingClientRect();
+      return box.top >= 0 && box.bottom <= window.innerHeight;
+    }));
+    assert.equal(await page.locator("#moduleSearch").inputValue(), "System");
+    assert.deepEqual(writes, ["/api/v1/onboarding/complete"]);
+    await page.reload();
+    await page.waitForSelector("#moduleSearch");
+    assert.equal(await page.locator("#onboarding").isVisible(), false);
+    assert.deepEqual(errors, []);
+  }, { ...firstVisit, viewport: { width: 360, height: 640 } });
+});
+
+test("first run saves only the selected Build preset and handles incomplete Direct separately", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.waitForSelector("#onboarding");
+    const choices = [];
+    await page.route("**/api/v1/config/agent", route => {
+      const agent = route.request().postDataJSON();
+      choices.push(agent);
+      return route.fulfill({ json: { ok: true, agent, agent_available: true } });
+    });
+    await page.route("**/api/v1/tailnet/enable", route => route.fulfill({ json: { enabled: true, installed: false } }));
+    await page.click("#welcomeAgents summary");
+    await page.locator("#welcomeAgent").selectOption("claude");
+    assert.equal(await page.locator("#useAgent").isEnabled(), false);
+    await page.locator("#welcomeAgent").selectOption("codex");
+    await page.click("#useAgent");
+    await page.waitForSelector("#buildApp");
+    assert.deepEqual(choices, [{ preset: "codex", command: "/tools/codex", args: ["exec"] }]);
+    await page.click("#welcomeRemote summary");
+    await page.click("#enableDirect");
+    await page.locator("#welcomeDirectStatus", { hasText: "enabled but not ready" }).waitFor();
+    await page.click("#buildApp");
+    await page.waitForSelector("#buildPrompt");
+    assert.deepEqual(errors, []);
+  }, firstVisit);
+});
+
+test("a failed first-run save leaves setup usable and Escape skips without installing", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.waitForSelector("#onboarding");
+    await page.route("**/api/v1/onboarding/complete", route => route.fulfill({ json: { ok: false } }));
+    await page.click("#browseApps");
+    await page.waitForSelector("#welcomeError");
+    assert.equal(await page.locator("#app").evaluate(el => el.inert), true);
+    await page.unroute("**/api/v1/onboarding/complete");
+    await page.keyboard.press("Escape");
+    await page.waitForSelector("#onboarding", { state: "hidden" });
+    await page.click("[data-view='build']");
+    await page.click("[data-setup-agent]");
+    await page.waitForSelector("#installOpencode");
+    await page.click("[data-open-install]");
+    assert.equal(await page.locator("#moduleSearch").inputValue(), "Agent Harness");
+    assert.deepEqual(errors, []);
+  }, firstVisit);
+});
+
 test("shell boots and renders the ecosystem home", { skip: domSkip }, async () => {
   await withPage(async (page, errors) => {
     await page.waitForSelector("#ecosystem");
@@ -605,6 +700,87 @@ test("shell boots and renders the ecosystem home", { skip: domSkip }, async () =
     assert.equal(await page.locator("[data-dashboard]").count(), 0);
     assert.deepEqual(errors, []);
   }, { dashboardHome: false, dashboards: false });
+});
+
+const launchNodes = [
+  { id: "local", name: "Here", online: true, local: true },
+  { id: "peer", name: "Peer", online: true },
+];
+
+test("a locked refresh never starts dashboard, inventory or pin reads", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.waitForSelector('#ecoMachines[aria-busy="false"]');
+    const requests = [];
+    page.on("request", request => {
+      if (request.url().includes("/api/v1/")) requests.push(request.url());
+    });
+    await page.route("**/__orqella/session", route => route.fulfill({ json: { privileged: false, tailnet: false } }));
+    await page.reload();
+    await page.waitForSelector("#unlockCommand");
+    assert.deepEqual(requests, []);
+    assert.deepEqual(errors, []);
+  }, { dashboardHome: false });
+});
+
+test("Home shares launch inventory and opens a peer with one fresh read", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    const peer = '#ecoMachines [data-open-module="demo-page"][data-node="peer"]';
+    await page.waitForSelector(peer);
+    const reads = [];
+    page.on("request", request => {
+      const path = new URL(request.url()).pathname;
+      if (request.method() === "GET" && path.startsWith("/api/v1/")) reads.push(path.slice(8));
+    });
+    await page.reload();
+    await page.waitForSelector(peer);
+    assert.deepEqual(reads.sort(), ["dashboards", "ecosystem/pins", "info", "modules", "nodes", "nodes/peer/modules"]);
+    reads.length = 0;
+    await page.click(peer);
+    await page.waitForSelector('#moduleFrame[src*="/n/peer/m/demo-page/"]');
+    assert.deepEqual(reads, ["nodes/peer/modules"]);
+    assert.equal(await page.textContent("#railNode"), "Peer");
+    assert.deepEqual(errors, []);
+  }, { dashboardHome: false, modules: [demoPage], nodes: launchNodes });
+});
+
+test("a newer Home choice supersedes a slow peer without changing the selected machine", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    const peer = '#ecoMachines [data-open-module="demo-page"][data-node="peer"]';
+    await page.waitForSelector(peer);
+    let release;
+    const blocked = new Promise(resolve => { release = resolve; });
+    await page.route("**/api/v1/nodes/peer/modules", async route => {
+      await blocked;
+      await route.fallback();
+    });
+    const aborted = page.waitForEvent("requestfailed", {
+      predicate: request => request.url().endsWith("/nodes/peer/modules"), timeout: 5000,
+    });
+    await page.click(peer);
+    await page.waitForSelector('#nodeButton[aria-busy="true"]');
+    await page.click('#ecoMachines [data-open-module="demo-page"][data-node="local"]');
+    release();
+    await aborted;
+    await page.waitForSelector('#moduleFrame[src^="/m/demo-page/"]');
+    assert.equal(await page.textContent("#railNode"), "Here");
+    assert.equal(await page.locator("#nodeButton").getAttribute("aria-busy"), null);
+    assert.deepEqual(errors, []);
+  }, { dashboardHome: false, modules: [demoPage], nodes: launchNodes });
+});
+
+test("an offline saved machine cannot replay a private module path on the local machine", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.waitForSelector("#ecosystem");
+    assert.equal(await page.textContent("#railNode"), "Here");
+    assert.equal(await page.locator('#moduleFrame[src*="peer-only"]').count(), 0);
+    assert.deepEqual(errors, []);
+  }, {
+    dashboardHome: false, modules: [demoPage], nodes: [launchNodes[0]],
+    localStorage: {
+      "orqella.node": "peer",
+      "orqella.view.v1": JSON.stringify({ view: "module:demo-page", modulePath: "/peer-only" }),
+    },
+  });
 });
 
 test("ecosystem shows every module without descriptions or a more button", { skip: domSkip }, async () => {
@@ -664,7 +840,7 @@ test("ecosystem host columns share a width from the longest module name", { skip
   };
   await withPage(async (page, errors) => {
     await page.waitForSelector("#ecosystem");
-    await page.waitForSelector(".host-row .machine");
+    await page.waitForSelector('#ecoMachines[aria-busy="false"] .host-row .machine');
     const state = await page.evaluate(() => {
       const hosts = [...document.querySelectorAll(".host-row .machine")];
       return {
@@ -703,7 +879,7 @@ test("ecosystem balances host columns across rows", { skip: domSkip }, async () 
   ]));
   await withPage(async (page, errors) => {
     await page.waitForSelector("#ecosystem");
-    await page.waitForSelector(".host-row .machine");
+    await page.waitForSelector('#ecoMachines[aria-busy="false"] .host-row .machine');
     const rows = await page.evaluate(() =>
       [...document.querySelectorAll(".host-row")]
         .map((row) => row.querySelectorAll(".machine").length)
@@ -738,7 +914,7 @@ test("ecosystem adds host rows below the fold instead of shrinking past three mo
   ]));
   await withPage(async (page, errors) => {
     await page.waitForSelector("#ecosystem");
-    await page.waitForSelector(".host-row .machine");
+    await page.waitForSelector('#ecoMachines[aria-busy="false"] .host-row .machine');
     const state = await page.evaluate(() => {
       const machines = document.querySelector("#ecoMachines");
       const rows = [...document.querySelectorAll(".host-row")];
@@ -883,6 +1059,97 @@ test("a failed pin save is retried from the local pending state", { skip: domSki
   });
 });
 
+test("settings shortcuts reuse General drafts and checks, loading change history only on request", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    const calls = [];
+    page.on("request", (request) => {
+      const path = new URL(request.url()).pathname;
+      if (/\/(module-index|history|tailnet|shell\/(?:peer-)?status)$/.test(path)) calls.push(path);
+    });
+    await page.route("**/api/v1/history", route => route.fulfill({ json: { events: [], audit_enabled: true } }));
+    await page.click("[data-view='settings']");
+    await page.waitForSelector(".module-index-item");
+    await page.fill("#themePrompt", "draft theme");
+    await page.click("[data-settings-tab='general']");
+    await page.locator(".settings-jumps").getByRole("button", { name: "Install module" }).click();
+    assert.equal(await page.locator("#moduleSearch:focus").count(), 1);
+    await page.fill("#moduleSearch", "demo");
+    await page.click("[data-settings-tab='agents']");
+    await page.fill("#agentCommand", "unsaved command");
+    await page.click("[data-settings-tab='agents']");
+    assert.equal(await page.locator("#agentCommand").inputValue(), "unsaved command");
+    await page.click("[data-settings-tab='general']");
+    assert.equal(await page.locator("#themePrompt").inputValue(), "draft theme");
+    assert.equal(await page.locator("#moduleSearch").inputValue(), "demo");
+    assert.deepEqual(calls.slice().sort(), [
+      "/api/v1/nodes/local/module-index", "/api/v1/shell/peer-status", "/api/v1/shell/status", "/api/v1/tailnet",
+    ]);
+    await page.locator("#changeHistory").getByRole("button", { name: "Show changes" }).click();
+    await page.locator("#changeHistory", { hasText: "No recent changes" }).waitFor();
+    assert.equal(calls.at(-1), "/api/v1/history");
+    assert.equal(await page.evaluate(() => {
+      const view = document.getElementById("coreView");
+      return view.scrollWidth <= view.clientWidth;
+    }), true);
+    assert.deepEqual(errors, []);
+  }, { viewport: { width: 390, height: 844 } });
+});
+
+test("settings page visibility is machine-specific and leaves module edits and frames intact", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.route("**/nodes/peer/module-index", route => route.fulfill({ json: demoIndex }));
+    await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='modules']");
+    assert.equal(await page.locator("#settingsModuleSelect").inputValue(), "demo-index");
+    await page.fill("[data-config-field='title']", "draft");
+    await page.evaluate(() => { window.originalFrame = document.querySelector("[data-settings-frame]"); });
+    assert.equal(await page.evaluate(() => new URL(window.originalFrame.src).pathname), "/n/peer/m/demo-index/settings");
+    await page.click("[data-page-toggle='demo-index']");
+    assert.equal(await page.locator("[data-open='demo-index']").isVisible(), false);
+    assert.equal(await page.locator("[data-config-field='title']").inputValue(), "draft");
+    assert.equal(await page.evaluate(() => window.originalFrame?.isConnected), true);
+    assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem("orqella.page.visible"))), { "peer:demo-index": false });
+    await page.click("[data-open-index]");
+    await page.waitForSelector(".module-index-item");
+    assert.equal(await page.locator("#moduleSearch").inputValue(), "demo-index");
+    assert.equal(await page.evaluate(() => window.originalFrame.isConnected), false);
+    await page.click("[data-settings-tab='modules']");
+    assert.equal(await page.locator("[data-page-toggle='demo-index']").isChecked(), false);
+    await page.click("#browseModuleIndex");
+    assert.equal(await page.locator("#moduleSearch").inputValue(), "");
+    assert.deepEqual(errors, []);
+  }, {
+    dashboardHome: false,
+    localStorage: { "orqella.node": "peer" },
+    nodes: [{ id: "local", name: "test", local: true, online: true }, { id: "peer", name: "Peer", online: true }],
+    modulesByNode: { peer: [
+      { ...demoModule, name: "Alpha" },
+      { ...demoPage, id: "demo-index", source: "index:demo-index", has_settings: true,
+        pending_permissions: ["storage"], permissions: ["storage"],
+        config_schema: { fields: [{ key: "title", type: "text", label: "Title" }] } },
+    ] },
+  });
+});
+
+test("shared dashboard changes keep in-progress names and focus attached to their rows", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='dashboards']");
+    await page.fill("#newDashboardName", "Draft");
+    const name = "[data-dashboard-name='dashboard-home']";
+    await page.fill(name, "Local edit");
+    await page.route("**/api/v1/dashboards", route => route.fulfill({ json: {
+      initialized: true, version: 3, revision: 2, layouts: {}, layoutsInitialized: true,
+      dashboards: [{ id: "dashboard-other", name: "Other", visible: {} }, { id: "dashboard-home", name: "Home", visible: {} }],
+    } }));
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await page.waitForSelector("[data-dashboard-name='dashboard-other']");
+    assert.equal(await page.locator("#newDashboardName").inputValue(), "Draft");
+    assert.equal(await page.locator(`${name}:focus`).inputValue(), "Local edit");
+    assert.deepEqual(errors, []);
+  });
+});
+
 test("settings tabs render and switch", { skip: domSkip }, async () => {
   await withPage(async (page, errors) => {
     await page.click("[data-view='settings']");
@@ -926,6 +1193,21 @@ test("permission dialog wraps Tab and returns focus on Escape or Cancel", { skip
     await page.waitForSelector("[data-review='demo']:focus");
     assert.deepEqual(errors, []);
   }, { modules: [{ ...demoModule, permissions: ["storage"], pending_permissions: ["storage"] }] });
+});
+
+test("permissions remain reviewable after all requested access was granted", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='modules']");
+    await page.click("[data-review='demo']");
+    const access = page.locator("[data-permission='agent']");
+    assert.ok(await access.isChecked());
+    await access.uncheck();
+    const request = page.waitForRequest(req => req.url().endsWith("/modules/demo/permissions") && req.method() === "POST");
+    await page.click("#grantPermissions");
+    assert.deepEqual((await request).postDataJSON().permissions, ["node.metrics"]);
+    assert.deepEqual(errors, []);
+  }, { modules: [{ ...demoModule, permissions: ["node.metrics", "agent"], granted_permissions: ["node.metrics", "agent"], pending_permissions: [] }] });
 });
 
 test("ecosystem dialog returns focus to the redrawn machine row", { skip: domSkip }, async () => {
@@ -1365,6 +1647,139 @@ test("build view renders the prompt form", { skip: domSkip }, async () => {
     await page.waitForSelector("#startBuild");
     assert.deepEqual(errors, []);
   });
+});
+
+test("dashboard edits preserve live card documents across reordering, folding and picker changes", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    const body = page.frameLocator("[data-overview-frame='demo']").locator("body");
+    await body.evaluate((node) => { node.dataset.unsaved = "draft"; });
+    await page.locator("#overviewEditToggle").press("Enter");
+    await page.keyboard.press("ArrowRight");
+    await page.locator("[data-overview-resize='demo']").press("ArrowDown");
+    await page.fill("#overviewEditColumns", "12");
+    await page.keyboard.press("Enter");
+    await page.click("#overviewEditReset");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForSelector(".overview-grid[data-overview-columns='1']");
+    await page.locator("[data-overview-card='demo'] .overview-drag-handle").press("ArrowDown");
+    await page.uncheck("[data-overview-toggle='second']");
+    assert.equal(await page.locator("[data-overview-frame='second']").count(), 0);
+    await page.check("[data-overview-toggle='second']");
+    await page.click("#overviewEditDone");
+    assert.equal(await body.getAttribute("data-unsaved"), "draft");
+    assert.equal(await page.locator("[data-overview-frame='demo']").getAttribute("tabindex"), null);
+    assert.deepEqual(errors, []);
+  }, { modules: [demoModule, { ...demoModule, id: "second", name: "Second" }] });
+});
+
+test("dashboard pointer resize preserves folded width, ignores taps and rolls back on Escape", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.click("#overviewEditToggle");
+    await page.fill("#overviewEditColumns", "12");
+    await page.keyboard.press("Enter");
+    const handle = page.locator("[data-overview-resize='demo']");
+    const size = () => page.evaluate(() =>
+      JSON.parse(localStorage.getItem("orqella.dashboards.v1")).dashboards[0].layout.profiles.desktop.sizes);
+    await handle.click();
+    assert.deepEqual(await size(), {});
+    const box = await handle.boundingBox();
+    const drag = async () => {
+      await page.mouse.move(box.x + 10, box.y + 10);
+      await page.mouse.down();
+      await page.mouse.move(box.x + 10, box.y + 115);
+      await page.waitForSelector(".overview-resizing");
+    };
+    await drag();
+    await page.keyboard.press("Escape");
+    await page.mouse.up();
+    assert.equal(await page.locator(".overview-resizing").count(), 0);
+    assert.deepEqual(await handle.boundingBox(), box);
+    assert.deepEqual(await size(), {});
+    await drag();
+    await page.mouse.up();
+    assert.deepEqual(await size(), { demo: { width: demoModule.overview_width, height: demoModule.overview_height + 1 } });
+    assert.deepEqual(errors, []);
+  }, { viewport: { width: 720, height: 900 } });
+});
+
+test("dashboard touch gestures cancel cleanly, resize and reorder past the viewport edge", { skip: domSkip }, async (t) => {
+  const modules = [demoModule, ...["second", "third", "fourth"].map((id) => ({ ...demoModule, id, name: id }))];
+  await withPage(async (page, errors) => {
+    if (page.context().browser().browserType().name() !== "chromium") return t.skip("requires Chromium touch input");
+    const session = await page.context().newCDPSession(page);
+    const touch = (type, x, y) => session.send("Input.dispatchTouchEvent", {
+      type, touchPoints: x === undefined ? [] : [{ x, y }],
+    });
+    const mobile = () => page.evaluate(() =>
+      JSON.parse(localStorage.getItem("orqella.dashboards.v1")).dashboards[0].layout.profiles.mobile);
+    await page.locator("#overviewEditToggle").press("Enter");
+    await page.evaluate(() => { document.getElementById("coreView").scrollTop = 0; });
+    const resize = await page.locator("[data-overview-resize='demo']").boundingBox();
+    for (const end of ["touchCancel", "touchEnd"]) {
+      await touch("touchStart", resize.x + 15, resize.y + 15);
+      await touch("touchMove", resize.x + 15, resize.y + 115);
+      await page.waitForSelector(".overview-resizing");
+      await touch(end);
+      const height = end === "touchCancel" ? 2 : 3;
+      assert.equal(await page.locator("[data-overview-card='demo'] [data-overview-size]").textContent(), `${height} rows`);
+      assert.deepEqual((await mobile()).sizes, end === "touchCancel" ? {} : { demo: { height } });
+    }
+    const grip = await page.locator("[data-overview-card='demo'] .overview-drag-handle").boundingBox();
+    await touch("touchStart", grip.x + 10, grip.y + 10);
+    await touch("touchMove", grip.x + 10, 500);
+    await page.waitForSelector(".overview-drop-line");
+    await touch("touchCancel");
+    assert.equal(await page.locator(".overview-drop-line, .overview-drag-clone").count(), 0);
+    assert.deepEqual((await mobile()).order, []);
+    await touch("touchStart", grip.x + 10, grip.y + 10);
+    await touch("touchMove", grip.x + 10, 610);
+    await page.waitForFunction(() => document.querySelector("[data-overview-card='fourth']").getBoundingClientRect().bottom < 610);
+    await touch("touchEnd");
+    assert.deepEqual((await mobile()).order, ["second", "third", "fourth", "demo"]);
+    assert.deepEqual(errors, []);
+  }, {
+    modules, viewport: { width: 390, height: 620 },
+    dashboards: [{ id: "dashboard-home", name: "Home", visible: Object.fromEntries(modules.map(({ id }) => [id, true])) }],
+  });
+});
+
+test("dashboard drag coalesces pointer bursts and ignores another pointer's release", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.click("#overviewEditToggle");
+    const result = await page.evaluate(async () => {
+      const grip = document.querySelector(".overview-drag-handle");
+      const { x, y } = grip.getBoundingClientRect();
+      const targetX = document.querySelector("[data-overview-card='second']").getBoundingClientRect().left + 20;
+      const send = (type, clientX, pointerId = 42) => grip.dispatchEvent(new PointerEvent(type, {
+        bubbles: true, pointerId, isPrimary: pointerId === 42, clientX, clientY: y + 10,
+      }));
+      send("pointerdown", x + 10);
+      let reads = 0;
+      const rect = Element.prototype.getBoundingClientRect;
+      try {
+        Element.prototype.getBoundingClientRect = function () { reads++; return rect.call(this); };
+        for (let i = 0; i < 60; i++) send("pointermove", targetX - 59 + i);
+        send("pointerup", x, 43);
+        await new Promise(requestAnimationFrame);
+      } finally {
+        Element.prototype.getBoundingClientRect = rect;
+      }
+      const swapping = document.querySelector(".overview-swap-target")?.dataset.overviewCard;
+      send("pointercancel", targetX);
+      // Release before the next paint: commit the final position, not the stale preview.
+      send("pointerdown", x + 10);
+      send("pointermove", x + 15);
+      send("pointerup", targetX);
+      return { reads, swapping };
+    });
+    assert.equal(result.swapping, "second");
+    assert.ok(result.reads < 5, `unexpected repeated geometry reads: ${result.reads}`);
+    assert.equal(await page.locator(".overview-drag-clone, .overview-drop-preview, .overview-swap-target").count(), 0);
+    assert.deepEqual(await page.evaluate(() =>
+      JSON.parse(localStorage.getItem("orqella.dashboards.v1")).dashboards[0].layout.profiles.desktop.order),
+    ["second", "demo"]);
+    assert.deepEqual(errors, []);
+  }, { modules: [demoModule, { ...demoModule, id: "second", name: "Second" }] });
 });
 
 test("keyboard moves and resizes a desktop card without losing the focused grip", { skip: domSkip }, async () => {
@@ -1967,8 +2382,53 @@ test("a new client adopts the daemon dashboard layout", { skip: domSkip }, async
   }
 });
 
+test("inline module assets overlap, share pending reads and retain script order", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.waitForSelector("#ecosystem");
+    const result = await page.evaluate(async () => {
+      const id = "demo-page";
+      window.__ORQELLA_MODULE_ORIGINS = { [id]: "https://demo.example.test" };
+      const requested = [];
+      const original = window.fetch;
+      let finishFirst;
+      const first = new Promise(resolve => { finishFirst = resolve; });
+      const html = '<script src="a.js"></script><script src="b.js"></script><script src="a.js"></script>';
+      window.fetch = async (url, options) => {
+        if (!String(url).startsWith("/m/demo-page/")) return original(url, options);
+        if (url.endsWith("/")) return new Response(html, { headers: { "Content-Type": "text/html" } });
+        requested.push(url);
+        if (url.endsWith("a.js")) await first;
+        else finishFirst();
+        return new Response(url.endsWith("a.js") ? "first()" : "second()");
+      };
+      const channel = new MessageChannel();
+      const response = new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("asset requests did not overlap")), 3000);
+        channel.port1.onmessage = event => {
+          clearTimeout(timer);
+          resolve(event.data);
+        };
+      });
+      const target = { id, surface: "page", nonce: "test" };
+      try {
+        OrqellaFrames.handleModuleBootstrap(target, { ...target, module: id, inline: true }, channel.port2);
+        const bundle = await response;
+        const scripts = new DOMParser().parseFromString(bundle.html, "text/html").scripts;
+        return { requested, scripts: Array.from(scripts, element => element.textContent) };
+      } finally {
+        window.fetch = original;
+        channel.port1.close();
+      }
+    });
+    assert.deepEqual(result.requested, ["/m/demo-page/a.js", "/m/demo-page/b.js"]);
+    assert.deepEqual(result.scripts, ["first()", "second()", "first()"]);
+    assert.deepEqual(errors, []);
+  }, { dashboardHome: false, modules: [demoPage] });
+});
+
 test("module page requests survive a late iframe load event", { skip: domSkip }, async () => {
   await withPage(async (page, errors) => {
+    await page.waitForSelector("iframe[data-overview-frame]");
     // Some WebViews fire the iframe load event after the page has announced
     // frame-ready. Reproduce that ordering and make sure the page's first
     // request is still accepted instead of leaving it on its boot screen.
@@ -1993,8 +2453,27 @@ test("module page requests survive a late iframe load event", { skip: domSkip },
     const frame = await frameReady;
     assert.ok(frame, "module page frame should exist");
     await frame.waitForFunction(() => document.getElementById("status")?.textContent === "Page ready", null, { timeout: 5000 });
+    assert.equal(await page.locator("#coreView iframe").count(), 0, "leaving a dashboard must retire hidden cards");
+    const src = await page.getAttribute("#moduleFrame", "src");
+    await page.click("[data-module='demo-page']");
+    assert.equal(await page.getAttribute("#moduleFrame", "src"), src);
     assert.deepEqual(errors, []);
   }, { modules: [demoModule, demoPage] });
+});
+
+test("a late native app resolution cannot replace the newly selected module", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.evaluate(() => {
+      window.__ORQELLA_APP_ORIGIN_RESOLVER = () => new Promise(resolve => { window.finishOrigin = resolve; });
+    });
+    await page.click("[data-module='demo-launcher']");
+    await page.waitForFunction(() => Boolean(window.finishOrigin));
+    await page.click("[data-module='demo-page']");
+    await page.evaluate(() => window.finishOrigin("http://demo.orqella.localhost/"));
+    await page.waitForSelector('#moduleFrame[src^="/m/demo-page/"]');
+    assert.equal(await page.isVisible("#appSurface"), false);
+    assert.deepEqual(errors, []);
+  }, { modules: [demoModule, demoLauncher, demoPage] });
 });
 
 test("returning to a launcher module reloads its page", { skip: domSkip }, async () => {

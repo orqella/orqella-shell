@@ -1,6 +1,6 @@
 {
   "name": "orqella-shell",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "The Orqella dashboard shell: static HTML, CSS, and JavaScript served by the daemon on its own origin.",
   "type": "module",

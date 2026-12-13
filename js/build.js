@@ -5,15 +5,21 @@
   let $;
   let esc;
   let api;
+  let read;
   let toast;
   let refresh;
   let currentNode;
   let buildApi;
   let moduleIconUrl;
   let openConversationPayload;
+  let pollGeneration = 0;
 
   function install(ctx) {
-    ({ state, $, esc, api, toast, refresh, currentNode, buildApi, moduleIconUrl, openConversationPayload } = ctx);
+    ({ state, $, esc, api, read, toast, refresh, currentNode, buildApi, moduleIconUrl, openConversationPayload } = ctx);
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) clearTimeout(state.buildPollTimer);
+      else if (state.view === "build" && !state.app && $("jobList")) void pollJobs();
+    });
   }
 
   function isFinished(job) {
@@ -65,6 +71,7 @@
   function renderBuild() {
     const root = $("coreView");
     const nodeName = currentNode().name;
+    const needsAgent = state.node === "local" && state.info?.config?.agent?.command === "";
     const modules = [...state.modules].sort((a, b) => a.name.localeCompare(b.name));
     const editModule = state.buildEditModule
       ? modules.find((module) => module.id === state.buildEditModule)
@@ -76,7 +83,7 @@
       return `<div class="build-module-row">
         <span class="overview-glyph">${icon}</span>
         <div class="build-module-copy"><b>${esc(module.name)}</b><small>${esc(module.version)} · ${esc(module.id)}${module.enabled ? "" : " · disabled"}</small></div>
-        <button type="button" class="button ghost small-button" data-edit-module="${esc(module.id)}">Edit</button>
+        <button type="button" class="button ghost small-button" data-edit-module="${esc(module.id)}" ${needsAgent ? "disabled" : ""}>Edit</button>
       </div>`;
     }).join("");
     const editPanel = editModule
@@ -90,7 +97,10 @@
       </div>`
       : "";
     root.innerHTML = `<div class="stack">
-      <article class="card flat"><div class="row spread"><h2>Build a new page</h2><span class="small muted">${esc(nodeName)}</span></div><textarea class="field" id="buildPrompt" placeholder="Describe the page you want to build." style="margin-top:12px"></textarea><div class="row" style="margin-top:10px"><button class="button" id="startBuild">Start build</button></div></article>
+      <article class="card flat"><div class="row spread"><h2>Build a new page</h2><span class="small muted">${esc(nodeName)}</span></div>
+        ${needsAgent ? `<p class="lede">Choose a coding agent to turn a description into an app. You can also install ready-made apps without AI.</p>
+          <div class="row wrap"><button class="button" data-setup-agent>Choose agent</button><button class="button ghost" data-browse-apps>Browse apps</button></div>` : ""}
+        <div ${needsAgent ? "hidden" : ""}><textarea class="field" id="buildPrompt" placeholder="Describe the page you want to build." style="margin-top:12px"></textarea><div class="row" style="margin-top:10px"><button class="button" id="startBuild">Start build</button></div></div></article>
       <article class="card flat"><div class="row spread"><h2>Existing modules</h2><span class="small muted">${modules.length} on ${esc(nodeName)}</span></div><div class="build-module-list">${moduleRows || `<div class="empty small">No modules installed on ${esc(nodeName)}.</div>`}</div></article>
       <article class="card flat">
         <div class="row spread wrap">
@@ -106,21 +116,24 @@
     </div>`;
     updateJobsToolbar();
     $("startBuild").onclick = async () => {
-      const prompt = $("buildPrompt").value.trim();
+      const field = $("buildPrompt");
+      const button = $("startBuild");
+      const prompt = field.value.trim();
       if (!prompt) return;
-      $("startBuild").disabled = true;
+      button.disabled = true;
       try {
         const node = state.node;
         const result = await api(buildApi(node), { method: "POST", body: JSON.stringify({ prompt }) });
-        $("buildPrompt").value = "";
-        if (state.node === node) await pollJobs();
+        if (state.node !== node || !field.isConnected) return;
+        if (field.value.trim() === prompt) field.value = "";
+        void pollJobs();
         if (result?.open && await openConversationPayload(result.open)) {
           toast("Build started", "Opened the agent session.", "ok");
         } else {
           toast("Build started", "You can leave this page; the job keeps running.", "ok");
         }
       } catch (error) { toast("Could not start build", error.message, "bad"); }
-      finally { $("startBuild").disabled = false; }
+      finally { button.disabled = false; }
     };
     root.querySelectorAll("[data-edit-module]").forEach((button) => {
       button.onclick = () => {
@@ -150,11 +163,14 @@
       $("startModuleEdit").onclick = async () => {
         const prompt = $("moduleEditPrompt").value.trim();
         if (!prompt) return;
-        $("startModuleEdit").disabled = true;
-        $("moduleEditStatus").textContent = "Starting…";
+        const button = $("startModuleEdit");
+        const status = $("moduleEditStatus");
+        button.disabled = true;
+        status.textContent = "Starting…";
         try {
           const node = state.node;
           const result = await api(buildApi(node), { method: "POST", body: JSON.stringify({ module_id: editModule.id, prompt }) });
+          if (state.node !== node || !button.isConnected) return;
           state.buildEditModule = null;
           renderBuild();
           if (result?.open && await openConversationPayload(result.open)) {
@@ -163,8 +179,8 @@
             toast("Module edit started", editModule.name, "ok");
           }
         } catch (error) {
-          $("startModuleEdit").disabled = false;
-          $("moduleEditStatus").textContent = error.message;
+          button.disabled = false;
+          status.textContent = error.message;
           toast("Could not start module edit", error.message, "bad");
         }
       };
@@ -210,13 +226,16 @@
 
   async function pollJobs(options = {}) {
     const node = state.node;
+    const list = $("jobList");
+    if (!list) return;
+    const generation = ++pollGeneration;
+    const current = () => state.node === node && generation === pollGeneration && list.isConnected;
+    clearTimeout(state.buildPollTimer);
     try {
-      const jobs = await api(buildApi(node));
-      if (state.node !== node || state.view !== "build") return;
+      const jobs = await read(buildApi(node));
+      if (!current()) return;
       state.jobs = Array.isArray(jobs) ? jobs : [];
       state.jobsUpdatedAt = new Date();
-      const list = $("jobList");
-      if (!list) return;
       updateJobsToolbar();
       list.innerHTML = state.jobs.length ? state.jobs.map((job) => {
         const name = state.modules.find((module) => module.id === job.module_id)?.name || job.module_id || "module";
@@ -271,7 +290,8 @@
         button.onclick = async () => {
           button.disabled = true;
           try {
-            const result = await api(buildApi(node, `/${encodeURIComponent(button.dataset.openJob)}/open`));
+            const result = await read(buildApi(node, `/${encodeURIComponent(button.dataset.openJob)}/open`));
+            if (state.node !== node || !list.isConnected) return;
             if (!(await openConversationPayload(result.open))) throw new Error(result.open_error || "No conversation viewer is configured.");
             window.OrqellaSearch.record("build", button.dataset.openJob, node);
           } catch (error) {
@@ -325,14 +345,15 @@
           toast("Build result recovered", label, "ok");
         };
       });
-      if (state.buildPollTimer) clearTimeout(state.buildPollTimer);
-      state.buildPollTimer = state.view === "build" && state.jobs.some((job) => job.status === "queued" || job.status === "running")
-        ? setTimeout(() => { if (state.view === "build" && $("jobList")) pollJobs(); }, 3000)
-        : null;
+      if (!document.hidden && state.jobs.some(job => job.status === "queued" || job.status === "running")) {
+        state.buildPollTimer = setTimeout(() => { if (current()) void pollJobs(); }, 3000);
+      }
     } catch (error) {
-      if (state.node !== node || state.view !== "build") return;
-      const list = $("jobList");
-      if (list) list.innerHTML = `<div class="empty small">${esc(error.message || "Could not load build sessions.")}</div>`;
+      if (!current()) return;
+      list.innerHTML = `<div class="empty small">${esc(error.message || "Could not load build sessions.")}</div>`;
+      if (!document.hidden && state.jobs.some(job => job.status === "queued" || job.status === "running")) {
+        state.buildPollTimer = setTimeout(() => { if (current()) void pollJobs(); }, 10000);
+      }
       if (options.throwOnError) throw error;
     }
   }

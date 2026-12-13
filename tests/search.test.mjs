@@ -82,7 +82,7 @@ async function setup(t) {
     };
     const toast = (...args) => actions.push(["toast", ...args]);
     OrqellaBuild.install({
-      state, api, toast, $: (id) => document.getElementById(id), esc: String,
+      state, api, read: api, toast, $: (id) => document.getElementById(id), esc: String,
       buildApi: OrqellaSettings.buildApi, moduleIconUrl: () => null,
       currentNode: () => state.nodes.find((node) => node.id === state.node),
     });

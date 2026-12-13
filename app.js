@@ -13,7 +13,7 @@
   };
   // Must match package.json. The daemon refuses bundles outside its API range;
   // this is the shell's own half of the same contract.
-  const SHELL_VERSION = "0.1.0";
+  const SHELL_VERSION = "0.2.0";
   const SHELL_API_MIN = "1.1";
   const SHELL_API_MAX = "1.1";
 
@@ -55,7 +55,6 @@
     OVERVIEW_MAX_COLUMNS,
     OVERVIEW_MAX_ROWS,
     OVERVIEW_ROW_UNIT,
-    OVERVIEW_MIN_COLUMN_WIDTH,
     OVERVIEW_MOBILE_QUERY,
     clampInt,
     defaultDesktopLayout,
@@ -76,7 +75,6 @@
     localModules: [],
     modulesError: null,
     nodes: [],
-    peers: [],
     node: "local",
     view: "home",
     module: null,
@@ -161,8 +159,6 @@
     state.pageOrder = [...missing, ...state.pageOrder];
     savePageOrder();
   }
-
-  ensureDashboardPageOrder();
 
   function activateDashboard(id) {
     const dashboard = state.dashboards.find((entry) => entry.id === id) || state.dashboards[0];
@@ -285,7 +281,7 @@
 
   document.documentElement.classList.toggle("native-shell", nativeShell());
 
-  const api = window.OrqellaApi.api;
+  const { api, read } = window.OrqellaApi;
   const { bootstrapSession, showLockedShell, checkSessionExpiry } = window.OrqellaSession({
     $, nativeShell, nativeDisconnect, transportParam,
   });
@@ -294,14 +290,14 @@
     state, $, api, toast, activateDashboard, ensureDashboardPageOrder,
     saveDashboards, savePageOrder, saveViewState,
     onChange() {
+      if (!state.app && state.view === "home" && !$("ecosystem")) return render();
       renderNav();
+      if (state.app) return;
       if (dashboardIdFromView(state.view)) renderDashboard();
       else if (state.view === "settings" && state.settingsTab === "dashboards") renderSettingsDashboards();
-      else if (state.view === "home") Ecosystem.render();
     },
   });
 
-  const moduleId = (view = state.view) => view.startsWith("module:") ? view.slice(7) : null;
   const currentModule = () => state.modules.find((module) => module.id === state.module);
   const currentNode = () => state.nodes.find((node) => node.id === state.node) || state.nodes[0] || { id: "local", name: "local" };
   const moduleKey = (module) => module?.remote_node ? `${module.remote_node}:${module.id}` : module?.id;
@@ -311,10 +307,9 @@
   const moduleNameKey = (module) => String(module?.name ?? "").trim().toLocaleLowerCase();
 
   const Frames = window.OrqellaFrames;
-  Frames.install({ state, $, api, render, currentNode });
+  Frames.install({ state, $, api, currentNode, releaseInactiveViews });
   const {
     frameKey,
-    newFrameNonce,
     frameHash,
     setFrameNonce,
     frameNonceMatches,
@@ -327,22 +322,16 @@
     configureModuleFrame,
     handleModuleBootstrap,
     handleModuleBroker,
-    closeModuleBroker,
-    moduleContext,
-    sendContextTo,
     sendContext,
     sendOverviewContext,
     sendSettingsContext,
     sendThemeContext,
     rpc,
-    waitForAppFrame,
     appPayloadForSelectedNode,
     openApp,
     triggerDownload,
     unloadAppFrame,
     unloadModuleFrame,
-    recorderMime,
-    blobBase64,
     startModuleRecording,
     stopAllRecordings,
     stopModuleRecording,
@@ -351,70 +340,53 @@
 
   const Dashboard = window.OrqellaDashboard;
   Dashboard.install({
-    state, $, esc, render, selectModule, saveDashboards, saveSharedDashboards,
-    saveSharedDashboardOrder, savePageOrder, savePagePrefs, toast, moduleId,
-    currentNode, activeDashboard, moduleKey, clampInt, frameKey, newFrameNonce, frameHash, renderNav, dashboardIdFromView, dashboardPageKey, api, refresh,
-    moduleFrameSrc, moduleFrameSandbox, moduleUsable, moduleOriginFor, closeModuleBroker,
+    state, $, esc, selectModule, saveDashboards, saveSharedDashboards,
+    saveSharedDashboardOrder, savePageOrder, savePagePrefs, toast,
+    activeDashboard, moduleKey, clampInt, frameHash, renderNav, dashboardIdFromView, dashboardPageKey, api, refresh,
+    moduleFrameSrc, moduleFrameSandbox, moduleUsable, moduleOriginFor,
     defaultDesktopLayout, defaultMobileLayout, overviewProfile,
     resolveOverviewColumns, projectOverviewSpan, saveDashboardLayout,
     loadSharedDashboards,
-    OVERVIEW_DEFAULT_COLUMNS, OVERVIEW_MIN_COLUMN_WIDTH, OVERVIEW_MOBILE_QUERY,
+    OVERVIEW_DEFAULT_COLUMNS, OVERVIEW_MOBILE_QUERY,
     OVERVIEW_MAX_COLUMNS, OVERVIEW_MAX_ROWS, OVERVIEW_ROW_UNIT,
   });
   const {
     renderDashboard,
-    bindOverviewEditing,
     bindPageReorder,
     toggleModule,
-    sortedSettingsModules,
     ensureSelectedSettingsModule,
-    overviewVisible,
-    setOverviewVisible,
-    saveOverviewLayout,
-    orderedOverviewModules,
-    overviewCardSize,
-    overviewCardPosition,
-    ensureOverviewPositions,
-    setOverviewColumns,
-    resetOverviewLayout,
     setOverviewEditing,
     pageVisible,
     setPageVisible,
-    allPageKeys,
     orderedPageEntries,
     moduleIconUrl,
-    moduleSurfaceUrl,
   } = Dashboard;
 
   const Ecosystem = window.OrqellaEcosystem;
-  Ecosystem.install({ $, esc, api, openModuleOnNode, state });
+  Ecosystem.install({ $, esc, api, read, openModuleOnNode, state });
 
   const Settings = window.OrqellaSettings;
   Settings.install({
     state, $, esc, api, toast, render, renderNav, refresh, selectModule,
-    saveViewState, moduleId, frameKey, renderDashboard, saveSharedDashboards, saveDashboardLayout,
+    saveViewState, renderDashboard, saveSharedDashboards, saveDashboardLayout,
     savePageOrder, dashboardIdFromView, selectDashboard,
     selectView, setPageVisible, dashboardPageKey, newDashboardId,
     defaultDashboardLayout, sendContext, sendSettingsContext, sendThemeContext,
-    toggleModule, sortedSettingsModules, ensureSelectedSettingsModule,
+    toggleModule, ensureSelectedSettingsModule,
     nativeDisconnect, nativeKeepScreenOn, nativeBackgroundKeepAlive,
-    newFrameNonce, frameHash,
+    frameHash,
     moduleKey, pageVisible, openPermissions,
-    moduleFrameSrc, moduleFrameSandbox, moduleUsable, moduleOriginFor, closeModuleBroker,
+    moduleFrameSrc, moduleFrameSandbox, moduleUsable, moduleOriginFor,
   });
   const {
     renderSettings,
-    renderSettingsModules,
     renderSettingsDashboards,
-    renderSettingsGeneral,
-    renderSettingsModule,
-    fieldControl,
     buildApi,
   } = Settings;
 
   const Build = window.OrqellaBuild;
-  Build.install({ state, $, esc, api, toast, refresh, currentNode, buildApi, moduleIconUrl, openConversationPayload });
-  const { renderBuild, pollJobs } = Build;
+  Build.install({ state, $, esc, api, read, toast, refresh, currentNode, buildApi, moduleIconUrl, openConversationPayload });
+  const { renderBuild } = Build;
 
   function toast(title, message, kind = "") {
     const node = document.createElement("div");
@@ -443,85 +415,101 @@
 
   async function boot() {
     try {
-      state.info = await api("/api/v1/info");
+      // All four reads are independent once the session is verified. Only
+      // apply the document after checking compatibility and restoring hub scope.
+      const documents = Promise.all([
+        readInventory(),
+        read("/api/v1/dashboards", { cache: "no-store" }).catch(() => null),
+      ]).then(([inventory, initial]) => ({ inventory, initial }), error => ({ error }));
+      state.info = await read("/api/v1/info");
       const incompatible = incompatibleApi(state.info);
       if (incompatible) {
         $("coreView").innerHTML = `<div class="stack"><div class="empty"><h2>This shell does not support the daemon API</h2><p>The hub serves API <b class="mono">${esc(incompatible)}</b>; this shell (v${esc(SHELL_VERSION)}) requires API ${esc(SHELL_API_MIN)}.</p><p>On the serving hub, run <code>orqella update apply</code> and <code>orqella shell update</code>, then reload.</p></div></div>`;
         $("coreView").hidden = false;
         return;
       }
+      const { inventory, initial, error } = await documents;
+      if (error) throw error;
       restoreHubState();
-      await loadSharedDashboards({ rerender: false });
-      await refresh();
-      window.OrqellaSearch.init({ state, api, toast, openModule: openModuleOnNode, selectView,
-        selectNode: id => {
-          const target = state.nodes.find(node => node.id === id);
-          return target?.online === false ? wakeAndSelect(target) : switchNode(id);
-        } });
       const url = new URL(location.href);
       const requestedModule = url.searchParams.get("module");
       if (requestedModule) {
         url.searchParams.delete("module");
         history.replaceState(null, "", url);
-        await openModuleOnNode({ module: requestedModule, node: "local" })
-          .catch(error => toast("Could not open module", error.message, "bad"));
+        Object.assign(state, { node: "local", view: "home", module: null, modulePath: "" });
       }
-      if (state.info?.onboarding?.completed === false) showOnboarding();
+      await Promise.all([
+        loadSharedDashboards({ rerender: false, initial }),
+        applyInventory(inventory),
+      ]);
+      window.OrqellaSearch.init({ state, api, toast, openModule: openModuleOnNode, selectView,
+        selectNode: id => {
+          const target = state.nodes.find(node => node.id === id);
+          return target?.online === false ? wakeAndSelect(target) : switchNode(id);
+        } });
+      validateViewState();
+      if (!requestedModule || !selectModule(requestedModule)) {
+        render();
+        saveViewState();
+      }
+      if (state.info?.onboarding?.completed === false) {
+        window.OrqellaOnboarding({ $, state, api, read, Settings, selectModule, selectView, switchNode, moduleUsable, browseApps });
+      }
       setInterval(refreshNodes, 8000);
       setInterval(() => { if (!document.hidden) void loadSharedDashboards(); }, 15000);
       document.addEventListener("visibilitychange", () => {
         if (!document.hidden) void loadSharedDashboards();
       });
-      applyRail();
-      render();
     } catch (error) {
-      $("coreView").innerHTML = `<div class="stack"><div class="empty"><h2>Orqella is not answering</h2><p>${esc(error.message)}</p></div></div>`;
+      $("coreView").innerHTML = `<div class="stack"><div class="empty"><h2>Orqella is not answering</h2><p>${esc(error.message)}</p><button class="button" id="retryBoot">Retry</button></div></div>`;
+      $("retryBoot").onclick = () => location.reload();
       $("coreView").hidden = false;
     }
   }
 
-  async function loadNodeModules() {
-    if (state.node === "local") return state.localModules;
-    const node = state.nodes.find((candidate) => candidate.id === state.node);
-    if (!node || !node.online) {
-      throw new Error(`${node?.name || state.node} is offline`);
+  function readInventory() {
+    return Promise.all([read("/api/v1/modules"), read("/api/v1/nodes")]);
+  }
+
+  async function fetchModules(node, signal) {
+    const modules = await read(node === "local" ? "/api/v1/modules"
+      : `/api/v1/nodes/${encodeURIComponent(node)}/modules`, { signal });
+    if (!Array.isArray(modules)) throw new Error("Invalid module inventory.");
+    return node === "local" ? modules : modules.map(module => ({ ...module, remote_node: node }));
+  }
+
+  let inventoryGeneration = 0;
+  async function applyInventory([local, nodes], generation = inventoryGeneration) {
+    if (generation !== inventoryGeneration) return false;
+    const node = nodes.some(n => n.id === state.node && n.online) ? state.node : "local";
+    let modules = local;
+    let modulesError = null;
+    try {
+      if (node !== "local") modules = await fetchModules(node);
+    } catch (error) {
+      modules = [];
+      modulesError = error.message;
     }
-    const modules = await api(`/api/v1/nodes/${encodeURIComponent(state.node)}/modules`);
-    return Array.isArray(modules) ? modules.map((module) => ({ ...module, remote_node: state.node })) : [];
+    if (generation !== inventoryGeneration) return false;
+    // Never replay a saved peer URL (including its private path) on the hub.
+    if (state.node !== node) {
+      if (state.view.startsWith("module:") || state.app) state.view = "home";
+      Object.assign(state, { app: null, module: null, modulePath: "", jobs: [], jobsUpdatedAt: null, buildEditModule: null });
+    }
+    Object.assign(state, { nodes, node, localModules: local, modules, modulesError });
+    Store.storage().setItem("orqella.node", node);
+    Ecosystem.seed("local", local);
+    if (node !== "local" && !modulesError) Ecosystem.seed(node, modules);
+    return true;
   }
 
   async function refresh() {
+    const generation = ++inventoryGeneration;
+    if (!await applyInventory(await readInventory(), generation)) return;
     const coreView = $("coreView");
     const viewBefore = state.view;
-    const scrollTop = coreView?.scrollTop || 0;
-    const [modules, nodes, peers] = await Promise.all([
-      api("/api/v1/modules"),
-      api("/api/v1/nodes"),
-      api("/api/v1/peers"),
-    ]);
-    state.localModules = modules;
-    state.nodes = nodes;
-    state.peers = peers;
-    if (state.node !== "local") {
-      const selected = nodes.find((node) => node.id === state.node);
-      if (!selected || !selected.online) {
-        state.node = "local";
-        Store.storage().setItem("orqella.node", state.node);
-      }
-    }
-    try {
-      state.modules = await loadNodeModules();
-      state.modulesError = null;
-    } catch (error) {
-      state.modules = [];
-      state.modulesError = error.message || "Could not load modules from this machine.";
-    }
-    if (!state.module || !state.modules.some((module) => module.id === state.module && module.has_page && module.enabled)) {
-      state.module = state.modules.find((module) => module.has_page && module.enabled)?.id || null;
-    }
+    const scrollTop = coreView.scrollTop;
     validateViewState();
-    renderNav();
-    renderNodeSelect();
     render();
     saveViewState();
     if (state.view === viewBefore && coreView) {
@@ -529,34 +517,27 @@
     }
   }
 
+  let pollingNodes = false;
   async function refreshNodes() {
-    if (document.hidden) return;
+    if (document.hidden || pollingNodes || state.wake || pendingSwitch) return;
+    pollingNodes = true;
+    const generation = inventoryGeneration;
     try {
-      state.nodes = await api("/api/v1/nodes");
+      const nodes = await read("/api/v1/nodes");
+      if (state.wake || pendingSwitch || generation !== inventoryGeneration) return;
+      const previous = state.nodes;
+      state.nodes = nodes;
       renderNodeSelect();
-      if (state.wake) {
-        const target = state.nodes.find((node) => node.id === state.wake.node);
-        if (target?.online) await finishWake(true);
-        return;
+      if (state.node !== "local" && !nodes.some(n => n.id === state.node && n.online)) {
+        await applyNodeSelection("local");
+      } else if (state.view === "home" && !state.app) {
+        Ecosystem.nodesChanged(previous);
       }
-      if (state.node !== "local") {
-        const selected = state.nodes.find((node) => node.id === state.node);
-        if (!selected || !selected.online) {
-          state.node = "local";
-          Store.storage().setItem("orqella.node", state.node);
-          renderNodeSelect();
-          await refresh();
-          return;
-        }
-      }
-      if (!state.nodes.some((node) => node.id === state.node)) {
-        state.node = "local";
-        renderNodeSelect();
-        if (dashboardIdFromView(state.view)) renderDashboard();
-        else if (state.view === "home") Ecosystem.render();
-        else sendContext();
-      }
-    } catch {}
+    } catch {
+      // A transient failure is not evidence the selected machine went offline.
+    } finally {
+      pollingNodes = false;
+    }
   }
 
   function applyRail() {
@@ -679,6 +660,16 @@
     }
   }
 
+  function releaseInactiveViews() {
+    const core = $("coreView");
+    if (state.app || state.view !== "home") Ecosystem.unmount();
+    if (state.app || !dashboardIdFromView(state.view)) Dashboard.unmount();
+    if (state.app || state.view !== "settings") Settings.unmount();
+    if (state.app || state.view !== "build") clearTimeout(state.buildPollTimer);
+    // CSS hiding keeps cards and settings iframes polling in the background.
+    if ((state.app || state.view.startsWith("module:")) && core.firstChild) core.replaceChildren();
+  }
+
   function render() {
     const viewDashboardId = dashboardIdFromView(state.view);
     if (viewDashboardId) {
@@ -689,6 +680,7 @@
         saveViewState();
       }
     }
+    releaseInactiveViews();
     $("coreView").classList.toggle("is-ecosystem", state.view === "home" && !state.app);
     renderNav();
     renderNodeSelect();
@@ -707,6 +699,7 @@
       $("moduleHost").hidden = false;
       const module = currentModule();
       if (module && module.has_page && !moduleUsable(module)) {
+        unloadModuleFrame();
         $("moduleHost").hidden = true;
         $("coreView").hidden = false;
         $("coreView").innerHTML = `<div class="empty"><h2>Module origin unavailable</h2><p>This client requires an isolated module origin. Enable module origins and reload.</p></div>`;
@@ -720,9 +713,13 @@
         const target = module.remote_node
           ? `/n/${encodeURIComponent(module.remote_node)}/m/${encodeURIComponent(module.id)}/${suffix}`
           : `/m/${encodeURIComponent(module.id)}/${suffix}`;
-        const moduleFrameKey = `${key}|${path}`;
+        const moduleFrameKey = `${key}|${suffix}`;
         if (frame.dataset.module !== moduleFrameKey || !frame.dataset.frameNonce) {
           frame.dataset.module = moduleFrameKey;
+          frame.title = module.name;
+          $("moduleLoading").textContent = `Opening ${module.name}…`;
+          $("moduleLoading").hidden = false;
+          frame.onload = () => { $("moduleLoading").hidden = true; };
           state.moduleAtTop = true;
           const nonce = setFrameNonce(frame, "page", state.module);
           configureModuleFrame(frame, module);
@@ -738,8 +735,7 @@
             const transport = transportParam();
             frame.src = `${target.split("#")[0]}${separator}__orqella_reload=${encodeURIComponent(nonce)}${transport ? `&${transport}` : ""}${frameHash(nonce, module.ws_token)}`;
           }
-        }
-        setTimeout(sendContext, 40);
+        } else sendContext();
       } else {
         state.view = "home";
         state.module = null;
@@ -831,7 +827,8 @@
     button.setAttribute("aria-label", `Switch machine (current: ${selected?.name || "local"})`);
   }
 
-  function selectView(view) {
+  function selectView(view, settingsTab = "general") {
+    cancelSwitch();
     stopAllRecordings();
     const dashboardId = dashboardIdFromView(view);
     if (dashboardId) {
@@ -848,7 +845,7 @@
     state.modulePath = "";
     state.overviewEditing = false;
     state.buildEditModule = null;
-    if (view === "settings") state.settingsTab = "general";
+    if (view === "settings") state.settingsTab = settingsTab;
     render();
     saveViewState();
   }
@@ -863,6 +860,7 @@
   }
 
   function selectModule(id, path = "") {
+    cancelSwitch();
     stopAllRecordings();
     state.overviewEditing = false;
     state.buildEditModule = null;
@@ -889,33 +887,64 @@
     return true;
   }
 
-  async function probeNode(nodeId) {
+  async function probeNode(nodeId, signal) {
     try {
-      const nodes = await api(`/api/v1/nodes/${encodeURIComponent(nodeId)}/probe`, { method: "POST", body: "{}" });
+      const nodes = await api(`/api/v1/nodes/${encodeURIComponent(nodeId)}/probe`, { method: "POST", body: "{}", signal });
+      if (signal?.aborted) return;
       if (Array.isArray(nodes)) state.nodes = nodes;
     } catch {}
     renderNodeSelect();
     return state.nodes.find((node) => node.id === nodeId);
   }
 
-  async function switchNode(nodeId) {
-    if (state.node === nodeId) return true;
-    if (nodeId !== "local") {
-      const target = state.nodes.find((node) => node.id === nodeId);
-      if (!target?.online) return false;
+  let pendingSwitch;
+  function cancelSwitch() {
+    pendingSwitch?.abort();
+    pendingSwitch = null;
+    $("nodeButton").removeAttribute("aria-busy");
+  }
+
+  // The current machine remains authoritative until the target's own inventory
+  // arrives. Never render an old module or deliver its RPC on the new machine.
+  async function switchNode(nodeId, requiredPage = "") {
+    cancelSwitch();
+    if (state.node === nodeId && !state.modulesError &&
+        (!requiredPage || state.modules.some(m => m.id === requiredPage && m.enabled && m.has_page))) return true;
+    if (nodeId !== "local" && !state.nodes.some(n => n.id === nodeId && n.online)) return false;
+    const controller = new AbortController();
+    pendingSwitch = controller;
+    $("nodeButton").setAttribute("aria-busy", "true");
+    try {
+      const modules = await fetchModules(nodeId, controller.signal);
+      if (controller.signal.aborted) return false;
+      if (requiredPage && !modules.some(m => m.id === requiredPage && m.enabled && m.has_page)) {
+        throw new Error("This app isn't available on the selected machine.");
+      }
+      inventoryGeneration++;
+      stopAllRecordings();
+      Object.assign(state, {
+        node: nodeId, modules, modulesError: null, jobs: [], jobsUpdatedAt: null,
+        buildEditModule: null, modulePath: "",
+      });
+      if (nodeId === "local") state.localModules = modules;
+      Store.storage().setItem("orqella.node", nodeId);
+      Ecosystem.seed(nodeId, modules);
+      return true;
+    } catch (error) {
+      if (controller.signal.aborted) return false;
+      throw error;
+    } finally {
+      if (pendingSwitch === controller) {
+        pendingSwitch = null;
+        $("nodeButton").removeAttribute("aria-busy");
+      }
     }
-    state.node = nodeId;
-    Store.storage().setItem("orqella.node", state.node);
-    state.jobs = [];
-    state.jobsUpdatedAt = null;
-    state.buildEditModule = null;
-    await refresh();
-    return state.node === nodeId;
   }
 
   async function openModuleViewer(payload) {
     if (!payload?.module) return false;
-    if (payload.node && payload.node !== state.node && !(await switchNode(payload.node))) {
+    if (payload.path && !cleanModuleInnerPath(payload.path)) throw new Error("Invalid module path");
+    if (payload.node && payload.node !== state.node && !(await switchNode(payload.node, payload.module))) {
       toast("Machine unavailable", `${payload.node} is offline.`, "bad");
       return false;
     }
@@ -933,9 +962,12 @@
     }
     if (open.app) {
       const node = open.app.node;
-      if (node && node !== state.node && !(await switchNode(node))) {
-        toast("Machine unavailable", `${node} is offline.`, "bad");
-        return false;
+      if (node && node !== state.node) {
+        if (!await switchNode(node)) {
+          toast("Machine unavailable", `${node} is offline.`, "bad");
+          return false;
+        }
+        selectView("home");
       }
       openApp(appPayloadForSelectedNode(open.app))
         .catch((error) => toast("Could not open app", error.message, "bad"));
@@ -1044,7 +1076,7 @@
       if (!wake) throw new Error("machine unavailable");
       woke = await wakeAndSelect(target);
       if (!woke) throw new Error("machine did not come online");
-    } else if (node !== state.node && !(await switchNode(node))) {
+    } else if (!(await switchNode(node, moduleId))) {
       throw new Error("machine unavailable");
     }
     const module = state.modules.find((entry) => entry.id === moduleId);
@@ -1063,7 +1095,7 @@
     try {
       let response;
       if (message.method === "media.record.start") {
-        response = { result: await startModuleRecording(target.id) };
+        response = { result: await startModuleRecording(target.id, target.surface, message.nonce) };
       } else if (message.method === "media.record.stop") {
         response = { result: await stopModuleRecording(target.id) };
       } else if (message.method === "system.pick_directory") {
@@ -1097,6 +1129,8 @@
         }
       }
       respond({ type: "orqella:response", id, ok: true, result: response.result });
+      // An old launcher's delayed reply must not take over a newer selection.
+      if (pendingSwitch || !frameNonceMatches(target.frame, target.surface, target.id, message.nonce)) return;
       if (message.method === "app.open" && response.result?.url) {
         openApp(appPayloadForSelectedNode(response.result))
           .catch((error) => toast("Could not open app", error.message, "bad"));
@@ -1143,8 +1177,7 @@
       return;
     }
     if (message.type === "orqella:frame-height") {
-      const target = frameTarget(event.source);
-      if (!target || target.surface !== "settings") return;
+      if (target.surface !== "settings") return;
       const frame = state.settingsFrames.get(target.id);
       const height = Number(message.height);
       if (!frame || !Number.isFinite(height)) return;
@@ -1167,6 +1200,7 @@
     if (message.type === "orqella:frame-ready") {
       if (!frameNonceMatches(target.frame, target.surface, target.id, message.nonce)) return;
       if (target.surface === "page") {
+        $("moduleLoading").hidden = true;
         state.moduleAtTop = true;
         document.dispatchEvent(new Event("orqella:pull-refresh-sync"));
       }
@@ -1185,112 +1219,34 @@
     }
   });
 
-  function browseApps() {
+  function browseApps(query = "") {
     selectView("settings");
-    requestAnimationFrame(() => $("moduleIndexSettings")?.scrollIntoView({ block: "start" }));
+    Settings.openModuleIndex(query);
   }
 
   $("coreView").addEventListener("click", (event) => {
     if (event.target.closest("[data-browse-apps]")) browseApps();
+    if (event.target.closest("[data-setup-agent]")) selectView("settings", "agents");
   });
-
-  function showOnboarding() {
-    const modules = state.modules.filter((module) => module.enabled);
-    const pages = modules.filter((module) => module.has_page);
-    const harness = pages.find((module) => module.id === "agent-harness" && moduleUsable(module));
-    const canBuild = state.node === "local" && state.info.agent_available === true;
-    $("welcomeInventory").textContent = harness
-      ? "Agent Harness is installed. Open it to start a conversation or browse more apps."
-      : pages.length
-        ? "Your apps are ready in the launcher. Open one there or browse more apps."
-        : modules.some((module) => module.has_overview)
-          ? "Your modules provide cards. Open a dashboard, choose Edit and add a card, or browse apps with full pages."
-          : "Start with a ready-made app. You don’t need a coding agent or a second machine.";
-    $("openHarness").hidden = !harness;
-    $("browseApps").classList.toggle("ghost", Boolean(harness));
-    $("buildApp").hidden = !canBuild;
-    $("setupAgents").hidden = canBuild;
-    $("onboarding").hidden = false;
-    $("app").inert = true;
-    $(harness ? "openHarness" : "browseApps").focus();
-    const actions = {
-      browseApps,
-      openHarness: () => selectModule("agent-harness"),
-      buildApp: () => selectView("build"),
-      setupAgents: () => {
-        selectView("settings");
-        state.settingsTab = "agents";
-        render();
-        saveViewState();
-      },
-      finishOnboarding: () => selectView("home"),
-    };
-    const buttons = Object.keys(actions).map($);
-    for (const button of buttons) {
-      button.onclick = async () => {
-        buttons.forEach((item) => { item.disabled = true; });
-        try {
-          await api("/api/v1/onboarding/complete", { method: "POST", body: "{}" });
-          $("onboarding").hidden = true;
-          $("app").inert = false;
-          actions[button.id]();
-        } catch (error) {
-          toast("Could not finish onboarding", error.message, "bad");
-        } finally {
-          buttons.forEach((item) => { item.disabled = false; });
-        }
-      };
-    }
-  }
 
   async function applyNodeSelection(nodeId) {
     const previousModule = currentModule();
     const preserveModule = state.view.startsWith("module:") && !state.app && previousModule;
-    state.node = nodeId;
-    Store.storage().setItem("orqella.node", state.node);
-    state.jobs = [];
-    state.jobsUpdatedAt = null;
-    state.buildEditModule = null;
-    if (!preserveModule) {
-      state.view = "home";
-      state.module = null;
-      state.app = null;
-      state.overviewEditing = false;
-      $("moduleFrame").dataset.module = "";
-    }
     try {
-      await refresh();
+      if (!await switchNode(nodeId)) return false;
     } catch (error) {
       toast("Could not load machine modules", error.message, "bad");
-      state.view = "home";
-      state.module = null;
-      state.app = null;
-      $("moduleFrame").dataset.module = "";
-      render();
-      saveViewState();
-      return;
+      return false;
     }
     if (preserveModule) {
       const previousName = moduleNameKey(previousModule);
-      const match = state.modules.find((module) =>
-        module.enabled
-        && module.has_page
-        && (previousName ? moduleNameKey(module) === previousName : module.id === previousModule.id)
-      );
-      if (match) {
-        state.module = match.id;
-        state.view = `module:${match.id}`;
-        state.app = null;
-        render();
-      } else {
-        state.view = "home";
-        state.module = null;
-        state.app = null;
-        $("moduleFrame").dataset.module = "";
-        render();
-      }
-      saveViewState();
+      const pages = state.modules.filter(module => module.enabled && module.has_page);
+      const match = pages.find(module => module.id === previousModule.id)
+        || pages.find(module => previousName && moduleNameKey(module) === previousName);
+      if (match) return selectModule(match.id);
     }
+    selectView("home");
+    return true;
   }
 
   const WAKE_TIMEOUT_MS = 60000;
@@ -1302,19 +1258,20 @@
 
   async function wakeAndSelect(target) {
     if (state.wake) return false;
+    cancelSwitch();
     const attempt = {
       node: target.id,
       name: target.name,
-      previous: state.node,
     };
     state.wake = attempt;
     $("wakeTitle").textContent = `Waking ${target.name}…`;
-    $("wakeHint").textContent = "Sending a wake request and waiting for the machine to come online. This can take up to two minutes.";
+    $("wakeHint").textContent = "Sending a wake request and waiting up to a minute for the machine to come online.";
     showWake(true);
     renderNodeSelect();
     try {
       await api(`/api/v1/nodes/${encodeURIComponent(target.id)}/wake`, { method: "POST", body: "{}" });
     } catch (error) {
+      if (state.wake !== attempt) return false;
       return await finishWake(false, error.message);
     }
     const deadline = Date.now() + WAKE_TIMEOUT_MS;
@@ -1343,14 +1300,9 @@
     showWake(false);
     if (success) {
       toast("Machine awake", `${attempt.name} is online.`, "ok");
-      await applyNodeSelection(attempt.node);
-      return true;
+      return applyNodeSelection(attempt.node);
     }
-    const previous = state.nodes.find((node) => node.id === attempt.previous && node.online);
-    state.node = previous ? attempt.previous : "local";
-    Store.storage().setItem("orqella.node", state.node);
     renderNodeSelect();
-    render();
     const machine = state.nodes.find((node) => node.id === state.node);
     toast(title, detail || `Staying on ${machine?.name || "this machine"}.`, kind);
     return false;
@@ -1359,7 +1311,7 @@
   $("cancelWake").addEventListener("click", () => {
     const attempt = state.wake;
     if (!attempt) return;
-    const machine = state.nodes.find((node) => node.id === attempt.previous);
+    const machine = currentNode();
     finishWake(false, `Staying on ${machine?.name || "this machine"}.`, "", "Wake cancelled");
   });
 
@@ -1379,7 +1331,12 @@
       return;
     }
     if (!target.online) {
-      target = await probeNode(target.id);
+      cancelSwitch();
+      const controller = new AbortController();
+      pendingSwitch = controller;
+      target = await probeNode(target.id, controller.signal);
+      if (controller.signal.aborted) return;
+      pendingSwitch = null;
       if (!target) {
         renderNodeSelect();
         return;
@@ -1396,6 +1353,7 @@
       renderNodeSelect();
       return;
     }
+    if (target.id === state.node && !state.modulesError) return cancelSwitch();
     await applyNodeSelection(target.id);
   });
   $("nodeMenu").addEventListener("keydown", (event) => {
@@ -1453,8 +1411,10 @@
   }
 
   function permissionTitle(permission) {
-    if (permission === "agent") return "Runs your configured coding agent with your user privileges";
-    if (permission === "backend") return "Runs a sidecar process";
+    if (permission === "node.metrics") return "Reads CPU and memory use, running processes, disks and network statistics";
+    if (permission === "nodes.read") return "Lists this computer and other connected machines";
+    if (permission === "agent") return "Runs your chosen coding agent, which can read and change files as you";
+    if (permission === "backend") return "Runs the module’s background program on the selected machine";
     if (permission === "downloads") return "Saves files from this module's sidecar to your device";
     if (permission === "app.open") return "Opens a full app surface in a dedicated window";
     if (permission === "mcp") return "Exposes this module's declared tools to Orqella MCP clients";
@@ -1480,7 +1440,7 @@
     const targetName = state.nodes?.find((entry) => entry.id === node)?.name || node;
     const targetPrefix = (node || "local") === "local" ? "" : `${targetName}: `;
     $("permissionIntro").textContent = targetPrefix + (module.pending_permissions?.length
-      ? "This update is asking for access that was not granted before. Review it before allowing."
+      ? "Choose what this module can do. Leave a permission unchecked to deny it. You can change this later in Settings → Modules."
       : "Choose which capabilities this module may use.");
     $("permissionList").innerHTML = (module.permissions || []).map((permission) => {
       const granted = (module.granted_permissions || []).includes(permission);
@@ -1488,7 +1448,7 @@
       const warning = unsandboxed && permission === "backend"
         ? `<small class="permission-warning">This sidecar runs unsandboxed as your logged-in user, outside the module sandbox. Granting backend accepts that; only do so if you trust ${esc(module.name)}.</small>`
         : "";
-      return `<label class="permission-row"><input type="checkbox" data-permission="${esc(permission)}" ${granted ? "checked" : ""}><span class="perm" title="${esc(permissionTitle(permission))}">${esc(permission)}</span><span>${pending ? "newly requested — leave unchecked to deny" : granted ? "already granted" : "declared by module"}${permissionTitle(permission) ? ` · ${esc(permissionTitle(permission))}` : ""}${warning}</span></label>`;
+      return `<label class="permission-row"><input type="checkbox" data-permission="${esc(permission)}" ${granted ? "checked" : ""}><span class="perm" title="${esc(permissionTitle(permission))}">${esc(permission)}</span><span>${pending ? "not granted" : granted ? "already granted" : "declared by module"}${permissionTitle(permission) ? ` · ${esc(permissionTitle(permission))}` : ""}${warning}</span></label>`;
     }).join("") || `<div class="empty">This module declares no host permissions.</div>`;
     const mcpTools = module.mcp?.enabled ? (module.mcp.tools || []) : [];
     const mcpBox = $("permissionMcpTools");
