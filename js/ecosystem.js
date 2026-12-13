@@ -1,21 +1,24 @@
 (function (global) {
   "use strict";
 
-  // The ecosystem is the shell's home page. It used to be an overview-card
-  // module; this copy reads the same inventory through the shell API so the
-  // launcher works without an installed module or a sandboxed frame.
+  // Home works without any installed modules or sandboxed frames.
+  const Home = global.OrqellaHome;
   let $;
   let esc;
   let api;
   let read;
   let openModuleOnNode;
   let state;
+  let selectView;
+  let wakeAndSelect;
+  let openPermissions;
 
   const CACHE_KEY = "orqella.ecosystem.cache.v1";
   const PINS_KEY = "orqella.ecosystem.pins.v1";
   const PINS_SYNCED_KEY = "orqella.ecosystem.pins.synced.v1";
   const PINS_PENDING_KEY = "orqella.ecosystem.pins.pending.v1";
   const CHANGES_KEY = "orqella.ecosystem.pins.changes.v2";
+  const GROUPED_KEY = "orqella.home.grouped";
   let pinChanges = {};
   let patchSupported = false;
   let pinGeneration = 0;
@@ -26,10 +29,10 @@
   const HOST_MIN_WIDTH = 220;
   const HOST_MAX_WIDTH = 320;
   // Icon, pin, gaps, padding, borders, and a small inner-scrollbar allowance.
-  const HOST_CHROME = 104;
+  const HOST_CHROME = 130;
   // A host must keep its header and three module rows visible before another
   // horizontal split is allowed.
-  const HOST_MIN_HEIGHT = 240;
+  const HOST_MIN_HEIGHT = 272;
 
   const sheet = {
     layout: null,
@@ -55,7 +58,7 @@
   let globalsInstalled = false;
 
   function install(ctx) {
-    ({ $, esc, api, read, openModuleOnNode, state } = ctx);
+    ({ $, esc, api, read, openModuleOnNode, state, selectView, wakeAndSelect, openPermissions } = ctx);
     if (globalsInstalled) return;
     globalsInstalled = true;
     document.addEventListener("keydown", (event) => {
@@ -142,39 +145,12 @@
   }
 
   function layoutFor(width, height) {
-    let room = 0;
-    if (width >= 300 && height >= 190) room = 1;
-    if (
-      (width >= 480 && height >= 290)
-      || (width >= 640 && height >= 190)
-      || (width >= 380 && height >= 420)
-      || (width >= 300 && height >= 520)
-    ) {
-      room = 2;
-    }
-    if ((width >= 760 && height >= 340) || (width >= 440 && height >= 560)) {
-      room = 3;
-    }
     return {
       width,
       height,
-      room,
+      compact: width < 300,
       mobile: mobileLayout(width),
-      pinned: room >= 1,
-      foot: room >= 1,
-      tileMin: room >= 3 ? 250 : room >= 2 ? 220 : 160,
     };
-  }
-
-  function applyLayout() {
-    if (!mounted || !sheet.layout) return;
-    const root = mounted.root;
-    root.dataset.room = String(sheet.layout.room);
-    root.dataset.mobile = sheet.layout.mobile ? "true" : "false";
-    mounted.els.machines.style.setProperty(
-      "--tile-min",
-      `${sheet.layout.tileMin}px`,
-    );
   }
 
   // ---------------------------------------------------------------------------
@@ -293,6 +269,7 @@
         id: node.id,
         name: String(node.name || cached?.name || node.id),
         local: node.local === true || node.id === "local",
+        wake: Boolean(node.wake),
         online: node.online !== false,
         live,
         cachedAt: live ? "" : (cached?.saved_at || ""),
@@ -309,32 +286,6 @@
       return byName(a, b);
     });
     return nodes;
-  }
-
-  function pinnedItems(nodes) {
-    if (!Object.keys(sheet.pins).length) return [];
-    const found = new Map();
-    for (const node of nodes) {
-      for (const module of node.modules) {
-        const key = pinKey(node.id, module.id);
-        if (Object.hasOwn(sheet.pins, key)) found.set(key, { node, module, at: Number(sheet.pins[key]) || 0 });
-      }
-    }
-    return Object.keys(sheet.pins)
-      .filter((key) => found.has(key))
-      .sort((a, b) => (found.get(a).at || 0) - (found.get(b).at || 0))
-      .map((key) => found.get(key));
-  }
-
-  function summarize(nodes) {
-    const online = nodes.filter((node) => node.online);
-    const offline = nodes.filter((node) => !node.online);
-    const apps = nodes.reduce(
-      (total, node) => total + node.modules.length,
-      0,
-    );
-    const pinned = pinnedItems(nodes);
-    return { online, offline, apps, pinned };
   }
 
   function persistCache(nodes) {
@@ -522,13 +473,23 @@
 
   function renderMark(node, module) {
     const icon = node.online ? iconUrl(node, module) : "";
-    return `<span class="app-mark${icon ? "" : " no-icon"}" aria-hidden="true">${icon ? `<img class="app-icon" src="${esc(icon)}" alt="" loading="lazy" data-app-icon>` : ""}<span class="app-letter">${esc(initial(module.name))}</span></span>`;
+    // Tint the outline glyphs shipped by these modules. Preserve the original
+    // artwork of full-color SVGs and third-party icons.
+    const outline = module.icon === "ui/icon.svg" &&
+      ["feed", "files", "system", "agent-harness", "vm-lab", "voice-assistant", "workspace-picker"].includes(module.id);
+    return `<span class="app-mark tone-${Home.tone(module.id)}${icon ? "" : " no-icon"}" aria-hidden="true">${icon ? `<img class="app-icon${outline ? " outline-icon" : ""}" src="${esc(icon)}" alt="" loading="lazy" data-app-icon>` : ""}<span class="app-letter">${esc(initial(module.name))}</span></span>`;
   }
 
   function bindAppIcons(root) {
     root.querySelectorAll("img[data-app-icon]").forEach((image) => {
       const mark = image.closest(".app-mark");
       const missing = () => mark?.classList.add("icon-missing");
+      if (image.classList.contains("outline-icon")) {
+        // Defer the mask too, so it doesn't fetch every off-screen peer icon.
+        const loaded = () => mark.style.setProperty("--symbol", `url("${image.src}")`);
+        if (image.complete && image.naturalWidth) loaded();
+        else image.addEventListener("load", loaded, { once: true });
+      }
       image.addEventListener("error", missing, { once: true });
       if (image.complete && image.naturalWidth === 0) missing();
     });
@@ -538,10 +499,15 @@
   // Rendering
   // ---------------------------------------------------------------------------
 
-  function renderAppTile(node, module, { showMachine = false, overlay = false } = {}) {
+  function pinButton(node, module) {
+    const pinned = isPinned(node.id, module.id);
+    return `<button class="app-pin" type="button" data-pin-module="${esc(module.id)}" data-node="${esc(node.id)}" aria-pressed="${pinned}" title="${pinned ? "Unpin" : "Pin"} ${esc(module.name)} on ${esc(node.name)}" aria-label="Pin ${esc(module.name)} on ${esc(node.name)}">${Home.icon("star")}</button>`;
+  }
+
+  function renderAppTile(node, module, showMachine = false) {
     const pinned = isPinned(node.id, module.id);
     const machine = showMachine
-      ? `<span class="app-machine">${esc(node.name)}</span>`
+      ? `<span class="app-machine">${node.online ? "" : "Offline · "}${esc(node.name)}</span>`
       : "";
     const title = [
       module.name,
@@ -550,18 +516,18 @@
       node.online ? "" : "Wake machine to open",
     ].filter(Boolean).join(" · ");
     return `<div class="app-tile${pinned ? " is-pinned" : ""}${node.online ? "" : " is-offline"}">
-      <button class="app-open" type="button" data-open-module="${esc(module.id)}" data-node="${esc(node.id)}" title="${esc(title)}" aria-label="${esc(`Open ${module.name} on ${node.name}`)}">
+      <button class="app-open" type="button" data-open-module="${esc(module.id)}" data-node="${esc(node.id)}" title="${esc(title)}" aria-label="${esc(node.online ? `Open ${module.name} on ${node.name}` : `Wake ${node.name} to open ${module.name}`)}">
         ${renderMark(node, module)}
         <span class="app-copy">
           <span class="app-name">${esc(module.name)}</span>
           ${machine}
         </span>
       </button>
-      ${sheet.layout.room >= 1 || overlay ? `<button class="app-pin" type="button" data-pin-module="${esc(module.id)}" data-node="${esc(node.id)}" aria-pressed="${pinned ? "true" : "false"}" title="${esc(pinned ? "Unpin from quick access" : "Pin to quick access")}" aria-label="${esc(pinned ? `Unpin ${module.name}` : `Pin ${module.name}`)}">${pinned ? "★" : "☆"}</button>` : ""}
+      ${pinButton(node, module)}
     </div>`;
   }
 
-  function renderApps(node, { overlay = false } = {}) {
+  function renderApps(node) {
     if (!node.modules.length) {
       const message = node.error
         ? "No cached apps"
@@ -570,7 +536,7 @@
           : "No apps";
       return `<span class="app-empty"${node.error ? ` title="${esc(node.error)}"` : ""}>${esc(message)}</span>`;
     }
-    return `<div class="apps">${node.modules.map((module) => renderAppTile(node, module, { overlay })).join("")}</div>`;
+    return `<div class="apps">${node.modules.map((module) => renderAppTile(node, module)).join("")}</div>`;
   }
 
   function hostWidthFor(nodes, availableWidth) {
@@ -601,7 +567,7 @@
   function renderHostBoard(online, els) {
     els.machines.className = "machines host-board";
     const availableWidth = Math.max(1, els.machines.clientWidth - 2);
-    const availableHeight = Math.max(1, els.machines.clientHeight || 1);
+    const availableHeight = Math.max(HOST_MIN_HEIGHT, sheet.layout.height - 260);
     const hostWidth = hostWidthFor(online, availableWidth);
     const columns = Math.max(
       1,
@@ -625,21 +591,10 @@
       const height = index < visibleRows ? rowHeight : HOST_MIN_HEIGHT;
       return `<div class="host-row" style="--row-max-height:${Math.floor(height)}px">${group.map(renderMachine).join("")}</div>`;
     }).join("");
-    els.machines.style.setProperty("--host-width", `${hostWidth}px`);
+    const width = Math.floor((availableWidth + HOST_GAP) / sizes[0]) - HOST_GAP;
+    els.machines.style.setProperty("--host-width", `${Math.min(width, 420)}px`);
     els.machines.innerHTML = rows;
     bindAppIcons(els.machines);
-  }
-
-  function renderPinned(summary) {
-    const els = mounted.els;
-    if (!sheet.layout.pinned || !summary.pinned.length) {
-      els.pinned.hidden = true;
-      els.pinned.innerHTML = "";
-      return;
-    }
-    els.pinned.hidden = false;
-    els.pinned.innerHTML = `<div class="pinned-label">Pinned</div><div class="pinned-grid">${summary.pinned.map(({ node, module }) => renderAppTile(node, module, { showMachine: true })).join("")}</div>`;
-    bindAppIcons(els.pinned);
   }
 
   function machineState(node) {
@@ -649,9 +604,6 @@
   function renderMachine(node) {
     const stateName = machineState(node);
     const count = node.modules.length;
-    const countLabel = sheet.layout.room >= 3
-      ? `${count} ${plural(count, "app")}`
-      : String(count);
     const title = [
       node.name,
       node.local ? "this machine" : "",
@@ -663,9 +615,8 @@
       <header class="machine-head">
         <span class="status-dot ${stateName}"></span>
         <span class="machine-name">${esc(node.name)}</span>
-        ${node.local ? '<span class="machine-tag">this machine</span>' : ""}
         <span class="machine-spacer"></span>
-        <span class="machine-count" title="${esc(`${count} ${plural(count, "app")}`)}">${esc(countLabel)}</span>
+        <span class="machine-count">${count} ${plural(count, "app")}</span>
       </header>
       ${node.error && !node.modules.length
         ? `<span class="app-empty" title="${esc(node.error)}">modules unavailable</span>`
@@ -685,36 +636,201 @@
     </button>`;
   }
 
-  function renderMachines(nodes) {
-    const els = mounted.els;
-    const online = nodes.filter((node) => node.online);
+  // Recents are optional, shared by the hub, and never written to local storage.
+  // Resolve labels from the current inventory, not saved URLs or prompt text.
+  function clearRecent() {
+    if (!mounted) return;
+    mounted.recentRequest?.abort();
+    mounted.recent = [];
+    mounted.builds.clear();
+    requestRender();
+  }
+
+  async function loadRecent() {
+    if (!mounted || document.hidden) return;
+    mounted.recentRequest?.abort();
+    const controller = new AbortController();
+    mounted.recentRequest = controller;
+    const { signal } = controller;
+    try {
+      const recent = await global.OrqellaSearch.readRecent(signal);
+      if (signal.aborted) return;
+      mounted.recent = recent;
+      requestRender();
+      // Only look up jobs on machines represented in the visible row, and
+      // only when their recent build changes. Never hold up the launcher.
+      const visible = destinations(buildNodes());
+      const requested = new Set();
+      for (const item of visible) {
+        if (item.kind !== "build" || !item.online) continue;
+        const { node, at } = item;
+        if (requested.has(node) || mounted.builds.get(node)?.at >= at) continue;
+        requested.add(node);
+        void read(global.OrqellaSettings.buildApi(node), { signal }).then(jobs => {
+          if (signal.aborted) return;
+          const names = new Map(jobs.map(job => [job.id, job.module_id]));
+          mounted.builds.set(node, { at, names });
+          requestRender();
+        }).catch(() => {
+          if (!signal.aborted) mounted.builds.delete(node);
+        });
+      }
+    } catch {
+      if (!signal.aborted) clearRecent();
+    }
+  }
+
+  function destinations(nodes) {
+    const items = [];
+    for (const entry of mounted.recent) {
+      const node = nodes.find(n => n.id === entry.node);
+      if (!node) continue;
+      const { kind, id } = entry;
+      let name, mark, tone;
+      if (kind === "module") {
+        const module = moduleFor(node, id);
+        if (!module && node.online) continue;
+        name = module?.name || id;
+        mark = renderMark(node, module || { id, name });
+        tone = Home.tone(id);
+      } else if (kind === "dashboard") {
+        name = state.dashboards.find(d => d.id === id)?.name;
+        if (!name) continue;
+        mark = Home.icon("dashboard");
+        tone = "blue";
+      } else {
+        const jobs = mounted.builds.get(node.id);
+        if (jobs && jobs.at >= entry.at && !jobs.names.has(id)) continue;
+        const moduleId = jobs?.names.get(id);
+        name = moduleFor(node, moduleId)?.name || (moduleId
+          ? String(moduleId).replace(/[-_]+/g, " ").replace(/^./, c => c.toUpperCase())
+          : `Build ${id.slice(0, 8)}`);
+        mark = Home.icon("build");
+        tone = "violet";
+      }
+      items.push({ ...entry, name, mark, tone, machine: node.name, online: node.online });
+      if (items.length === 3) break;
+    }
+    return items;
+  }
+
+  function renderRecent(nodes) {
+    const { recent, cards } = mounted.els;
+    const items = destinations(nodes);
+    mounted.destinations = items;
+    recent.hidden = !items.length;
+    const html = items.map((item, i) => {
+      const type = { module: "", dashboard: "Dashboard", build: "Build" }[item.kind];
+      const detail = [type, item.machine, !item.online && "Offline · Wake to open"].filter(Boolean).join(" · ");
+      return `<button class="eco-feature tone-${item.tone}" type="button" data-recent="${i}">
+        ${Home.art(i)}${item.mark}<strong>${esc(item.name)}</strong>
+        <span>${esc(detail)} · <time></time></span>
+      </button>`;
+    }).join("");
+    if (mounted.recentHtml !== html) {
+      mounted.recentHtml = html;
+      cards.innerHTML = html;
+      bindAppIcons(cards);
+    }
+    cards.querySelectorAll("time").forEach((el, i) => {
+      el.textContent = global.OrqellaSearch.ago(items[i].at);
+    });
+  }
+
+  function startChoices(suggestion, dashboard) {
+    const connected = state.tailnetStatus?.enabled ?? state.info.config?.tailnet?.enabled;
+    return `<div class="eco-choices">
+      <button type="button" data-home-action="direct">${Home.icon("devices")}<span>
+        <strong>${esc(connected ? "Connect another device" : suggestion?.phone || "Use Orqella from your phone")}</strong>
+        <small>${connected ? "Check your Tailscale connection and address." : "Set up private access with Tailscale."}</small>
+      </span></button>
+      ${dashboard
+        ? `<button type="button" data-home-action="dashboard">${Home.icon("dashboard")}<span>
+            <strong>${state.dashboards.length ? "Open your dashboard" : "Create a dashboard"}</strong>
+            <small>Choose the cards you want to see at a glance.</small></span></button>`
+        : `<button type="button" data-home-action="build">${Home.icon("build")}<span>
+            <strong>Build an app of your own</strong><small>Start with an idea and a coding agent.</small></span></button>`}
+    </div>`;
+  }
+
+  function renderStart(online) {
+    const cards = online.some(node => sheet.inventory.get(node.id).modules.some(m => m.enabled && m.has_overview));
+    const name = online.find(n => n.id === state.node)?.name || state.node;
+    return `<div class="eco-intro">
+      <h2>${cards ? "Your modules provide cards" : "What would you like to do?"}</h2>
+      <p>${cards ? "Open a dashboard and choose Edit to add a card, or install an app with a page." :
+        `Choose an app for ${esc(name)}. Review permissions before you install.`}</p>
+      ${Home.starters()}
+      ${startChoices(null, cards)}
+    </div>`;
+  }
+
+  function renderFirst(node, module) {
+    const suggestion = Home.suggestions.find(s => s.id === module.id);
+    const pending = state.localModules.find(m => m.id === module.id)?.pending_permissions?.length;
+    return `<div class="eco-first">
+      <button type="button" class="eco-feature tone-${Home.tone(module.id)}" data-open-module="${esc(module.id)}" data-node="${esc(node.id)}">
+        ${Home.art(Math.max(0, Home.suggestions.indexOf(suggestion)))}${renderMark(node, module)}
+        <strong>${esc(module.name)} is installed on ${esc(node.name)}</strong>
+        <span>${esc(suggestion?.text || module.description)}</span>
+        <b>Open ${esc(module.name)} →</b>
+      </button>
+      ${pinButton(node, module)}
+      ${pending ? `<button class="button ghost" type="button" data-review-first="${esc(module.id)}">Review permissions</button>` : ""}
+      ${startChoices(suggestion, module.has_overview)}
+    </div>`;
+  }
+
+  function renderMachines(nodes, online) {
+    const { els, filter } = mounted;
+    const ready = online.length && online.every(n => n.live && !n.error);
+    const empty = ready && nodes.every(n => !n.modules.length);
+    const first = ready && nodes.length === 1 && online[0].id === "local" && online[0].modules.length === 1
+      && !mounted.destinations.length && !isPinned(online[0].id, online[0].modules[0].id);
+    const grouped = mounted.grouped && nodes.length > 1;
+    els.search.hidden = empty && !mounted.destinations.length;
+    els.library.hidden = empty || first || !online.length;
+    els.layout.hidden = nodes.length < 2;
+    els.layout.querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", String(grouped === (b.dataset.layout === "machines"))));
+    els.filters.hidden = grouped;
+    els.machines.className = "machines";
     if (!online.length) {
-      els.machines.className = "machines";
       els.machines.innerHTML = `<div class="empty eco-empty">${esc(emptyMessage())}</div>`;
-      return;
-    }
-    if (!sheet.loading && online.every(node => node.live && !node.error && !node.modules.length)) {
-      const cards = online.some(node => sheet.inventory.get(node.id).modules.some(m => m.enabled && m.has_overview));
-      els.machines.className = "machines";
-      els.machines.innerHTML = `<div class="empty eco-empty launcher-start">
-        <h2>${cards ? "Your modules provide cards" : "Add your first app"}</h2>
-        <p>${cards ? "Open a dashboard and choose Edit to add a card. Install an app with a page to see it here." : "Choose an app from the module catalog on the selected machine. No coding agent needed."}</p>
-        <button class="button" type="button" data-browse-apps>Browse apps</button>
-      </div>`;
-      return;
-    }
-    if (sheet.layout.mobile || sheet.layout.room === 0) {
-      if (sheet.layout.room === 0) {
-        els.machines.className = "machines is-list";
+    } else if (empty) {
+      els.machines.innerHTML = renderStart(online);
+    } else if (first) {
+      els.machines.innerHTML = renderFirst(online[0], online[0].modules[0]);
+    } else if (grouped) {
+      if (sheet.layout.compact) {
+        els.machines.classList.add("is-list");
         els.machines.innerHTML = online.map(renderMachineRow).join("");
+      } else if (sheet.layout.mobile) {
+        els.machines.innerHTML = online.map(renderMachine).join("");
+      } else {
+        renderHostBoard(online, els);
         return;
       }
-      els.machines.className = "machines";
-      els.machines.innerHTML = online.map(renderMachine).join("");
-      bindAppIcons(els.machines);
-      return;
+    } else {
+      const filters = [["all", "All"], ["pinned", "Pinned"]];
+      if (nodes.length > 1) for (const n of online) filters.push([`node:${n.id}`, n.name, machineState(n)]);
+      els.filters.innerHTML = filters.map(([id, label, status]) =>
+        `<button type="button" data-filter="${esc(id)}" aria-pressed="${id === filter}">${status ? `<span class="status-dot ${status}"></span>` : ""}${esc(label)}</button>`
+      ).join("");
+      const items = nodes.flatMap(node => node.modules.map(module => ({
+        node, module, pinned: isPinned(node.id, module.id),
+      }))).filter(item => {
+        if (filter === "pinned") return item.pinned;
+        if (filter === "all") return item.node.online || item.pinned;
+        return `node:${item.node.id}` === filter;
+      });
+      items.sort((a, b) => b.pinned - a.pinned || byName(a.module, b.module) || byName(a.node, b.node));
+      const message = filter === "pinned" ? "Use the star on an app to pin it here."
+        : sheet.loading ? "Reading apps…" : "No app pages available. Browse apps to add one.";
+      els.machines.innerHTML = items.length
+        ? `<div class="apps eco-grid">${items.map(({ node, module }) => renderAppTile(node, module, nodes.length > 1)).join("")}</div>`
+        : `<p class="eco-note">${message}</p>`;
     }
-    renderHostBoard(online, els);
+    bindAppIcons(els.machines);
   }
 
   function renderOffline(nodes) {
@@ -752,9 +868,10 @@
           <span class="machine-name">${esc(node.name)}</span>
           <span class="machine-spacer"></span>
           <span class="offline-meta" title="${esc(node.error || "")}">${esc(checked)} · ${esc(cached)}</span>
+          ${node.wake ? `<button class="button ghost" type="button" data-wake="${esc(node.id)}">Wake</button>` : ""}
         </header>
         ${node.modules.length
-          ? renderApps(node, { overlay: true })
+          ? renderApps(node)
           : `<span class="app-empty" title="${esc(node.error || "")}">${node.cachedAt ? "No cached app pages" : "No cached apps yet"}</span>`}
         ${node.modules.length ? '<span class="offline-hint">Opening starts the standard wake-up flow.</span>' : ""}
       </article>`;
@@ -762,34 +879,13 @@
     bindAppIcons(els.offlineBody);
   }
 
-  function renderFoot(summary) {
+  function renderStatus() {
     const els = mounted.els;
-    if (!sheet.layout.foot) {
-      els.foot.hidden = true;
-      return;
-    }
-    els.foot.hidden = false;
-    let text = sheet.status?.text || "";
-    let bad = Boolean(sheet.status?.bad);
-    if (!text) {
-      if (sheet.errors.length) {
-        text = `${sheet.errors.length} ${plural(sheet.errors.length, "machine")} could not be read`;
-        bad = true;
-      } else if (summary.offline.length) {
-        text = `${summary.offline.length} offline · open the footer to wake`;
-      } else {
-        text = "All machines live";
-      }
-    }
+    const problems = sheet.errors.map(entry => `${entry.name || entry.node}: ${entry.error || "unavailable"}`);
+    const text = sheet.status?.text || problems.join(" · ");
+    els.status.hidden = !text;
     els.status.textContent = text;
-    els.status.className = `eco-status${bad ? " bad" : ""}`;
-    els.status.title = [
-      text,
-      ...sheet.errors.map((entry) =>
-        `${entry.name || entry.node}: ${entry.error || "error"}`
-      ),
-    ].filter(Boolean).join("\n");
-    els.cadence.textContent = `every ${REFRESH_SECONDS}s`;
+    els.status.classList.toggle("bad", sheet.status?.bad || problems.length > 0);
   }
 
   function renderOverlay(nodes) {
@@ -807,7 +903,7 @@
     }
     els.overlayTitle.textContent = node.name;
     els.overlayBody.innerHTML = node.modules.length
-      ? `<div class="overlay-apps">${node.modules.map((module) => renderAppTile(node, module, { overlay: true })).join("")}</div>`
+      ? renderApps(node)
       : '<div class="empty eco-empty">No app pages available on this machine.</div>';
     els.overlay.hidden = false;
     bindAppIcons(els.overlayBody);
@@ -818,43 +914,16 @@
     return "No machines reported.";
   }
 
-  function renderSummary(nodes, summary) {
+  function renderSummary(nodes, online) {
     const els = mounted.els;
-    if (sheet.status?.text && !sheet.layout.foot) {
-      els.summary.textContent = sheet.status.text;
-      els.summary.className = `eco-summary${sheet.status.bad ? " bad" : ""}`;
-      els.summary.title = sheet.status.text;
-      return;
-    }
-    let text;
-    let tone = "";
-    if (!nodes.length && (sheet.loading || !sheet.loadedAt)) {
-      text = "Reading the ecosystem…";
-    } else if (!nodes.length) {
-      text = "No machines reported";
-    } else if (sheet.errors.length) {
-      text = `${summary.online.length}/${nodes.length} online · ${sheet.errors.length} unavailable`;
-      tone = "warn";
-    } else {
-      const parts = [
-        `${summary.online.length}/${nodes.length} online`,
-        `${summary.apps} ${plural(summary.apps, "app")}`,
-      ];
-      if (summary.pinned.length) parts.push(`${summary.pinned.length} pinned`);
-      text = parts.join(" · ");
-    }
-    els.summary.textContent = text;
-    els.summary.className = `eco-summary${tone ? ` ${tone}` : ""}`;
-    els.summary.title = text;
-  }
-
-  function renderUpdated() {
-    if (!mounted) return;
-    mounted.els.updated.textContent = sheet.loading
-      ? "refreshing…"
-      : sheet.loadedAt
-        ? `updated ${clock(sheet.loadedAt)}`
-        : "";
+    const offline = nodes.length - online.length;
+    const selected = nodes.find(n => n.id === state.node);
+    els.summary.textContent = nodes.length === 1 && online.length
+      ? `${online[0].name} · Online`
+      : `${online.length} online${offline ? ` · ${offline} offline` : ""}`;
+    els.dot.className = `status-dot ${sheet.errors.length ? "warn" : online.length ? "online" : "offline"}`;
+    els.refresh.title = sheet.loadedAt ? `Refresh Home · Updated ${clock(sheet.loadedAt)}` : "Refresh Home";
+    els.add.title = `Add app on ${selected?.name || state.node}`;
   }
 
   let renderFrame = 0;
@@ -869,22 +938,36 @@
     if (sheet.status?.until && Date.now() > sheet.status.until) {
       sheet.status = null;
     }
-    applyLayout();
     const nodes = buildNodes();
-    const summary = summarize(nodes);
-    renderSummary(nodes, summary);
-    renderUpdated();
-    renderOffline(nodes);
-    renderFoot(summary);
+    const online = nodes.filter(n => n.online);
+    renderSummary(nodes, online);
+    renderStatus();
+    renderRecent(nodes);
+    if (mounted.filter.startsWith("node:") && (nodes.length < 2 || !online.some(n => `node:${n.id}` === mounted.filter))) {
+      mounted.filter = "all";
+    }
     // Status updates and unchanged polls must not recreate buttons (losing
     // keyboard focus and restarting icon loads) or force a board measurement.
-    const signature = JSON.stringify([nodes, sheet.pins, sheet.layout, sheet.overlay,
-      !summary.apps && sheet.loading, sheet.offlineExpanded]);
+    const signature = JSON.stringify([nodes, sheet.pins, sheet.layout, sheet.overlay, state.node,
+      mounted.filter, mounted.grouped, mounted.destinations.length > 0, sheet.offlineExpanded,
+      state.dashboards.length, state.tailnetStatus?.enabled,
+      nodes.length === 1 && state.localModules.filter(m => m.has_page && m.enabled).map(m => m.pending_permissions?.length),
+      !online.some(n => n.modules.length) && online.some(n => !n.live) && sheet.loading]);
     if (signature !== mounted.signature) {
       mounted.signature = signature;
-      renderPinned(summary);
-      renderMachines(nodes);
+      const active = document.activeElement;
+      const focus = active?.closest("#ecosystem") && active.dataset;
+      renderMachines(nodes, online);
+      renderOffline(nodes);
       renderOverlay(nodes);
+      if (focus && !active.isConnected && !sheet.overlay) {
+        const key = ["filter", "openModule", "pinModule", "reviewFirst", "browseApps", "wake"].find(k => k in focus);
+        if (key) {
+          const next = [...mounted.root.querySelectorAll("button")].find(b =>
+            !b.closest("[hidden]") && b.dataset[key] === focus[key] && b.dataset.node === focus.node);
+          (next || mounted.root.querySelector('[data-filter][aria-pressed="true"]'))?.focus({ preventScroll: true });
+        }
+      }
     }
     mounted.els.refresh.disabled = sheet.loading;
     mounted.els.refresh.classList.toggle("is-loading", sheet.loading);
@@ -965,12 +1048,14 @@
     sheet.timer = global.setTimeout(() => {
       if (!mounted?.root.isConnected || document.hidden) return;
       void loadPins();
+      void loadRecent();
       load();
     }, delay);
   }
 
   function resume() {
     void loadPins();
+    void loadRecent();
     const remaining = REFRESH_SECONDS * 1000 - (Date.now() - sheet.loadedAt);
     if (remaining <= 0 || state.nodes.some(n => n.online && !sheet.inventory.has(n.id))) load();
     else schedule(remaining);
@@ -981,7 +1066,8 @@
     const before = new Map(previous.map(n => [n.id, n]));
     const changed = previous.length !== state.nodes.length || state.nodes.some(n => {
       const old = before.get(n.id);
-      return !old || old.online !== n.online || old.name !== n.name || old.error !== n.error;
+      return !old || old.online !== n.online || old.name !== n.name || old.error !== n.error
+        || Boolean(old.wake) !== Boolean(n.wake);
     });
     if (!changed) return;
     for (const node of state.nodes) {
@@ -996,6 +1082,7 @@
   function unmount() {
     if (!mounted) return;
     mounted.observer?.disconnect();
+    mounted.recentRequest?.abort();
     mounted = null;
     global.clearTimeout(sheet.timer);
     global.clearTimeout(sheet.statusTimer);
@@ -1066,47 +1153,72 @@
   function handleClick(event) {
     const target = event.target;
     if (!(target instanceof Element)) return;
-    const pin = target.closest("[data-pin-module]");
-    if (pin) {
-      event.preventDefault();
-      const node = nodeById(pin.dataset.node);
-      const module = moduleFor(node, pin.dataset.pinModule);
-      if (node && module) togglePin(node, module);
-      return;
-    }
-    const open = target.closest("[data-open-module]");
-    if (open) {
-      event.preventDefault();
-      const node = nodeById(open.dataset.node);
-      const module = moduleFor(node, open.dataset.openModule);
-      if (node && module) void openModule(node, module);
-      return;
-    }
-    const machineOverflow = target.closest("[data-machine-overlay]");
-    if (machineOverflow) {
-      sheet.overlay = {
-        nodeId: machineOverflow.dataset.machineOverlay,
-      };
+    const button = target.closest("button");
+    if (!button) return;
+    const data = button.dataset;
+    if (data.layout) {
+      mounted.grouped = data.layout === "machines";
+      writeJson(GROUPED_KEY, mounted.grouped);
+      mounted.filter = "all";
       render();
       return;
     }
-    if (target.closest("[data-overlay-close]")) {
-      closeOverlay();
+    if (data.filter) {
+      mounted.filter = data.filter;
+      render();
+      return;
+    }
+    if (data.recent) {
+      const item = mounted.destinations[Number(data.recent)];
+      if (item) void global.OrqellaSearch.open(item);
+      return;
+    }
+    if (data.wake) {
+      const node = state.nodes.find(n => n.id === data.wake);
+      if (node?.wake && !node.online) void wakeAndSelect(node);
+      return;
+    }
+    if (data.reviewFirst) return openPermissions(data.reviewFirst);
+    switch (data.homeAction) {
+      case "search": return global.OrqellaSearch.show();
+      case "history": return global.OrqellaSearch.show({ historyOnly: true });
+      case "build": return selectView("build");
+      case "direct": return Home.directSettings(selectView);
+      case "dashboard": {
+        const dashboard = state.dashboards[0];
+        return dashboard ? selectView(`dashboard:${dashboard.id}`) : selectView("settings", "dashboards");
+      }
+    }
+    if (data.pinModule) {
+      event.preventDefault();
+      const node = nodeById(data.node);
+      const module = moduleFor(node, data.pinModule);
+      if (node && module) togglePin(node, module);
+      return;
+    }
+    if (data.openModule) {
+      event.preventDefault();
+      const node = nodeById(data.node);
+      const module = moduleFor(node, data.openModule);
+      if (node && module) void openModule(node, module);
+      return;
+    }
+    if (data.machineOverlay) {
+      sheet.overlay = { nodeId: data.machineOverlay };
+      render();
     }
   }
 
   function measure() {
     if (!mounted || !mounted.root.isConnected) return;
-    const next = layoutFor(mounted.root.clientWidth, mounted.root.clientHeight);
+    const next = layoutFor(mounted.root.clientWidth, mounted.root.parentElement.clientHeight);
     const previous = sheet.layout;
     const sizeChanged = Boolean(previous)
       && (Math.abs(next.width - previous.width) >= 8
         || Math.abs(next.height - previous.height) >= 8);
     const changed = !previous
-      || next.room !== previous.room
+      || next.compact !== previous.compact
       || next.mobile !== previous.mobile
-      || next.pinned !== previous.pinned
-      || next.foot !== previous.foot
       || sizeChanged;
     sheet.layout = next;
     if (changed) render();
@@ -1125,16 +1237,38 @@
   // ---------------------------------------------------------------------------
 
   const markup = `
-    <section class="eco" id="ecosystem" aria-label="Ecosystem">
+    <section class="eco" id="ecosystem" aria-label="Home">
       <header class="eco-head">
-        <p class="eco-summary" id="ecoSummary">Reading machines…</p>
+        <div>
+          <h1>Home</h1>
+          <p class="eco-summary"><span id="ecoDot"></span><span id="ecoSummary">Reading machines…</span></p>
+        </div>
         <div class="eco-tools">
-          <span class="eco-updated" id="ecoUpdated"></span>
-          <button class="icon-button eco-refresh" id="ecoRefresh" type="button" title="Refresh ecosystem" aria-label="Refresh ecosystem">↻</button>
+          <button class="icon-button eco-refresh" id="ecoRefresh" type="button" aria-label="Refresh Home">${Home.icon("refresh")}</button>
+          <button class="button ghost" type="button" data-home-action="build">${Home.icon("build")}Build</button>
+          <button class="button" type="button" data-browse-apps id="ecoAdd">${Home.icon("add")}Add app</button>
         </div>
       </header>
-      <section class="pinned" id="ecoPinned" hidden aria-label="Pinned modules"></section>
-      <section class="machines" id="ecoMachines" aria-live="polite" aria-busy="true">
+      <p class="eco-status" id="ecoStatus" role="status" hidden></p>
+      <button class="eco-search" type="button" id="ecoSearch" data-home-action="search" aria-haspopup="dialog" aria-keyshortcuts="Control+k Meta+k">
+        ${Home.icon("search")}Search apps, dashboards and builds<kbd>Ctrl / ⌘ K</kbd>
+      </button>
+      <section id="ecoRecent" hidden>
+        <div class="eco-row"><h2>Pick up where you left off</h2>
+          <button class="eco-link" type="button" data-home-action="history" aria-haspopup="dialog">History →</button>
+        </div>
+        <div class="eco-cards" id="ecoCards"></div>
+      </section>
+      <div id="ecoLibrary" hidden>
+        <div class="eco-row"><h2>Your apps</h2>
+          <div class="eco-layout" id="ecoLayout" role="group" aria-label="App layout">
+            <button type="button" data-layout="apps">Apps</button>
+            <button type="button" data-layout="machines">By machine</button>
+          </div>
+        </div>
+        <div class="eco-filters" id="ecoFilters" role="group" aria-label="Filter apps"></div>
+      </div>
+      <section class="machines" id="ecoMachines" aria-label="Apps" aria-busy="true">
         <div class="empty eco-empty">Reading machines…</div>
       </section>
       <section class="offline" id="ecoOffline" hidden>
@@ -1146,9 +1280,10 @@
         </button>
         <div class="offline-body" id="ecoOfflineBody" hidden></div>
       </section>
-      <footer class="eco-foot" id="ecoFoot" hidden>
-        <span class="eco-status" id="ecoStatus"></span>
-        <span class="eco-cadence" id="ecoCadence"></span>
+      <footer class="eco-foot">
+        <button type="button" data-browse-apps>${Home.icon("box")}Browse apps</button>
+        <button type="button" data-home-action="direct">${Home.icon("devices")}Connect a device</button>
+        <a href="https://orqella.io/docs/#/guides/modules#from-a-package" target="_blank" rel="noopener noreferrer">How to import a shared module ↗</a>
       </footer>
       <div class="eco-overlay" id="ecoOverlay" hidden>
         <div class="eco-sheet" role="dialog" aria-modal="true" aria-labelledby="ecoOverlayTitle">
@@ -1169,20 +1304,25 @@
     const core = $("coreView");
     core.classList.add("is-ecosystem");
     core.innerHTML = markup;
+    core.scrollTop = 0;
     const els = {
       root: document.getElementById("ecosystem"),
       summary: document.getElementById("ecoSummary"),
-      updated: document.getElementById("ecoUpdated"),
+      dot: $("ecoDot"),
+      add: $("ecoAdd"),
       refresh: document.getElementById("ecoRefresh"),
-      pinned: document.getElementById("ecoPinned"),
+      search: $("ecoSearch"),
+      recent: $("ecoRecent"),
+      cards: $("ecoCards"),
+      library: $("ecoLibrary"),
+      layout: $("ecoLayout"),
+      filters: $("ecoFilters"),
       machines: document.getElementById("ecoMachines"),
       offline: document.getElementById("ecoOffline"),
       offlineToggle: document.getElementById("ecoOfflineToggle"),
       offlineCount: document.getElementById("ecoOfflineCount"),
       offlineBody: document.getElementById("ecoOfflineBody"),
-      foot: document.getElementById("ecoFoot"),
       status: document.getElementById("ecoStatus"),
-      cadence: document.getElementById("ecoCadence"),
       overlay: document.getElementById("ecoOverlay"),
       overlayTitle: document.getElementById("ecoOverlayTitle"),
       overlayBody: document.getElementById("ecoOverlayBody"),
@@ -1193,10 +1333,17 @@
     measure.setAttribute("aria-hidden", "true");
     els.root.appendChild(measure);
     els.measure = measure;
-    mounted = { root: els.root, els, observer: null };
+    mounted = {
+      root: els.root, els, observer: null, filter: "all", grouped: readJson(GROUPED_KEY, false) === true,
+      recent: [], destinations: [], builds: new Map(), recentRequest: null,
+    };
 
     els.refresh.addEventListener("click", () => {
-      if (!sheet.loading) load(true);
+      if (!sheet.loading) {
+        void loadPins();
+        void loadRecent();
+        void load(true);
+      }
     });
     els.offlineToggle.addEventListener("click", () => {
       sheet.offlineExpanded = !sheet.offlineExpanded;
@@ -1219,10 +1366,10 @@
 
     if (typeof ResizeObserver === "function") {
       mounted.observer = new ResizeObserver(() => scheduleMeasure());
-      mounted.observer.observe(els.root);
+      mounted.observer.observe(core);
     }
 
-    sheet.layout = layoutFor(els.root.clientWidth, els.root.clientHeight);
+    sheet.layout = layoutFor(els.root.clientWidth, core.clientHeight);
     resume();
     render();
   }
@@ -1240,5 +1387,5 @@
     mount();
   }
 
-  global.OrqellaEcosystem = { install, seed, nodesChanged, unmount, render: renderView, inventory: buildNodes, loadPins, isPinned, togglePin };
+  global.OrqellaEcosystem = { install, seed, nodesChanged, unmount, render: renderView, inventory: buildNodes, loadPins, isPinned, togglePin, clearRecent };
 })(typeof window !== "undefined" ? window : globalThis);

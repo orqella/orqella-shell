@@ -6,8 +6,22 @@ describe a new app to a coding agent.
 
 **Want to use Orqella?** [Install the complete app](https://orqella.io/getting-started/)
 on the computer that will run your apps. Launch Desktop or run `orqella open`.
-Choose **Find System** to try a first module. Coding agents and remote access
-are optional. You don't need to clone this repository.
+Choose **Feed**, **Files** or **System** to find a first app in the catalog,
+or continue to **Home**. Coding agents and remote access are optional.
+You don't need to clone this repository.
+
+## Home
+
+Open **Home** from the sidebar, the mobile menu or the Orqella logo. Search
+for apps, dashboards and builds with **Ctrl/⌘ K**, or open one of the three
+most recent destinations. **History → Clear recents** clears the list for
+every device connected to this hub.
+
+**Apps** brings all your machines together. Star an app to pin it on that
+specific machine. Use **Pinned** or a machine name to narrow the list, or
+switch to **By machine** for separate lists. Home remembers the layout on
+this device. Expand **Offline machines** for cached apps and wake options.
+**Add app** opens the catalog for the machine selected in the sidebar.
 
 ## Developing the shell
 
@@ -58,7 +72,7 @@ web/logo.png
 ```json
 {
   "schema": 1,
-  "version": "0.2.0",
+  "version": "0.3.0",
   "api_min": "1.1",
   "api_max": "1.1",
   "built_at": "2026-01-01T00:00:00Z",

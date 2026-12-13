@@ -13,7 +13,7 @@
   };
   // Must match package.json. The daemon refuses bundles outside its API range;
   // this is the shell's own half of the same contract.
-  const SHELL_VERSION = "0.2.0";
+  const SHELL_VERSION = "0.3.0";
   const SHELL_API_MIN = "1.1";
   const SHELL_API_MAX = "1.1";
 
@@ -293,7 +293,8 @@
       if (!state.app && state.view === "home" && !$("ecosystem")) return render();
       renderNav();
       if (state.app) return;
-      if (dashboardIdFromView(state.view)) renderDashboard();
+      if (state.view === "home") Ecosystem.render();
+      else if (dashboardIdFromView(state.view)) renderDashboard();
       else if (state.view === "settings" && state.settingsTab === "dashboards") renderSettingsDashboards();
     },
   });
@@ -363,7 +364,7 @@
   } = Dashboard;
 
   const Ecosystem = window.OrqellaEcosystem;
-  Ecosystem.install({ $, esc, api, read, openModuleOnNode, state });
+  Ecosystem.install({ $, esc, api, read, openModuleOnNode, state, selectView, wakeAndSelect, openPermissions });
 
   const Settings = window.OrqellaSettings;
   Settings.install({
@@ -442,7 +443,7 @@
         loadSharedDashboards({ rerender: false, initial }),
         applyInventory(inventory),
       ]);
-      window.OrqellaSearch.init({ state, api, toast, openModule: openModuleOnNode, selectView,
+      window.OrqellaSearch.init({ state, api, read, toast, openModule: openModuleOnNode, selectView,
         selectNode: id => {
           const target = state.nodes.find(node => node.id === id);
           return target?.online === false ? wakeAndSelect(target) : switchNode(id);
@@ -604,6 +605,10 @@
 
   let mobileMenuSignature = "";
 
+  function dashboardLabel(dashboard) {
+    return dashboard.name === "Home" ? "Home (dashboard)" : dashboard.name;
+  }
+
   function renderMobileMenu() {
     const menu = $("mobileMenu");
     const navItem = (attributes, glyph, label, active, extra = "") => `<button class="nav-item${active ? " active" : ""}" ${attributes}><span class="nav-glyph">${glyph}</span><span class="nav-label">${esc(label)}</span>${extra}</button>`;
@@ -613,7 +618,7 @@
         return navItem(
           `data-mobile-dashboard="${esc(entry.dashboard.id)}" data-page-key="${esc(entry.key)}" title="${esc(entry.dashboard.name)}"`,
           "▦",
-          entry.dashboard.name,
+          dashboardLabel(entry.dashboard),
           active,
           pageDragHandle(entry.key)
         );
@@ -626,6 +631,7 @@
       return navItem(`data-mobile-module="${esc(module.id)}" data-page-key="${esc(entry.key)}" title="${esc(module.name)}"`, glyph, module.name, active, pageDragHandle(entry.key));
     }).join("");
     const utility = [
+      ["home", window.OrqellaHome.icon("home"), "Home", state.view === "home" && !state.app],
       ["search", "⌕", "Search", false],
       ["build", "✦", "Build", state.view === "build" && !state.app],
       ["settings", "⌘", "Settings", state.view === "settings" && !state.app],
@@ -758,10 +764,12 @@
 
   function renderNav() {
     const nav = $("moduleNav");
-    const items = orderedPageEntries().map((entry) => {
+    const home = `<button type="button" class="nav-item" data-view="home" title="Home"><span class="nav-glyph">${window.OrqellaHome.icon("home")}</span><span class="nav-label">Home</span></button>`;
+    const items = home + orderedPageEntries().map((entry) => {
       if (entry.kind === "dashboard") {
         const active = state.view === dashboardView(entry.dashboard.id) && !state.app ? " active" : "";
-        return `<button class="nav-item${active}" data-dashboard="${esc(entry.dashboard.id)}" data-page-key="${esc(entry.key)}" title="${esc(entry.dashboard.name)}"><span class="nav-glyph">▦</span><span class="nav-label">${esc(entry.dashboard.name)}</span>${pageDragHandle(entry.key)}</button>`;
+        const label = esc(dashboardLabel(entry.dashboard));
+        return `<button class="nav-item${active}" data-dashboard="${esc(entry.dashboard.id)}" data-page-key="${esc(entry.key)}" title="${label}"><span class="nav-glyph">${window.OrqellaHome.icon("dashboard")}</span><span class="nav-label">${label}</span>${pageDragHandle(entry.key)}</button>`;
       }
       const module = entry.module;
       const active = state.view === `module:${module.id}` && !state.app ? " active" : "";
@@ -1225,7 +1233,8 @@
   }
 
   $("coreView").addEventListener("click", (event) => {
-    if (event.target.closest("[data-browse-apps]")) browseApps();
+    const browse = event.target.closest("[data-browse-apps]");
+    if (browse) browseApps(browse.dataset.browseApps);
     if (event.target.closest("[data-setup-agent]")) selectView("settings", "agents");
   });
 

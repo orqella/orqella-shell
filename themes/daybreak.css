@@ -1,6 +1,7 @@
 /* Daybreak — cool, light neutral surfaces for daylight work. */
 :root {
   color-scheme: light;
+  --nav-icon-filter: none;
   --bg: #eff1f5;
   --bg-soft: #e6e9ef;
   --bg-inset: #dce0e8;

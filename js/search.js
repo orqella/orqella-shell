@@ -34,6 +34,21 @@
     return `${Math.floor(minutes / 1440)}d ago`;
   }
 
+  function recentEntries(data) {
+    const entries = new Map();
+    for (const entry of Array.isArray(data?.recent) ? data.recent : []) {
+      if (!entry || !validDestination(entry.kind, entry.id, entry.node) || !Number.isFinite(entry.at)) continue;
+      const token = key(entry);
+      if (!entries.has(token) || entries.get(token).at < entry.at) entries.set(token, entry);
+    }
+    return [...entries.values()].sort((a, b) => b.at - a.at);
+  }
+
+  async function readRecent(signal) {
+    await writes;
+    return recentEntries(await shell.read(RECENTS, { signal, cache: "no-store" }));
+  }
+
   // Build renders the list asynchronously in state.jobs order. Some jobs have
   // no associated conversation or action buttons, so target the article itself.
   function focusBuild(item) {
@@ -88,7 +103,7 @@
     }
   }
 
-  function show() {
+  function show({ historyOnly = false } = {}) {
     if (global.__orqellaSessionReady === false || document.querySelector("dialog[open]")) return;
     if ([...document.querySelectorAll('[aria-modal="true"]')].some((el) => el.getClientRects().length)) return;
     const { state, api } = shell;
@@ -118,7 +133,7 @@
       </style>
       <div class="stack-sm">
         <div class="row spread">
-          <h2 id="destinationTitle">Open on a machine</h2>
+          <h2 id="destinationTitle">${historyOnly ? "Recent destinations" : "Open on a machine"}</h2>
           <button class="icon-button" type="button" aria-label="Close search">×</button>
         </div>
         <input class="field" type="search" autocomplete="off" autofocus
@@ -196,6 +211,7 @@
       if (!dialog.open) return;
       const words = input.value.toLowerCase().trim().split(/\s+/);
       const matches = [...items.values()].filter((item) => {
+        if (historyOnly && !recent.has(key(item))) return false;
         const text = [item.name, item.id, item.machine, item.node, kinds[item.kind], item.detail,
           item.online ? "online" : "offline"].join(" ").toLowerCase();
         return words.every((word) => text.includes(word));
@@ -246,6 +262,8 @@
           if (items.get(id)?.recentOnly) items.delete(id);
         }
         recent.clear();
+        ecosystem?.clearRecent?.();
+        if (historyOnly) return dialog.close();
         input.focus();
         render();
       } catch {
@@ -270,6 +288,18 @@
       }
     }
 
+    function loadBuilds(node) {
+      const path = global.OrqellaSettings?.buildApi?.(node.id) || `/api/v1/nodes/${encodeURIComponent(node.id)}/build`;
+      void load(path, jobs => {
+        for (const job of jobs) {
+          if (!validId(job.id)) continue;
+          const module = validId(job.module_id) ? job.module_id : "New module";
+          const name = `${job.kind === "edit" ? "Edit " : ""}${module} · ${job.id.slice(0, 8)}`;
+          add("build", node, job.id, name, job.status);
+        }
+      });
+    }
+
     for (const node of nodes) {
       for (const dashboard of state.dashboards) add("dashboard", node, dashboard.id, dashboard.name);
       const snapshot = inventory.get(node.id);
@@ -282,29 +312,24 @@
       else if (node.id === state.node && !state.modulesError && state.modules) addApps(node, state.modules);
       else if (node.id === "local" && state.localModules) addApps(node, state.localModules);
       else void load(`${base}/modules`, (apps) => addApps(node, apps));
-      void load(global.OrqellaSettings?.buildApi?.(node.id) || `${base}/build`, (jobs) => {
-        for (const job of jobs) {
-          if (!validId(job.id)) continue;
-          const module = validId(job.module_id) ? job.module_id : "New module";
-          const name = `${job.kind === "edit" ? "Edit " : ""}${module} · ${job.id.slice(0, 8)}`;
-          add("build", node, job.id, name, job.status);
-        }
-      });
+      if (!historyOnly) loadBuilds(node);
     }
     ecosystem?.loadPins?.().then(render);
-    void load(RECENTS, ({ recent: entries }) => {
-      for (const entry of entries) {
+    void load(RECENTS, data => {
+      const buildNodes = new Set();
+      for (const entry of recentEntries(data)) {
         const { kind, id, node, at } = entry;
-        if (!validDestination(kind, id, node) || !Number.isFinite(at)) continue;
         const token = key(entry);
-        recent.set(token, Math.max(at, recent.get(token) || 0));
+        recent.set(token, at);
         // A phone may not yet have the desktop's offline app inventory.
         const machine = nodes.find((entry) => entry.id === node);
+        if (historyOnly && kind === "build" && machine?.online) buildNodes.add(machine);
         if (!items.has(token) && machine?.online === false && kind !== "dashboard") {
           add(kind, machine, id, id);
           items.get(token).recentOnly = true;
         }
       }
+      buildNodes.forEach(loadBuilds);
     });
     render();
   }
@@ -321,7 +346,7 @@
     button.setAttribute("aria-haspopup", "dialog");
     button.setAttribute("aria-keyshortcuts", "Control+k Meta+k");
     button.innerHTML = `<span class="nav-glyph" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10" cy="10" r="7"/><path d="M15 15l6 6"/></svg></span><span class="nav-label">Search</span>`;
-    button.onclick = show;
+    button.onclick = () => show();
     document.getElementById("utilityNav").prepend(button);
     document.addEventListener("keydown", (event) => {
       if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey &&
@@ -332,5 +357,5 @@
     });
   }
 
-  global.OrqellaSearch = { init, record };
+  global.OrqellaSearch = { init, record, readRecent, ago, open, show };
 })(typeof window !== "undefined" ? window : globalThis);

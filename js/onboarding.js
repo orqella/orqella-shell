@@ -7,14 +7,10 @@
     const root = $("onboarding");
     const config = state.info.config;
     const localPage = id => state.localModules.some(m => m.id === id && m.enabled && m.has_page && moduleUsable(m));
-    const system = localPage("system");
     const harness = localPage("agent-harness");
     const name = state.info.node?.name || "this computer";
-    $("welcomeInventory").textContent = `Your apps run on ${name}. Install ready-made apps (modules) and arrange their cards on a dashboard. You can start without AI or another device.`;
-    if (system) {
-      $("trySystem").textContent = "Open System";
-      $("welcomeExample").textContent = "System is installed. Open it to check live CPU and memory use.";
-    }
+    $("welcomeInventory").textContent = `Your apps run on ${name}. Choose one to get started, or explore Home first. You can review permissions before installing.`;
+    $("welcomeStarters").innerHTML = global.OrqellaHome.starters(localPage);
     if (harness) $("openHarness").textContent = "Open Agent Harness";
     $("welcomeAccess").textContent = Settings.tailnetAccessHint(config.tailnet);
     $("enableDirect").hidden = Boolean(config.tailnet?.enabled);
@@ -98,21 +94,16 @@
     });
 
     const destinations = {
-      trySystem: () => system ? selectModule("system") : browseApps("System"),
       browseApps: () => browseApps(),
       openHarness: () => harness ? selectModule("agent-harness") : browseApps("Agent Harness"),
       buildApp: () => selectView("build"),
       setupAgents: () => selectView("settings", "agents"),
-      manageDirect: () => {
-        selectView("settings");
-        const section = $("directSettings");
-        const heading = section.querySelector("h2");
-        heading.tabIndex = -1;
-        heading.focus({ preventScroll: true });
-        section.scrollIntoView({ block: "start" });
-      },
+      manageDirect: () => global.OrqellaHome.directSettings(selectView),
       finishOnboarding: () => selectView("home"),
     };
+    for (const { id, name } of global.OrqellaHome.suggestions) {
+      destinations[`try${name}`] = () => localPage(id) ? selectModule(id) : browseApps(name);
+    }
     for (const [id, navigate] of Object.entries(destinations)) {
       bind(id, "Opening…", async () => {
         if (id !== "finishOnboarding" && !await switchNode("local")) return;

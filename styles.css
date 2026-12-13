@@ -100,7 +100,7 @@ a { color: inherit; }
   color: var(--muted-2);
   flex: 0 0 auto;
 }
-.nav-glyph img { width: 17px; height: 17px; filter: invert(.82) sepia(.1); opacity: .8; }
+.nav-glyph img { width: 17px; height: 17px; filter: var(--nav-icon-filter, invert(.82) sepia(.1)); opacity: .8; }
 .nav-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .page-drag-handle {
   margin-left: auto;
@@ -1043,7 +1043,7 @@ label.form-label { display: block; color: var(--muted); font-size: 11px; margin-
 .welcome-choice { border-top: 1px solid var(--line); padding: 14px 0; }
 .welcome-choice summary { cursor: pointer; font-weight: 600; }
 .welcome-choice summary span { display: block; margin: 4px 0 0 18px; color: var(--mint); font-size: 13px; font-weight: 400; }
-.welcome-choice p, #welcomeExample, #welcomeError { margin: 12px 0; font-size: 14px; line-height: 1.5; color: var(--muted); overflow-wrap: anywhere; }
+.welcome-choice p, #welcomeError { margin: 12px 0; font-size: 14px; line-height: 1.5; color: var(--muted); overflow-wrap: anywhere; }
 .welcome-choice p[role="status"]:not(:empty) { color: var(--ink); }
 #welcomeError { color: var(--red); }
 #welcomeAgent { flex: 1 1 180px; min-width: 0; }
@@ -1067,15 +1067,12 @@ body:has(> #sessionBanner:not([hidden])) > :not(#sessionBanner) { display: none 
 #sessionBanner h1, #onboarding h1 { font-size: clamp(28px, 6vw, 44px); overflow-wrap: anywhere; }
 #sessionActions, .welcome-actions { margin-top: 18px; gap: 10px; }
 #unlockCommand { color: var(--mint); user-select: all; font-size: 1rem; }
-.launcher-start { align-self: start; min-width: 0; }
-.launcher-start p { max-width: 42ch; margin: 8px auto 16px; }
 @media (max-width: 480px), (max-height: 640px) {
   #sessionBanner, #onboarding { padding: 12px; }
   .onboarding-box { padding: 18px; max-height: calc(var(--app-height, 100dvh) - 24px); }
   .onboarding-box > .brand-mark { width: 30px; height: 30px; margin-bottom: 8px; }
   .onboarding-box .lede { margin: 8px 0; font-size: 14px; }
   #unlockCommand { width: 100%; }
-  .launcher-start { padding: 16px; }
 }
 
 .nav-item.page-drop-before { box-shadow: 0 -2px var(--mint); }

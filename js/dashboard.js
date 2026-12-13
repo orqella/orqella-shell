@@ -668,7 +668,7 @@
     if (!dashboard) {
       bindOverviewGridResize(null);
       state.overviewEditing = false;
-      root.innerHTML = `<div class="stack"><div class="empty"><h2>No dashboards yet</h2><p>Create one in <b>Settings → Dashboards</b> to arrange module cards alongside the Ecosystem home page.</p></div></div>`;
+      root.innerHTML = `<div class="stack"><div class="empty"><h2>No dashboards yet</h2><p>Create one in <b>Settings → Dashboards</b> to arrange module cards alongside Home.</p></div></div>`;
       return;
     }
     const editing = state.overviewEditing;
