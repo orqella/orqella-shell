@@ -15,8 +15,27 @@
   const LAYOUT_PENDING_KEY = "orqella.layout.pending.v1";
   const VIEW_KEY = "orqella.view.v1";
 
+  // Loopback clients can reuse an origin after switching hubs. Assign the
+  // pre-1.1 cache to the first verified hub only. Never replay its edits on
+  // another machine sharing that origin.
+  let prefix = "";
+  function useHub(id) {
+    prefix = "";
+    if (!id) return;
+    const key = "orqella.storage.owner.v1";
+    prefix = `orqella.hub.${id}:`;
+    try {
+      if (!global.localStorage.getItem(key)) global.localStorage.setItem(key, id);
+      if (global.localStorage.getItem(key) === id) prefix = "";
+    } catch { /* If ownership cannot be verified, stay in the hub namespace. */ }
+  }
+
   function storage() {
-    return global.localStorage;
+    return {
+      getItem: key => global.localStorage.getItem(prefix + key),
+      setItem: (key, value) => global.localStorage.setItem(prefix + key, value),
+      removeItem: key => global.localStorage.removeItem(prefix + key),
+    };
   }
 
   function loadPagePrefs() {
@@ -57,13 +76,21 @@
     return value && typeof value === "object" && !Array.isArray(value) ? value : {};
   }
 
+  function migrateV1Sizes(value) {
+    const sizes = new Map(Object.entries(normalizeObject(value?.sizes)));
+    for (const id of normalizeOrder(value?.fullWidth)) {
+      sizes.set(id, { width: 0, ...sizes.get(id) });
+    }
+    return Object.fromEntries(sizes);
+  }
+
   function normalizeDesktopLayout(value) {
     return {
       columns: clampInt(value?.columns, 1, OVERVIEW_MAX_COLUMNS, OVERVIEW_DEFAULT_COLUMNS),
       order: normalizeOrder(value?.order),
-      sizes: normalizeObject(value?.sizes),
+      sizes: migrateV1Sizes(value),
       positions: normalizeObject(value?.positions),
-      fullWidth: normalizeOrder(value?.fullWidth),
+      fullWidth: [],
     };
   }
 
@@ -189,7 +216,6 @@
             name: typeof dashboard.name === "string" && dashboard.name.trim()
               ? dashboard.name.trim().slice(0, 60)
               : `Dashboard ${index + 1}`,
-            protected: false,
             defaultVisible: dashboard.id === DEFAULT_DASHBOARD_ID,
             layout: normalizeDashboardLayout(dashboard.layout),
             visible: normalizeDashboardVisible(dashboard.visible),
@@ -244,7 +270,6 @@
       dashboards.push({
         id: entry.id,
         name,
-        protected: false,
         defaultVisible: entry.id === DEFAULT_DASHBOARD_ID,
         layout: normalizeDashboardLayout(localById.get(entry.id)?.layout),
         visible: normalizeDashboardVisible(entry.visible),
@@ -281,10 +306,10 @@
     return `${id}\u0000${profile}`;
   }
 
-  function markPendingLayout(id, profile) {
+  function markPendingLayout(id, profile, revision = 0) {
     if (!id || (profile !== "desktop" && profile !== "mobile")) return;
     const pending = loadPendingLayouts();
-    pending[pendingLayoutKey(id, profile)] = Date.now();
+    pending[pendingLayoutKey(id, profile)] = { revision };
     savePendingLayouts(pending);
   }
 
@@ -297,17 +322,19 @@
   }
 
   function pendingLayoutEntries() {
-    return Object.keys(loadPendingLayouts()).flatMap((key) => {
+    const pending = loadPendingLayouts();
+    return Object.keys(pending).flatMap((key) => {
       const split = key.indexOf("\u0000");
       if (split <= 0) return [];
       const id = key.slice(0, split);
       const profile = key.slice(split + 1);
       if (profile !== "desktop" && profile !== "mobile") return [];
-      return [{ id, profile }];
+      return [{ id, profile, ...(pending[key]?.revision ? { revision: pending[key].revision } : {}) }];
     });
   }
 
   global.OrqellaStore = {
+    useHub, storage,
     OVERVIEW_DEFAULT_COLUMNS,
     OVERVIEW_MAX_COLUMNS,
     OVERVIEW_MAX_ROWS,

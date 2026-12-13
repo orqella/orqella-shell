@@ -12,7 +12,11 @@ test("the shell version constant matches package.json", () => {
   assert.equal(match[1], pkg.version);
 });
 
-test("the declared API range is non-empty", () => {
-  assert.match(app, /const SHELL_API_MIN = "\d+"/);
-  assert.match(app, /const SHELL_API_MAX = "\d+"/);
+test("packaged and running shell agree on the API range", () => {
+  const script = readFileSync(new URL("scripts/package.py", root), "utf8");
+  for (const bound of ["MIN", "MAX"]) {
+    const match = script.match(new RegExp(`API_${bound} = "([0-9.]+)"`));
+    assert.ok(match);
+    assert.ok(app.includes(`const SHELL_API_${bound} = "${match[1]}"`));
+  }
 });

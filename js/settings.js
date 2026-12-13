@@ -15,6 +15,7 @@
   let frameKey;
   let renderDashboard;
   let saveSharedDashboards;
+  let saveDashboardLayout;
   let savePageOrder;
   let dashboardIdFromView;
   let selectDashboard;
@@ -46,15 +47,6 @@
   let themeAgentTimer = null;
   let moduleIndexData = null;
   let moduleIndexNode = null;
-  let fleetCache = null;
-  let fleetLoading = false;
-  let fleetIndexLoading = false;
-  let fleetError = "";
-  let fleetOnlyUpdates = false;
-  let fleetSearch = "";
-  let fleetRequest = 0;
-  const fleetUpdating = new Set();
-
   function nodeApi(path, node = state.node) {
     return `/api/v1/nodes/${encodeURIComponent(node || "local")}${path}`;
   }
@@ -68,10 +60,120 @@
     return nodeApi(`/modules/${encodeURIComponent(id)}${suffix}`);
   }
 
+  function lifecycle(node, body) {
+    // An older daemon must never treat a preview as an ordinary install.
+    return api(nodeApi("/modules/lifecycle", node), { method: "POST", body: JSON.stringify(body) });
+  }
+
+  const changeLabels = {
+    install: "Install", update: "Update", switch_source: "Switch source",
+    customized: "Customized — compare", unavailable: "Unavailable", installed: "Installed",
+  };
+
+  async function previewChange(node, request, bulk = false) {
+    let result;
+    try {
+      result = await lifecycle(node, { ...request, preview: true });
+    } catch (error) {
+      if (bulk || !/unsigned|not signed by a trusted publisher/i.test(error.message)) throw error;
+      if (!window.confirm(`Untrusted signature on ${machineName(node)}. Review this unsigned code anyway? Only continue if you trust its source.`)) return null;
+      request = { ...request, allow_unsigned: true };
+      result = await lifecycle(node, { ...request, preview: true });
+    }
+    const plan = result?.plan;
+    if (!plan?.confirmation) throw new Error("Update Orqella on the selected machine to review changes.");
+    if (bulk && (plan.customized || plan.source_changed || plan.action !== "update")) return null;
+    const lines = [
+      `${request.action === "restore" ? "Restore code" : changeLabels[plan.action]} · ${plan.id} on ${machineName(node)}`,
+      plan.previous_source && `From ${plan.previous_source} · v${plan.previous_version}`,
+      `To ${plan.source} · v${plan.version} · ${plan.digest.slice(0, 12)}`,
+      plan.customized && "Your customized code will be replaced.",
+      plan.changed_files?.length && `File changes (+ added, − removed, ~ changed):\n${plan.changed_files.join("\n")}`,
+      plan.source_changed && "Current data will be kept separately. Settings reset and permissions require review.",
+      `Permissions added: ${plan.added_permissions.join(", ") || "none"} · removed: ${plan.removed_permissions.join(", ") || "none"}`,
+      plan.pending_permissions.length && `Review after install: ${plan.pending_permissions.join(", ")}`,
+      plan.rollback && `Code rollback point: v${plan.previous_version} · ${plan.rollback.slice(0, 12)}. Data migrations are not undone.`,
+      request.allow_unsigned && "Publisher signature not verified.",
+    ];
+    return {
+      text: lines.filter(Boolean).join("\n"),
+      apply: () => lifecycle(node, { ...request, confirmation: plan.confirmation }),
+    };
+  }
+
+  async function reviewChange(node, request) {
+    const change = await previewChange(node, request);
+    if (!change || !window.confirm(`${change.text}\n\nApply this change?`)) return null;
+    return change.apply();
+  }
+
+  async function loadRecovery(node, panel) {
+    panel.textContent = "Reading history…";
+    try {
+      const history = await lifecycle(node, { action: "history" });
+      if (!panel.isConnected || state.node !== node) return;
+      panel.replaceChildren();
+      for (const [records, isCode] of [[history.code, true], [history.retained, false]]) {
+        const section = document.createElement("section");
+        section.className = "stack-sm";
+        section.innerHTML = `<h3>${isCode ? "Previous code" : "Retained data"}</h3>${records.length ? "" : '<p class="small muted">No saved copies.</p>'}`;
+        panel.append(section);
+        for (const { id, snapshot, source, version, at } of records) {
+          const target = selectedModules().find((entry) => entry.id === id);
+          const row = document.createElement("div");
+          row.className = "row wrap small";
+          row.innerHTML = `<span><b>${esc(id)}</b> ${esc(version)} · ${esc(source)}<br>${esc(new Date(at).toLocaleString())} · ${esc(snapshot.slice(0, 8))}</span>`;
+          section.append(row);
+          function action(label, run, danger = false) {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.className = `button small-button ${danger ? "danger" : "ghost"}`;
+            button.textContent = label;
+            row.append(button);
+            button.onclick = async () => {
+              button.disabled = true;
+              try {
+                const result = await run();
+                if (!result) return;
+                toast(result.sidecar_error ? "Installed · needs attention" : `${label} complete`, result.sidecar_error || `${id} · ${machineName(node)}`, result.sidecar_error ? "bad" : "ok");
+                fleet.invalidate();
+                await refresh();
+                if (node === state.node && state.settingsTab === "modules") {
+                  renderSettingsModules();
+                  $("showModuleHistory")?.click();
+                }
+              } catch (error) {
+                toast(`${label} failed`, error.message, "bad");
+              } finally { button.disabled = false; }
+            };
+          }
+          if (isCode) {
+            action("Restore code", () => reviewChange(node, { action: "restore", id, snapshot }));
+          } else {
+            if (target?.source) {
+              action("Restore data", () => {
+                if (!window.confirm(`Give ${id} on ${machineName(node)} access to this saved runtime and host storage?\nFrom: ${source}\nTo: ${target.source}\n${source !== target.source ? "These sources differ. Only proceed if you trust the new source.\n" : ""}Current data will be kept separately.`)) return null;
+                return lifecycle(node, { action: "restore_data", id, snapshot, source, target_source: target.source });
+              });
+            } else {
+              row.insertAdjacentHTML("beforeend", '<span class="muted">Install or restore the code first.</span>');
+            }
+            action("Delete data", () => {
+              if (!window.confirm(`Permanently delete the saved runtime and host storage for ${id} from ${source} on ${machineName(node)}?\nSaved ${at}. This cannot be undone.`)) return null;
+              return lifecycle(node, { action: "delete_data", id, snapshot, source });
+            }, true);
+          }
+        }
+      }
+    } catch (error) { panel.textContent = `History unavailable on ${machineName(node)}: ${error.message}`; }
+  }
+
+  let fleet;
+
   function install(ctx) {
     ({
       state, $, esc, api, toast, render, renderNav, refresh, selectModule,
-      saveViewState, moduleId, frameKey, renderDashboard, saveSharedDashboards,
+      saveViewState, moduleId, frameKey, renderDashboard, saveSharedDashboards, saveDashboardLayout,
       savePageOrder, dashboardIdFromView, selectDashboard,
       selectView, setPageVisible, dashboardPageKey, newDashboardId,
       defaultDashboardLayout, sendContext, sendSettingsContext, sendThemeContext,
@@ -81,6 +183,7 @@
       moduleKey, pageVisible, openPermissions,
       moduleFrameSrc, moduleFrameSandbox, moduleUsable, moduleOriginFor, closeModuleBroker,
     } = ctx);
+    fleet = global.OrqellaFleet({ state, $, esc, api, toast, refresh, previewChange, machineName, checkedAge, FLEET_TAB });
     // Native shells push external changes (system Settings, native sheets)
     // back into the open Mobile card so the checkbox cannot go stale.
     window.addEventListener("orqella-keep-screen-on", (event) => {
@@ -103,8 +206,7 @@
     return state.localModules.find((module) => module.id === AGENT_HARNESS_ID) || null;
   }
 
-  function renderSettings() {
-    const root = $("coreView");
+  function migrateV1SettingsTab() {
     const settingsTabs = new Set(["general", "agents", "dashboards", "modules", FLEET_TAB]);
     if (!settingsTabs.has(state.settingsTab)) {
       const legacyModule = selectedModules().find((module) => module.id === state.settingsTab);
@@ -115,6 +217,11 @@
         state.settingsTab = "general";
       }
     }
+  }
+
+  function renderSettings() {
+    const root = $("coreView");
+    migrateV1SettingsTab();
     const pending = selectedModules().reduce((total, module) => total + (module.pending_permissions?.length || 0), 0);
     const tabs = [
       { id: "general", label: "General" },
@@ -139,7 +246,7 @@
     if (state.settingsTab === "general") renderSettingsGeneral();
     else if (state.settingsTab === AGENTS_TAB) renderSettingsAgents();
     else if (state.settingsTab === "dashboards") renderSettingsDashboards();
-    else if (state.settingsTab === FLEET_TAB) renderSettingsFleet();
+    else if (state.settingsTab === FLEET_TAB) fleet.renderSettingsFleet();
     else renderSettingsModules();
   }
 
@@ -160,8 +267,14 @@
         </label>
         <p class="small muted" style="margin:10px 0 0">Managing modules on <b>${esc(machineName(state.node))}</b>.</p>
       </article>
+      <article class="card flat">
+        <button type="button" class="button ghost small-button" id="showModuleHistory">History &amp; recovery</button>
+        <p class="small muted">Restore up to five previous code versions per module. Code restore cannot undo data migrations. Restore or permanently delete retained data separately.</p>
+        <div class="stack" id="moduleHistory"></div>
+      </article>
       <div id="settingsModulePanel"></div>
     </div>`;
+    $("showModuleHistory").onclick = () => loadRecovery(state.node, $("moduleHistory"));
     const select = $("settingsModuleSelect");
     if (select) select.onchange = () => {
       state.settingsModule = select.value;
@@ -172,423 +285,6 @@
       return;
     }
     renderSettingsModule(state.settingsModule, $("settingsModulePanel"));
-  }
-
-  // ---------------------------------------------------------------------------
-  // Fleet: versions and updates across every machine
-  // ---------------------------------------------------------------------------
-
-  function fleetSortNodes(nodes) {
-    return [...nodes].sort((a, b) => {
-      const aLocal = a.id === "local" ? 0 : 1;
-      const bLocal = b.id === "local" ? 0 : 1;
-      if (aLocal !== bLocal) return aLocal - bLocal;
-      const aOnline = a.online === false ? 1 : 0;
-      const bOnline = b.online === false ? 1 : 0;
-      if (aOnline !== bOnline) return aOnline - bOnline;
-      return String(a.name || a.id).localeCompare(String(b.name || b.id), undefined, { sensitivity: "base" });
-    });
-  }
-
-  function fleetRowMap() {
-    const rows = new Map();
-    if (!fleetCache) return rows;
-    for (const node of fleetCache.nodes) {
-      for (const module of fleetCache.modules.get(node.id) || []) {
-        let row = rows.get(module.id);
-        if (!row) {
-          row = { id: module.id, name: module.name || module.id, byNode: new Map() };
-          rows.set(module.id, row);
-        }
-        row.byNode.set(node.id, module);
-      }
-    }
-    return rows;
-  }
-
-  function fleetUpdateFor(row, nodeId) {
-    if (!fleetCache || !row) return null;
-    const node = fleetCache.nodes.find((entry) => entry.id === nodeId);
-    if (!node || node.online === false) return null;
-    const module = row.byNode.get(nodeId);
-    if (!module) return null;
-    const index = fleetCache.index?.get(nodeId)?.get(row.id);
-    if (index?.update_available
-      && String(module.source || "").startsWith("index:")
-      && index.latest_version) {
-      return { kind: "index", latest: index.latest_version, module };
-    }
-    if (module.git?.is_repo && Number(module.git.behind) > 0) {
-      return {
-        kind: "git",
-        behind: Number(module.git.behind),
-        upstream: module.git.upstream || module.git.repository || "origin",
-        module,
-      };
-    }
-    return null;
-  }
-
-  function fleetUpdateTarget(row, nodeId) {
-    const update = fleetUpdateFor(row, nodeId);
-    if (!update) return null;
-    return {
-      nodeId,
-      moduleId: row.id,
-      name: row.name,
-      kind: update.kind,
-      latest: update.latest || "",
-    };
-  }
-
-  function fleetFilteredRows() {
-    let rows = [...fleetRowMap().values()];
-    if (fleetOnlyUpdates) {
-      rows = rows.filter((row) => fleetCache.nodes.some((node) => node.online !== false && fleetUpdateFor(row, node.id)));
-    }
-    const search = fleetSearch.trim().toLowerCase();
-    if (search) {
-      rows = rows.filter((row) =>
-        row.name.toLowerCase().includes(search) || row.id.toLowerCase().includes(search)
-      );
-    }
-    return rows.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
-  }
-
-  function fleetMachineUpdates(nodeId) {
-    return [...fleetRowMap().values()]
-      .map((row) => fleetUpdateTarget(row, nodeId))
-      .filter(Boolean);
-  }
-
-  function fleetRowUpdates(row) {
-    if (!fleetCache) return [];
-    return fleetCache.nodes
-      .filter((node) => node.online !== false)
-      .map((node) => fleetUpdateTarget(row, node.id))
-      .filter(Boolean);
-  }
-
-  function fleetUpdateLabel(update, nodeId) {
-    if (!update) return "";
-    if (update.kind === "index") {
-      return `Update to v${update.latest} from the module index`;
-    }
-    return `Update ${update.behind} commit${update.behind === 1 ? "" : "s"} from ${update.upstream}`;
-  }
-
-  function fleetKey(nodeId, moduleId) {
-    return `${nodeId}\u0000${moduleId}`;
-  }
-
-  function paintFleetTable() {
-    if (state.settingsTab !== FLEET_TAB) return;
-    const table = $("fleetTable");
-    const status = $("fleetStatus");
-    if (!table || !status) return;
-    if (fleetError) {
-      table.innerHTML = `<div class="empty"><h3>Fleet unavailable</h3><p>${esc(fleetError)}</p></div>`;
-      status.textContent = "";
-      return;
-    }
-    if (!fleetCache) {
-      table.innerHTML = `<div class="empty"><h3>${fleetLoading ? "Reading fleet…" : "No fleet data yet"}</h3><p>${fleetLoading ? "Checking versions across every machine." : "Refresh to read the installed modules."}</p></div>`;
-      status.textContent = "";
-      return;
-    }
-    const allRows = [...fleetRowMap().values()];
-    const allUpdates = allRows.reduce((total, row) => total + fleetRowUpdates(row).length, 0);
-    const nodes = fleetCache.nodes;
-    const online = nodes.filter((node) => node.online !== false).length;
-    const rows = fleetFilteredRows();
-    const parts = [
-      `${allRows.length} module${allRows.length === 1 ? "" : "s"}`,
-      `${allUpdates} update${allUpdates === 1 ? "" : "s"}`,
-      `${online}/${nodes.length} machine${nodes.length === 1 ? "" : "s"} online`,
-    ];
-    if (fleetLoading) parts.unshift("reading…");
-    else if (fleetIndexLoading) parts.unshift("checking index…");
-    status.textContent = parts.join(" · ");
-
-    if (!nodes.length) {
-      table.innerHTML = `<div class="empty"><h3>No machines</h3><p>No local or linked machines are configured.</p></div>`;
-      return;
-    }
-    if (!rows.length) {
-      table.innerHTML = `<div class="empty"><h3>${allRows.length ? "No matching modules" : "No modules installed"}</h3><p>${allRows.length ? "Clear the filter to see the rest of the fleet." : "Install a module on a machine to populate the fleet matrix."}</p></div>`;
-      return;
-    }
-
-    const header = `<th class="fleet-module-head">Module</th>${nodes.map((node) => {
-      const nodeOnline = node.online !== false;
-      const updates = nodeOnline ? fleetMachineUpdates(node.id) : [];
-      const checked = checkedAge(node.checked_at);
-      const stateText = nodeOnline ? "online" : `offline${checked ? ` · ${checked}` : ""}`;
-      return `<th class="fleet-machine-head ${nodeOnline ? "" : "is-offline"}">
-        <span class="fleet-machine-line"><span class="status-dot ${nodeOnline ? "online" : ""}"></span><span class="fleet-machine-name" title="${esc(node.name || node.id)}">${esc(node.name || node.id)}</span>${node.id === "local" ? '<span class="chip">local</span>' : ""}</span>
-        <span class="fleet-machine-meta"><span>${esc(stateText)}</span>${updates.length ? `<button class="fleet-update fleet-machine-update" type="button" data-fleet-machine-update="${esc(node.id)}" title="${esc(`Update all ${updates.length} available module${updates.length === 1 ? "" : "s"} on ${node.name || node.id}`)}">↑ ${updates.length}</button>` : ""}</span>
-        ${fleetCache.errors.get(node.id) ? `<span class="fleet-error" title="${esc(fleetCache.errors.get(node.id))}">read error</span>` : ""}
-      </th>`;
-    }).join("")}`;
-
-    const body = rows.map((row) => {
-      const rowUpdates = fleetRowUpdates(row);
-      const modules = nodes.map((node) => {
-        const module = row.byNode.get(node.id);
-        const nodeOnline = node.online !== false;
-        if (!nodeOnline) {
-          return `<td class="fleet-cell is-offline"><span class="fleet-missing" title="${esc(`${node.name || node.id} is offline`)}">—</span></td>`;
-        }
-        if (fleetCache.errors.get(node.id)) {
-          return `<td class="fleet-cell"><span class="fleet-missing" title="${esc(fleetCache.errors.get(node.id))}">—</span></td>`;
-        }
-        if (!module) {
-          return `<td class="fleet-cell"><span class="fleet-missing" title="${esc(`Not installed on ${node.name || node.id}`)}">—</span></td>`;
-        }
-        const update = fleetUpdateTarget(row, node.id);
-        const key = fleetKey(node.id, row.id);
-        const updating = fleetUpdating.has(key);
-        const version = module.version ? `v${module.version}` : "unknown";
-        return `<td class="fleet-cell${module.enabled === false ? " is-disabled" : ""}">
-          <span class="fleet-version" title="${esc(`${module.name || row.name}${module.version ? ` ${version}` : ""}${module.enabled === false ? " · disabled" : ""}`)}">${esc(version)}</span>
-          ${update ? `<button class="fleet-update" type="button" data-fleet-cell-update="${esc(node.id)}" data-fleet-module="${esc(row.id)}" title="${esc(fleetUpdateLabel(update, node.id))}" ${updating ? "disabled" : ""}>${updating ? "…" : "↑"}</button>` : ""}
-        </td>`;
-      }).join("");
-      return `<tr>
-        <th class="fleet-module" scope="row">
-          <span class="fleet-module-copy"><span class="fleet-module-name">${esc(row.name)}</span><span class="fleet-module-id">${esc(row.id)}</span></span>
-          ${rowUpdates.length ? `<button class="fleet-update fleet-row-update" type="button" data-fleet-row-update="${esc(row.id)}" title="${esc(`Update this module on ${rowUpdates.length} machine${rowUpdates.length === 1 ? "" : "s"}`)}">↑ ${rowUpdates.length}</button>` : ""}
-        </th>
-        ${modules}
-      </tr>`;
-    }).join("");
-
-    table.innerHTML = `<div class="fleet-table-wrap"><table class="fleet-table"><thead><tr>${header}</tr></thead><tbody>${body}</tbody></table></div>`;
-    table.querySelectorAll("[data-fleet-cell-update]").forEach((button) => {
-      button.onclick = () => {
-        const row = fleetRowMap().get(button.dataset.fleetModule);
-        const target = row ? fleetUpdateTarget(row, button.dataset.fleetCellUpdate) : null;
-        if (target) void runFleetUpdates([target], { bulk: false });
-      };
-    });
-    table.querySelectorAll("[data-fleet-row-update]").forEach((button) => {
-      button.onclick = () => {
-        const row = fleetRowMap().get(button.dataset.fleetRowUpdate);
-        if (!row) return;
-        const targets = fleetRowUpdates(row);
-        if (!targets.length) return;
-        if (!window.confirm(`Update ${row.name} on ${targets.length} machine${targets.length === 1 ? "" : "s"}?`)) return;
-        void runFleetUpdates(targets, { bulk: true });
-      };
-    });
-    table.querySelectorAll("[data-fleet-machine-update]").forEach((button) => {
-      button.onclick = () => {
-        const targets = fleetMachineUpdates(button.dataset.fleetMachineUpdate);
-        if (!targets.length) return;
-        if (!window.confirm(`Update ${targets.length} module${targets.length === 1 ? "" : "s"} on ${machineName(button.dataset.fleetMachineUpdate)}?`)) return;
-        void runFleetUpdates(targets, { bulk: true });
-      };
-    });
-  }
-
-  function fleetShell() {
-    return `<div class="stack">
-      <article class="card">
-        <div class="row spread fleet-head">
-          <div>
-            <p class="eyebrow">Settings</p>
-            <h2>Fleet</h2>
-            <p class="small muted" style="margin:7px 0 0;max-width:640px">Installed module versions across every machine. Update a single cell, a whole module, or one machine. Index-managed modules update from the module index; git checkouts update from their origin.</p>
-          </div>
-          <button class="button ghost small-button" id="fleetRefresh" type="button">Refresh</button>
-        </div>
-        <div class="fleet-toolbar">
-          <input class="field" id="fleetSearch" placeholder="Filter modules" autocomplete="off" value="${esc(fleetSearch)}">
-          <label class="config-check fleet-only-updates"><input id="fleetOnlyUpdates" type="checkbox" ${fleetOnlyUpdates ? "checked" : ""}><span><b>Only updates</b></span></label>
-          <span class="small muted" id="fleetStatus"></span>
-        </div>
-        <div id="fleetTable"></div>
-        <p class="small muted fleet-help">Updates run one at a time. Git updates may ask before accepting an unsigned publisher.</p>
-      </article>
-    </div>`;
-  }
-
-  function bindFleetControls(panel) {
-    $("fleetRefresh")?.addEventListener("click", () => void loadFleet({ force: true }));
-    const search = $("fleetSearch");
-    search?.addEventListener("input", () => {
-      fleetSearch = search.value;
-      paintFleetTable();
-    });
-    $("fleetOnlyUpdates")?.addEventListener("change", (event) => {
-      fleetOnlyUpdates = event.target.checked;
-      paintFleetTable();
-    });
-  }
-
-  async function loadFleet({ force = false } = {}) {
-    if (fleetLoading) return;
-    if (!force && fleetCache && Date.now() - fleetCache.loadedAt < 30000) {
-      paintFleetTable();
-      return;
-    }
-    const request = ++fleetRequest;
-    fleetLoading = true;
-    fleetError = "";
-    fleetIndexLoading = false;
-    paintFleetTable();
-    try {
-      const rawNodes = await api("/api/v1/nodes");
-      if (request !== fleetRequest) return;
-      const nodes = fleetSortNodes(Array.isArray(rawNodes) ? rawNodes : []);
-      const modules = new Map();
-      const errors = new Map();
-      await Promise.all(
-        nodes
-          .filter((node) => node.id === "local" || node.online !== false)
-          .map(async (node) => {
-            try {
-              const list = await api(`/api/v1/nodes/${encodeURIComponent(node.id)}/modules`);
-              modules.set(node.id, Array.isArray(list) ? list : []);
-            } catch (error) {
-              errors.set(node.id, error.message);
-            }
-          }),
-      );
-      if (request !== fleetRequest) return;
-      fleetCache = { nodes, modules, index: new Map(), errors, loadedAt: Date.now() };
-      fleetLoading = false;
-      paintFleetTable();
-
-      fleetIndexLoading = true;
-      paintFleetTable();
-      await Promise.all(
-        nodes
-          .filter((node) => node.id === "local" || node.online !== false)
-          .map(async (node) => {
-            try {
-              const catalog = await api(`/api/v1/nodes/${encodeURIComponent(node.id)}/module-index`);
-              if (request !== fleetRequest || !fleetCache) return;
-              const index = new Map(
-                (Array.isArray(catalog?.modules) ? catalog.modules : [])
-                  .map((entry) => [entry.id, entry]),
-              );
-              fleetCache.index.set(node.id, index);
-            } catch {
-              // The module index is optional for Fleet. Git updates still work.
-            }
-          }),
-      );
-      if (request !== fleetRequest) return;
-      fleetIndexLoading = false;
-      if (fleetCache) fleetCache.loadedAt = Date.now();
-      paintFleetTable();
-    } catch (error) {
-      if (request !== fleetRequest) return;
-      fleetLoading = false;
-      fleetIndexLoading = false;
-      fleetError = error.message;
-      paintFleetTable();
-    }
-  }
-
-  function patchFleetModule(nodeId, module) {
-    if (!fleetCache || !module?.id) return;
-    const list = fleetCache.modules.get(nodeId);
-    const index = Array.isArray(list) ? list.findIndex((entry) => entry.id === module.id) : -1;
-    if (index >= 0) list[index] = { ...list[index], ...module };
-    if (nodeId === state.node) {
-      const source = nodeId === "local" ? state.localModules : state.modules;
-      const current = Array.isArray(source) ? source.findIndex((entry) => entry.id === module.id) : -1;
-      if (current >= 0) source[current] = { ...source[current], ...module };
-    }
-    const catalog = fleetCache.index.get(nodeId)?.get(module.id);
-    if (catalog) catalog.update_available = false;
-  }
-
-  async function fleetUpdateOne(target, { bulk = false } = {}) {
-    const moduleId = target.moduleId;
-    if (target.kind === "index") {
-      const result = await api(nodeApi("/modules/install", target.nodeId), {
-        method: "POST",
-        body: JSON.stringify({ index_id: moduleId, index_version: target.latest || "" }),
-      });
-      if (result?.sidecar_error) throw new Error(result.sidecar_error);
-      return result?.module || null;
-    }
-    const update = (allowUnsigned) => api(
-      nodeApi(`/modules/${encodeURIComponent(moduleId)}/update`, target.nodeId),
-      { method: "POST", body: JSON.stringify({ allow_unsigned: allowUnsigned }) },
-    );
-    try {
-      const result = await update(false);
-      return result?.module || null;
-    } catch (error) {
-      if (!/unsigned/i.test(error.message)) throw error;
-      if (bulk) throw error;
-      if (!window.confirm(`This update is not signed by a trusted publisher. Update ${target.name} on ${machineName(target.nodeId)} anyway? Only do this for code you trust.`)) {
-        return null;
-      }
-      const result = await update(true);
-      return result?.module || null;
-    }
-  }
-
-  async function runFleetUpdates(targets, { bulk = false } = {}) {
-    const queue = [];
-    const seen = new Set();
-    for (const target of targets) {
-      if (!target) continue;
-      const key = fleetKey(target.nodeId, target.moduleId);
-      if (seen.has(key) || fleetUpdating.has(key)) continue;
-      seen.add(key);
-      queue.push(target);
-    }
-    if (!queue.length) return;
-    let updated = 0;
-    const failures = [];
-    for (const target of queue) {
-      const key = fleetKey(target.nodeId, target.moduleId);
-      fleetUpdating.add(key);
-      paintFleetTable();
-      try {
-        const module = await fleetUpdateOne(target, { bulk });
-        if (module) {
-          patchFleetModule(target.nodeId, module);
-          updated += 1;
-        }
-      } catch (error) {
-        failures.push(`${machineName(target.nodeId)} · ${target.name}: ${error.message}`);
-      } finally {
-        fleetUpdating.delete(key);
-        paintFleetTable();
-      }
-    }
-    if (updated) {
-      try { await refresh(); } catch {}
-      await loadFleet({ force: true });
-      toast("Fleet updated", `${updated} module${updated === 1 ? "" : "s"} updated.`, "ok");
-    }
-    if (failures.length) {
-      toast(
-        "Some updates failed",
-        failures[0] + (failures.length > 1 ? ` (+${failures.length - 1} more)` : ""),
-        "bad",
-      );
-    }
-  }
-
-  function renderSettingsFleet() {
-    const panel = $("settingsPanel");
-    if (!panel) return;
-    panel.innerHTML = fleetShell();
-    bindFleetControls(panel);
-    if (!fleetCache && !fleetLoading) {
-      void loadFleet();
-    } else if (fleetCache && Date.now() - fleetCache.loadedAt > 60000 && !fleetLoading) {
-      void loadFleet();
-    }
-    paintFleetTable();
   }
 
   function dashboardCardCount(dashboard) {
@@ -621,6 +317,9 @@
         </div>
       </article>
     </div>`;
+    const container = document.createElement("div");
+    panel.firstElementChild.append(container);
+    window.OrqellaRecipes.mount({ container, state, api, toast, saveSharedDashboards, saveDashboardLayout, render });
     panel.querySelectorAll("[data-dashboard-rename]").forEach((button) => button.onclick = () => {
       const row = button.closest("[data-dashboard-row]");
       const dashboard = state.dashboards.find((entry) => entry.id === button.dataset.dashboardRename);
@@ -635,15 +334,14 @@
         return;
       }
       dashboard.name = name.slice(0, 60);
-      saveSharedDashboards();
+      saveSharedDashboards("Dashboard renamed");
       renderNav();
       if (dashboardIdFromView(state.view) === dashboard.id) renderDashboard();
       renderSettings();
-      toast("Dashboard renamed", dashboard.name, "ok");
     });
     panel.querySelectorAll("[data-dashboard-delete]").forEach((button) => button.onclick = () => {
       const dashboard = state.dashboards.find((entry) => entry.id === button.dataset.dashboardDelete);
-      if (!dashboard || dashboard.protected) return;
+      if (!dashboard) return;
       if (!window.confirm(`Delete the “${dashboard.name}” dashboard? It will be removed for every client connected to this machine.`)) return;
       state.dashboards = state.dashboards.filter((entry) => entry.id !== dashboard.id);
       state.pageOrder = state.pageOrder.filter((key) => key !== dashboardPageKey(dashboard.id));
@@ -654,9 +352,8 @@
         state.modulePath = "";
         saveViewState();
       }
-      saveSharedDashboards();
+      saveSharedDashboards("Dashboard deleted");
       render();
-      toast("Dashboard deleted", dashboard.name, "ok");
     });
     $("createDashboard").onclick = () => {
       const input = $("newDashboardName");
@@ -672,17 +369,15 @@
       const dashboard = {
         id: newDashboardId(),
         name: name.slice(0, 60),
-        protected: false,
         defaultVisible: false,
         layout: defaultDashboardLayout(),
         visible: {},
       };
       state.dashboards.push(dashboard);
       state.pageOrder.push(dashboardPageKey(dashboard.id));
-      saveSharedDashboards();
+      saveSharedDashboards("Dashboard created");
       savePageOrder();
       selectDashboard(dashboard.id);
-      toast("Dashboard created", dashboard.name, "ok");
     };
     $("newDashboardName")?.addEventListener("keydown", (event) => {
       if (event.key === "Enter") {
@@ -861,20 +556,8 @@
       return;
     }
     list.innerHTML = filtered.map((module) => {
-      const indexManaged = String(module.installed_source || "").startsWith("index:");
-      let action = "Install";
-      let disabled = !module.compatible;
-      if (module.installed) {
-        if (module.update_available) {
-          action = "Update";
-        } else if (!indexManaged) {
-          action = "Replace";
-        } else {
-          action = "Installed";
-          disabled = true;
-        }
-      }
-      if (!module.compatible) action = "Unavailable";
+      const action = changeLabels[module.change_action] || "Unavailable";
+      const disabled = !module.compatible || !module.change_action || ["installed", "unavailable"].includes(module.change_action);
       const permissions = (module.permissions || []).map((permission) =>
         `<span class="chip ${permission === "backend" ? "warn" : ""}">${esc(permission)}</span>`
       ).join("");
@@ -925,19 +608,16 @@
   async function installIndexModule(module, button) {
     if (!module?.id) return;
     const node = state.node || "local";
-    const indexManaged = String(module.installed_source || "").startsWith("index:");
-    if (module.installed && !indexManaged && !module.update_available) {
-      const replace = confirm(`Replace ${module.name} v${module.installed_version} with v${module.latest_version} from the module index on ${machineName(node)}?`);
-      if (!replace) return;
-    }
+    if (moduleIndexNode !== node) return;
     const original = button.textContent;
     button.disabled = true;
     button.textContent = "Installing…";
     try {
-      const result = await api(nodeApi("/modules/install", node), {
-        method: "POST",
-        body: JSON.stringify({ index_id: module.id, index_version: module.latest_version || "" }),
+      const result = await reviewChange(node, {
+        action: "install", index_id: module.id, index_version: module.latest_version || "",
       });
+      if (!result) return;
+      fleet.invalidate();
       if ((state.node || "local") !== node) return;
       await refresh();
       if (result?.module?.id) {
@@ -951,10 +631,21 @@
         toast(`${module.update_available ? "Module updated" : "Module installed"} on ${machineName(node)}`, result?.module?.name || module.name, "ok");
       }
     } catch (error) {
+      toast("Install failed", error.message, "bad");
+    } finally {
       button.disabled = false;
       button.textContent = original;
-      toast("Install failed", error.message, "bad");
     }
+  }
+
+  function hubScope() {
+    return `Serving hub: ${esc(state.info?.node?.name || machineName("local"))}`;
+  }
+
+  function tailnetAccessHint(config = {}) {
+    if (config?.browser_control === false) return "Browser access over Tailscale is disabled on this hub.";
+    if (config?.browser_users?.length) return "This hub restricts browser access by login in addition to Tailscale ACLs.";
+    return "Verified Tailscale users allowed by your ACLs have full access by default. You can restrict browser access in the hub configuration.";
   }
 
   function renderSettingsGeneral() {
@@ -969,57 +660,65 @@
     const keepScreenOn = nativeKeepScreenOn();
     const backgroundKeepAlive = nativeBackgroundKeepAlive();
     const mobileSettings = (disconnectTunnel || keepScreenOn || backgroundKeepAlive)
-      ? `<article class="card flat settings-section" id="mobileSettings"><div class="card-title settings-section-head"><h2>Mobile</h2></div><div class="settings-section-body">
+      ? `<article class="card flat settings-section" id="mobileSettings"><div class="card-title settings-section-head"><h2>Mobile</h2><span class="small muted">This device</span></div><div class="settings-section-body">
         ${keepScreenOn ? `<label class="row small" style="margin:0 0 8px"><input type="checkbox" id="keepScreenOnToggle" ${keepScreenOn.get() ? "checked" : ""}> Keep screen on</label><p class="small muted" style="margin:0 0 14px">Prevents the screen from sleeping while Orqella is in the foreground. The system screen timeout is unchanged.</p>` : ""}
-        ${backgroundKeepAlive ? `<label class="row small" style="margin:0 0 8px"><input type="checkbox" id="backgroundKeepAliveToggle" ${backgroundKeepAlive.get() ? "checked" : ""}> Keep connection alive in the background</label><p class="small muted" style="margin:0 0 14px">Keeps the tunnel open when you switch apps. Android shows an ongoing notification; iOS uses background location and records the place in the connection journal.</p>` : ""}
-        ${disconnectTunnel ? `<p class="small muted" style="margin:0 0 10px">Close the foreground SSH tunnel, return to the connection form, and stop reconnecting when the app opens.</p><button class="button ghost" id="disconnectTunnel">Disconnect tunnel</button>` : ""}
+        ${backgroundKeepAlive ? `<label class="row small" style="margin:0 0 8px"><input type="checkbox" id="backgroundKeepAliveToggle" ${backgroundKeepAlive.get() ? "checked" : ""}> Keep connection alive in the background</label><p class="small muted" style="margin:0 0 14px">Optional when switching apps. Android shows an ongoing notification. iOS uses background location but does not record new places.</p>` : ""}
+        ${typeof window.OrqellaNative?.switchHub === "function" ? `<button class="button ghost" id="switchHub">Switch hub</button>` : ""}
+        ${typeof window.OrqellaNative?.openConnectionSettings === "function" ? `<button class="button ghost" id="connectionSettings">Connection settings</button>` : ""}
+        ${disconnectTunnel ? `<p class="small muted" style="margin:0 0 10px">Disconnecting stops automatic reconnection. This device remembers your hub and keeps you signed in to Tailscale.</p><button class="button ghost" id="disconnectTunnel">Disconnect from hub</button>` : ""}
         </div></article>`
       : "";
     const version = state.info?.version || "unknown";
     const build = state.info?.commit && state.info.commit !== "unknown" ? state.info.commit : "unknown";
     panel.innerHTML = `<div class="stack">
       <article class="card flat settings-section" id="generalSettings">
-        <div class="card-title settings-section-head"><h2>General</h2></div>
+        <div class="card-title settings-section-head"><h2>General</h2><span class="small muted">${hubScope()}</span></div>
         <div class="settings-section-body">
         <div class="stack-sm small muted"><span>Origin <b class="mono">${esc(config.origin || location.origin)}</b></span><span>Version <b class="mono">${esc(version)}</b></span><span>Build <b class="mono">${esc(build)}</b></span></div>
         <label class="row small" style="margin-top:14px;color:var(--muted)"><input type="checkbox" id="auditToggle" ${config.audit?.enabled ? "checked" : ""}> Log Events</label>
-        <p class="small muted" style="margin:12px 0 8px">Machines running Orqella on your tailnet appear automatically. No pairing is required.</p>
+        <p class="small muted" style="margin:12px 0 8px"><b>Fleet · daemon updates</b> — Each action applies to the machine in its row.</p>
+        <p class="small muted">${config.tailnet?.fleet === false ? "Automatic discovery is disabled on this hub." : "Enable Direct on each hub for automatic discovery over Tailscale. No pairing code is needed."}</p>
         <div class="peer-list" id="machineList"></div>
-        <details class="small" style="margin-top:12px"><summary class="muted">Advanced: pair a non-Tailscale machine</summary>
-        <div class="row wrap" style="margin-top:8px"><button class="button ghost small-button" id="pairThisMachine">Pair this machine</button></div>
+        <details class="small" style="margin-top:12px"><summary class="muted">Advanced: manual pairing</summary>
+        <p class="small muted">For a route outside automatic discovery, such as a direct LAN URL, create a code on the target hub and enter it on the other hub.</p>
+        <div class="row wrap" style="margin-top:8px"><button class="button ghost small-button" id="pairThisMachine">Create code on serving hub</button></div>
         <div class="small muted" id="pairCodeBox" style="margin-top:8px" hidden></div>
         <div class="row wrap" style="margin-top:8px"><input class="field" id="pairTargetUrl" placeholder="Target URL (http://host:9477)" autocomplete="off" spellcheck="false"><input class="field" id="pairCodeInput" placeholder="Pairing code" autocomplete="off" spellcheck="false"><select class="field" id="pairTransport" aria-label="Pair transport"><option value="direct">Direct</option><option value="tailnet">Tailnet</option></select><button class="button ghost small-button" id="pairConnect">Add machine</button></div>
         <div class="small muted" id="pairStatus" style="margin-top:6px" hidden></div>
-        <p class="small muted" style="margin:6px 0 0">Only needed when the route does not use Tailscale, such as a direct LAN URL.</p>
         </details>
-        <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--line)"><div class="row wrap"><b class="small">Direct over Tailscale</b><span class="small muted" id="tailnetStatusLine" style="margin-left:8px">Checking…</span></div>
+        <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--line)"><div class="row wrap"><b class="small">Direct over Tailscale</b><span class="small muted">${hubScope()}</span></div>
+        <p class="small muted">${tailnetAccessHint(config.tailnet)} For local browser access, run <code>orqella open</code> on the hub.</p>
+        <div class="small" id="tailnetStatusLine" role="status">Checking…</div>
         <div class="small muted" id="tailnetHint" style="margin-top:4px"></div>
         <div class="row wrap" style="margin-top:8px"><button class="button ghost small-button" id="tailnetRefresh">Refresh</button><button class="button" id="tailnetToggle">Enable Direct</button><button class="button ghost small-button" id="tailnetRepair" hidden>Retry setup</button><button class="button ghost small-button" id="tailnetAdmin" hidden>Finish setup</button></div>
-        <div class="small" id="tailnetError" style="margin-top:6px;color:var(--red)" hidden></div>
+        <div class="small" id="tailnetError" role="alert" style="margin-top:6px;color:var(--red);overflow-wrap:anywhere" hidden></div>
         <div class="peer-list" id="tailnetPeerList"></div>
         </div>
         </div>
       </article>
       <article class="card flat settings-section" id="themeSettings">
-        <div class="card-title settings-section-head"><h2>Theme</h2></div>
+        <div class="card-title settings-section-head"><h2>Theme</h2><span class="small muted">${hubScope()}</span></div>
         <div class="settings-section-body">
         <div class="theme-row"><select class="field" id="themeSelect" aria-label="Dashboard theme">${themes.map((theme) => `<option value="${esc(theme.id)}" ${theme.id === selectedTheme.id ? "selected" : ""}>${esc(theme.name)}</option>`).join("")}</select><button class="button ghost small-button" id="reloadTheme">Reload</button></div><div class="small muted" style="margin-top:8px">Personal override: <span class="mono theme-path">${esc(themePath)}</span></div>
         <div class="theme-agent" style="margin-top:16px"><label class="form-label" for="themePrompt">Create a theme with the default agent</label><textarea class="field" id="themePrompt" rows="3" placeholder="Describe the colors, mood, and contrast you want…"></textarea><div class="small muted" style="margin-top:5px">The agent creates a new standalone theme and adds it to the picker.</div><div class="row wrap" style="margin-top:8px"><button class="button" id="generateTheme">Create theme</button><span class="small muted" id="themeAgentStatus"></span></div></div>
         </div>
       </article>
       <article class="card flat settings-section" id="shellSettings">
-        <div class="card-title settings-section-head"><div><h2>Shell</h2><p class="small muted" style="margin:4px 0 0" id="shellStatusLine">Loading…</p></div><button class="button ghost small-button" id="shellCheck">Check for updates</button></div>
+        <div class="card-title settings-section-head"><div><h2>Shell</h2><p class="small muted">${hubScope()}</p><p class="small muted" style="margin:4px 0 0" id="shellStatusLine">Loading…</p></div><button class="button ghost small-button" id="shellCheck">Check hub for updates</button></div>
         <div class="settings-section-body">
           <div class="small muted" id="shellDetail" style="margin-bottom:4px"></div>
-          <div class="small" id="shellError" style="color:var(--red);margin-top:4px" hidden></div>
-          <div class="peer-list" id="shellFleet" style="margin-top:10px"></div>
-          <div class="row wrap" style="margin-top:10px"><button class="button" id="shellUpdate">Update this machine</button><button class="button ghost small-button" id="shellUpdateFleet">Update all machines</button></div>
+          <div class="small" id="shellError" role="alert" style="color:var(--red);margin-top:4px;overflow-wrap:anywhere" hidden></div>
+          <h3 style="margin-top:12px">Fleet</h3>
+          <div class="peer-list" id="shellFleet" style="margin-top:10px">Loading machines…</div>
+          <div class="row wrap" style="margin-top:10px"><button class="button" id="shellUpdate">Update serving hub</button><button class="button ghost small-button" id="shellUpdateFleet">Update entire fleet</button></div>
+          <div id="shellResults" role="status" class="peer-list" hidden></div>
+          <div class="row wrap" style="margin-top:8px"><button class="button small-button" id="shellRetry" hidden>Retry failed</button><button class="button ghost small-button" id="shellReload" hidden>Reload dashboard</button></div>
           <p class="small muted" style="margin:8px 0 0">The shell is served by the hub on its own origin. A bundle update replaces only UI files; the daemon keeps running.</p>
         </div>
       </article>
       ${mobileSettings}
       <article class="card flat settings-section" id="moduleIndexSettings">
-        <div class="card-title settings-section-head"><div><h2>Install module</h2><p class="small muted" style="margin:4px 0 0">Curated modules from the Orqella module index. Installed status and installs apply to <b>${esc(machineName(state.node))}</b>.</p></div><button class="button ghost small-button" type="button" id="moduleIndexRefresh">Refresh</button></div>
+        <div class="card-title settings-section-head"><div><h2>Install module</h2><p class="small muted" style="margin:4px 0 0">Selected machine: <b>${esc(machineName(state.node))}</b>. Installs and builds run on this machine.</p></div><button class="button ghost small-button" type="button" id="moduleIndexRefresh">Refresh</button></div>
         <div class="settings-section-body">
           <details class="module-install-advanced">
             <summary>Install from a URL or local path</summary>
@@ -1031,123 +730,48 @@
       </article>
     </div>`;
     $("auditToggle").onchange = async (event) => {
+      const toggle = event.target;
+      toggle.disabled = true;
       try {
-        const result = await api("/api/v1/config/audit", { method: "POST", body: JSON.stringify({ enabled: event.target.checked }) });
+        const result = await api("/api/v1/config/audit", { method: "POST", body: JSON.stringify({ enabled: toggle.checked }) });
+        if (result?.ok === false || result?.enabled !== toggle.checked) throw new Error(result?.error || "Change not confirmed by the hub.");
         if (state.info?.config?.audit) state.info.config.audit.enabled = result.enabled;
         toast("Log events updated", result.enabled ? "Recording." : "Off.", "ok");
       } catch (error) {
-        event.target.checked = !event.target.checked;
+        toggle.checked = !toggle.checked;
         toast("Could not update log events", error.message, "bad");
+      } finally {
+        toggle.disabled = false;
       }
     };
     $("reloadTheme").onclick = () => location.reload();
     $("themeSelect").onchange = async (event) => {
+      const picker = event.target;
       const previous = state.info?.config?.theme;
+      picker.disabled = true;
       try {
-        await api("/api/v1/config/theme", { method: "POST", body: JSON.stringify({ theme: event.target.value }) });
-        await applyTheme(event.target.value);
-        toast("Theme changed", event.target.selectedOptions[0]?.textContent || event.target.value, "ok");
+        const result = await api("/api/v1/config/theme", { method: "POST", body: JSON.stringify({ theme: picker.value }) });
+        if (result?.ok === false || !result?.theme) throw new Error(result?.error || "Theme change not confirmed by the hub.");
+        await applyTheme(result.theme);
+        toast("Theme changed", picker.selectedOptions[0]?.textContent || result.theme, "ok");
       } catch (error) {
-        if (previous) event.target.value = previous;
+        if (previous) picker.value = previous;
         toast("Could not change theme", error.message, "bad");
+      } finally {
+        picker.disabled = false;
       }
     };
     $("generateTheme").onclick = generateTheme;
-    const shellSourceLabel = (source) => ({ embedded: "embedded", bundle: "bundle", directory: "development directory" }[source] || source || "unknown");
-    const shellVersionText = (status) => {
-      const active = status?.active || {};
-      const bits = [`v${active.version || "unknown"} (${shellSourceLabel(active.source)})`];
-      if (active.bundled_version && active.bundled_version !== active.version) bits.push(`hub ships v${active.bundled_version}`);
-      if (active.api_min || active.api_max) bits.push(`API ${active.api_min || "?"}–${active.api_max || "?"}`);
-      return bits.join(" · ");
-    };
-    const shellUpdateText = (status) => {
-      const update = status?.update || {};
-      if (update.error) return `Last check failed: ${update.error}`;
-      if (update.update_available && update.latest) return `Update available: v${update.latest}`;
-      if (update.latest) return `Up to date (latest v${update.latest})`;
-      if (update.checked_at) return `Checked ${update.checked_at}`;
-      return "Not checked yet";
-    };
-    const renderShellStatus = (local, peers) => {
-      const line = $("shellStatusLine");
-      const detail = $("shellDetail");
-      const error = $("shellError");
-      if (!line || !detail) return;
-      line.innerHTML = `Active <b class="mono">${esc(shellVersionText(local))}</b>`;
-      detail.textContent = shellUpdateText(local);
-      if (local?.active?.source === "directory") {
-        detail.textContent += " — development directory override";
-      }
-      if (local?.update?.error) {
-        error.hidden = false;
-        error.textContent = local.update.error;
-      } else {
-        error.hidden = true;
-      }
-      const fleet = $("shellFleet");
-      if (!fleet) return;
-      const rows = (peers || []).map((peer) => {
-        const status = peer.result || {};
-        const active = status.active || {};
-        const marker = peer.ok ? (status.update?.update_available ? "update available" : "current") : (peer.error || "unreachable");
-        return `<div class="row spread small"><span>${esc(peer.name || peer.id)}</span><span class="muted mono">v${esc(active.version || "?")} · ${esc(marker)}</span></div>`;
-      });
-      fleet.innerHTML = rows.join("") || `<p class="small muted" style="margin:0">No other machines.</p>`;
-    };
-    const loadShellStatus = async () => {
-      try {
-        const [local, peers] = await Promise.all([
-          api("/api/v1/shell/status"),
-          api("/api/v1/shell/peer-status").catch(() => []),
-        ]);
-        renderShellStatus(local, Array.isArray(peers) ? peers : []);
-      } catch (error) {
-        const line = $("shellStatusLine");
-        if (line) line.textContent = `Shell status unavailable: ${error.message}`;
-      }
-    };
-    if ($("shellCheck")) {
-      $("shellCheck").onclick = async (event) => {
-        const button = event.currentTarget;
-        button.disabled = true;
-        try {
-          await api("/api/v1/shell/check", { method: "POST", body: "{}" });
-          await loadShellStatus();
-        } catch (error) {
-          toast("Could not check for shell updates", error.message, "bad");
-        } finally {
-          button.disabled = false;
-        }
-      };
-      $("shellUpdate").onclick = async () => {
-        if (!confirm("Install the latest shell bundle on this machine? The dashboard will reload.")) return;
-        try {
-          const result = await api("/api/v1/shell/apply/local", { method: "POST", body: "{}" });
-          if (result?.ok === false) throw new Error(result.error || "update failed");
-          toast("Shell updated", `Installed v${result?.shell?.version || "latest"}.`, "ok");
-          setTimeout(() => location.reload(), 600);
-        } catch (error) {
-          toast("Could not update the shell", error.message, "bad");
-        }
-      };
-      $("shellUpdateFleet").onclick = async () => {
-        if (!confirm("Install the latest shell bundle on this machine and every reachable machine?")) return;
-        try {
-          const result = await api("/api/v1/shell/apply", { method: "POST", body: "{}" });
-          const failed = [result?.local, ...(result?.peers || [])].filter((entry) => entry && entry.ok === false).length;
-          toast("Shell update sent", failed ? `${failed} machine(s) failed; see logs.` : "All reachable machines accepted the update.", failed ? "bad" : "ok");
-          setTimeout(() => location.reload(), 800);
-        } catch (error) {
-          toast("Could not update the fleet", error.message, "bad");
-        }
-      };
-      void loadShellStatus();
-    }
+    const historyContainer = document.createElement("div");
+    panel.firstElementChild.append(historyContainer);
+    window.OrqellaHistory.mount({ container: historyContainer, state, api, toast, render });
+    $("switchHub")?.addEventListener("click", () => window.OrqellaNative.switchHub());
+    $("connectionSettings")?.addEventListener("click", () => window.OrqellaNative.openConnectionSettings());
+    fleet.bindShellSettings();
     updateThemeAgentUi();
     if (disconnectTunnel) {
       $("disconnectTunnel").onclick = () => {
-        toast("Disconnecting", "Closing the foreground SSH tunnel.", "ok");
+        toast("Disconnecting from hub", "Automatic reconnection will stop.");
         disconnectTunnel();
       };
     }
@@ -1169,45 +793,35 @@
         const enabled = event.target.checked;
         backgroundKeepAlive.set(enabled);
         toast(
-          enabled ? "Background connection on" : "Background connection off",
+          enabled ? "Background connection requested" : "Background connection off",
           enabled
-            ? "The tunnel can stay open when you switch apps. The shell may ask for a permission."
-            : "The tunnel returns to foreground-only behavior.",
-          "ok",
+            ? "Your device may ask for permission to stay connected when you switch apps."
+            : "The connection is only kept active in the foreground.",
         );
       };
     }
     $("pairThisMachine").onclick = pairThisMachine;
     $("pairConnect").onclick = pairConnect;
-    $("tailnetRefresh").onclick = refreshTailnetStatus;
-    $("tailnetToggle").onclick = toggleTailnet;
-    $("tailnetRepair").onclick = repairTailnet;
+    $("tailnetRefresh").onclick = () => requestTailnetStatus();
+    $("tailnetToggle").onclick = () => requestTailnetStatus(state.tailnetStatus?.enabled ? "disable" : "enable");
+    $("tailnetRepair").onclick = () => requestTailnetStatus("enable");
     $("tailnetAdmin").onclick = openTailscaleAdmin;
     $("newModule").onclick = () => selectView("build");
     $("moduleIndexRefresh").onclick = () => void loadModuleIndex();
     $("moduleSearch").oninput = () => renderModuleIndex();
     void loadModuleIndex();
     renderMachineList();
-    void refreshTailnetStatus();
+    void requestTailnetStatus();
     $("installButton").onclick = async () => {
       const source = $("installPath").value.trim();
       const branch = $("installBranch").value.trim();
       if (!source) return;
       const node = state.node || "local";
       const payload = /^(https?:|ssh:|git@|git:|file:)/.test(source) ? { url: source, branch } : { path: source };
-      const install = (allowUnsigned) => api(nodeApi("/modules/install", node), {
-        method: "POST",
-        body: JSON.stringify({ ...payload, allow_unsigned: allowUnsigned }),
-      });
       try {
-        let result;
-        try {
-          result = await install(false);
-        } catch (error) {
-          if (!/unsigned/i.test(error.message)) throw error;
-          if (!confirm(`This module is not signed by a trusted publisher. Install it on ${machineName(node)} anyway? Only do this for code you trust.`)) return;
-          result = await install(true);
-        }
+        const result = await reviewChange(node, { action: "install", ...payload });
+        if (!result) return;
+        fleet.invalidate();
         if ((state.node || "local") !== node) return;
         await refresh();
         if (result?.module?.id) {
@@ -1218,7 +832,7 @@
         if (result?.sidecar_error) {
           toast("Module installed with a setup error", result.sidecar_error, "bad");
         } else {
-          toast(`Module installed on ${machineName(node)}`, source, "ok");
+          toast(`Module installed on ${machineName(node)}`, result.module.name, "ok");
         }
       } catch (error) { toast("Install failed", error.message, "bad"); }
     };
@@ -1298,7 +912,7 @@
   }
 
   async function saveWorkspaceDefault(harness, value) {
-    if (!harness) return;
+    if (!harness) throw new Error("Agent Harness is no longer installed on the serving hub.");
     const values = {};
     for (const field of harness.config_schema?.fields || []) {
       values[field.key] = field.key === "default_harness"
@@ -1310,12 +924,11 @@
       body: JSON.stringify({ values }),
     });
     const updated = result.module;
-    if (updated) {
-      const local = state.localModules.findIndex((entry) => entry.id === harness.id);
-      if (local >= 0) state.localModules[local] = { ...state.localModules[local], ...updated };
-      const installed = state.modules.findIndex((entry) => entry.id === harness.id);
-      if (installed >= 0) state.modules[installed] = { ...state.modules[installed], ...updated };
-    }
+    if (!updated || result.ok === false) throw new Error(result.error || "Default agent change was not confirmed.");
+    const local = state.localModules.findIndex((entry) => entry.id === harness.id);
+    if (local >= 0) state.localModules[local] = { ...state.localModules[local], ...updated };
+    const installed = state.modules.findIndex((entry) => entry.id === harness.id);
+    if (state.node === "local" && installed >= 0) state.modules[installed] = { ...state.modules[installed], ...updated };
   }
 
   function renderSettingsAgents() {
@@ -1329,6 +942,7 @@
     const agentEnv = Object.entries(agent.env || {}).map(([key, value]) => `${key}=${value}`).join("\n");
     const agentPreset = agentPresets.find((item) => item.id === (agent.preset || "custom"));
     const harness = agentHarnessModule();
+    const hubSelected = state.node === "local";
     if (harness?.has_settings) state.agentRegistry = null;
     const harnessConfig = harness?.config || {};
     const workspaceFields = (harness?.config_schema?.fields || [])
@@ -1347,14 +961,14 @@
 
     panel.innerHTML = `<div class="stack">
       <article class="card">
-        <div class="row spread"><h2>Defaults</h2><span class="small muted">Headless and interactive</span></div>
+        <div class="row wrap spread"><h2>Defaults</h2><span class="small muted">${hubScope()}</span></div>
         <div class="separator" style="margin:13px 0 15px"></div>
         <div class="row spread"><h3>New conversations</h3><span class="small muted">Agent workspace</span></div>
         <p class="small muted" style="margin:8px 0 12px">Default agent for new sessions in the Agent Harness workspace.</p>
         ${!harness ? `<div class="empty"><h2>Agent Harness is not installed</h2><p>Install it to manage interactive agents and conversations.</p><button class="button ghost" type="button" data-open-install>Open install</button></div>` : !harness.enabled ? `<div class="empty"><h2>Agent Harness is disabled</h2><p>Enable it in Module details to manage agents and choose a default.</p><button class="button ghost" type="button" data-open-module-details>Module details</button></div>` : `<select class="field" id="workspaceDefaultAgent" aria-label="Default agent for new conversations" ${harness.has_settings || !workspaceChoices.length ? "disabled" : ""}>${workspaceChoices.map((entry) => `<option value="${esc(entry.id)}" ${entry.id === workspaceDefault ? "selected" : ""}>${esc(entry.label)}</option>`).join("")}</select><p class="small muted" id="workspaceDefaultStatus" style="margin-top:7px">Changes apply to new conversations.</p>`}
         <div class="separator" style="margin:16px 0 15px"></div>
         <div class="row spread"><h3>Build &amp; background jobs</h3><span class="small muted" id="agentCurrent">${esc(agentPreset?.name || agent.preset || "Custom")}</span></div>
-        <p class="small muted" style="margin:8px 0 12px">Used by Build, background jobs, and modules you grant the <span class="mono">agent</span> permission.</p>
+        <p class="small muted" style="margin:8px 0 12px">Used by builds, background jobs, and authorized modules on the serving hub. Other machines use their own defaults.</p>
         <div class="form-grid">
           <div><label class="form-label">Preset</label><select class="field" id="agentPreset">${agentPresets.map((item) => `<option value="${esc(item.id)}" ${item.id === (agent.preset || "custom") ? "selected" : ""}>${esc(item.name)}</option>`).join("")}</select></div>
           <div><label class="form-label">Command</label><input class="field" id="agentCommand" value="${esc(agent.command || "")}" autocomplete="off"></div>
@@ -1377,11 +991,11 @@
           <p class="small muted" style="margin-top:7px">Build and edit runs open the agent's conversation when the harness exposes a session id. Keep the timeout at <span class="mono">0</span> for long builds; a positive value stops the process and can leave a service-backed session running.</p>
           <p class="small muted">For custom endpoints, set the variables the selected CLI expects. Claude Code uses <span class="mono">ANTHROPIC_BASE_URL</span> / <span class="mono">ANTHROPIC_AUTH_TOKEN</span>; Codex can use its provider config or <span class="mono">--oss --local-provider</span>; OpenCode uses its provider config.</p>
         </details>
-        <div class="row wrap" style="margin-top:14px"><button class="button" id="saveAgent">Save agent</button><span class="small muted" id="agentSaveStatus"></span></div>
+        <div class="row wrap" style="margin-top:14px"><button class="button" id="saveAgent">Save agent</button><span class="small muted" id="agentSaveStatus" role="status"></span></div>
       </article>
 
       <article class="card">
-        <div class="row spread"><h2>Workspace</h2><span class="chip ${workspaceChip}">${esc(workspaceStatus)}</span></div>
+        <div class="row wrap spread"><h2>Workspace</h2><span class="small muted">${hubScope()}</span><span class="chip ${workspaceChip}">${esc(workspaceStatus)}</span></div>
         <p class="small muted" style="margin:8px 0 12px">Interactive sessions, approvals, and transcripts. The agent registry defines the agents available here.</p>
         <div class="row wrap">
           ${harness ? `<button class="button ghost small-button" type="button" data-open-workspace ${harness.enabled && harness.has_page ? "" : "disabled"}>Open workspace</button><button class="button ghost small-button" type="button" data-open-module-details>Module details</button><button class="button ghost small-button" type="button" id="installOpencode">Install OpenCode</button>` : `<button class="button ghost small-button" type="button" data-open-install>Install Agent Harness</button>`}
@@ -1395,10 +1009,25 @@
         </form>` : ""}
       </article>
       <article class="card flat settings-ui-card">
-        ${harness?.has_settings && harness.enabled && moduleUsable(harness) ? `<iframe class="settings-frame" data-settings-frame="${esc(harness.id)}" data-agent-registry name="agent-registry" title="Agent registry" allow="clipboard-write; fullscreen" allowfullscreen sandbox="${moduleFrameSandbox(harness)}"></iframe>` : `<div style="padding:18px"><div class="row spread"><h2>Agent registry</h2><span class="small muted">Agents</span></div><p class="small muted" style="margin:8px 0 0">${!harness ? "Install Agent Harness to define the agents available in the workspace." : "Enable Agent Harness in Module details to manage the agent registry."}</p></div>`}
+        ${hubSelected && harness?.has_settings && harness.enabled && moduleUsable(harness) ? `<iframe class="settings-frame" data-settings-frame="${esc(harness.id)}" data-agent-registry name="agent-registry" title="Agent registry" allow="clipboard-write; fullscreen" allowfullscreen sandbox="${moduleFrameSandbox(harness)}"></iframe>` : `<div style="padding:18px"><div class="row spread"><h2>Agent registry</h2><span class="small muted">${hubScope()}</span></div><p class="small muted" style="margin:8px 0 0">${!hubSelected ? `Select ${esc(machineName("local"))} in the machine menu to manage its agent registry.` : !harness ? "Install Agent Harness to define the agents available in the workspace." : "Enable Agent Harness in Module details to manage the agent registry."}</p></div>`}
       </article>
 
     </div>`;
+
+    // Workspace navigation and module frames use the selected machine, while
+    // agent configuration always belongs to the serving hub.
+    if (!hubSelected) {
+      const links = panel.querySelectorAll("[data-open-workspace], [data-open-module-details], [data-open-install]");
+      links.forEach((button, index) => {
+        if (index) return button.remove();
+        button.textContent = `Select ${machineName("local")} to manage Agent Harness`;
+        button.disabled = false;
+        button.onclick = (event) => {
+          event.stopPropagation();
+          $("nodeButton").click();
+        };
+      });
+    }
 
     $("agentPreset").onchange = (event) => {
       const selected = agentPresets.find((item) => item.id === event.target.value);
@@ -1408,26 +1037,29 @@
       }
       $("agentPresetHint").textContent = selected?.hint || "The command receives the prompt as its final argument.";
     };
-    $("saveAgent").onclick = async () => {
+    const saveAgent = $("saveAgent");
+    const agentStatus = $("agentSaveStatus");
+    const agentCurrent = $("agentCurrent");
+    saveAgent.onclick = async () => {
       const env = {};
       for (const line of $("agentEnv").value.split("\n")) {
         const trimmed = line.trim();
         if (!trimmed) continue;
         const index = trimmed.indexOf("=");
         if (index <= 0) {
-          $("agentSaveStatus").textContent = "Environment lines must be KEY=VALUE.";
+          agentStatus.textContent = "Environment lines must be KEY=VALUE.";
           return;
         }
         env[trimmed.slice(0, index).trim()] = trimmed.slice(index + 1).trim();
       }
       const args = $("agentArgs").value.split("\n").map((line) => line.trim()).filter(Boolean);
       const timeout = Number($("agentTimeout").value);
-      if (!Number.isFinite(timeout) || timeout < 0) {
-        $("agentSaveStatus").textContent = "Timeout must be 0 (no timeout) or a positive number of seconds.";
+      if (!Number.isInteger(timeout) || timeout < 0 || timeout > 86400) {
+        agentStatus.textContent = "Enter a whole number of seconds from 0 (no timeout) to 86400.";
         return;
       }
-      $("saveAgent").disabled = true;
-      $("agentSaveStatus").textContent = "Saving…";
+      saveAgent.disabled = true;
+      agentStatus.textContent = "Saving…";
       try {
         const result = await api("/api/v1/config/agent", {
           method: "POST",
@@ -1447,16 +1079,19 @@
             },
           }),
         });
+        if (!result?.agent || result.ok === false) throw new Error(result?.error || "Save not confirmed by the hub.");
         state.info.config.agent = result.agent;
         const savedPreset = agentPresets.find((item) => item.id === result.agent.preset);
-        $("agentCurrent").textContent = savedPreset?.name || result.agent.preset;
-        $("agentSaveStatus").textContent = "Saved";
+        agentCurrent.textContent = savedPreset?.name || result.agent.preset;
+        agentStatus.textContent = "Saved";
+        saveAgent.textContent = "Save agent";
         toast("Agent updated", result.agent.preset, "ok");
       } catch (error) {
-        $("agentSaveStatus").textContent = error.message;
+        agentStatus.textContent = error.message;
+        saveAgent.textContent = "Retry save";
         toast("Could not update agent", error.message, "bad");
       } finally {
-        $("saveAgent").disabled = false;
+        saveAgent.disabled = false;
       }
     };
 
@@ -1468,11 +1103,12 @@
         installOpencode.textContent = "Installing…";
         try {
           const result = await api("/api/v1/setup/opencode", { method: "POST", body: "{}" });
+          if (result?.ok !== true) throw new Error(result?.error || "Installation not confirmed by the hub.");
           const detail = result.opencode?.model
             ? `free model ${result.opencode.model}`
             : (result.actions?.[0] || "installed");
           const warning = result.warnings?.[0];
-          toast("OpenCode ready", warning || detail, warning ? "" : "ok");
+          toast(warning ? "OpenCode needs attention" : "OpenCode ready", warning || detail, warning ? "" : "ok");
           // The module caches probes for 30 seconds; refresh its OpenCode
           // entry so the registry and New session show it immediately.
           await api(`/api/v1/modules/${encodeURIComponent(AGENT_HARNESS_ID)}/rpc`, {
@@ -1482,12 +1118,17 @@
               params: { method: "POST", path: "/api/registry/probe", body: { id: "opencode" } },
             }),
           }).catch(() => {});
-          state.info = await api("/api/v1/info");
-          renderSettingsAgents();
+          try {
+            state.info = await api("/api/v1/info");
+            if (installOpencode.isConnected) renderSettingsAgents();
+          } catch (error) {
+            toast("Could not refresh agent settings", error.message, "bad");
+          }
         } catch (error) {
+          toast("Could not install OpenCode", error.message, "bad");
+        } finally {
           installOpencode.disabled = false;
           installOpencode.textContent = label;
-          toast("Could not install OpenCode", error.message, "bad");
         }
       };
     }
@@ -1509,13 +1150,18 @@
           return;
         }
         if (status) status.textContent = "Saving…";
+        workspaceSelect.disabled = true;
         try {
-          await saveWorkspaceDefault(harness, value);
+          await saveWorkspaceDefault(agentHarnessModule(), value);
           if (status) status.textContent = "Saved";
           toast("Default agent updated", value, "ok");
         } catch (error) {
+          workspaceSelect.value = agentHarnessModule()?.config?.default_harness || workspaceDefault;
+          if (hidden) hidden.value = workspaceSelect.value;
           if (status) status.textContent = error.message;
           toast("Could not update default agent", error.message, "bad");
+        } finally {
+          workspaceSelect.disabled = false;
         }
       };
       updateWorkspaceAgentUi(panel);
@@ -1539,15 +1185,15 @@
         return;
       }
       if (message.type === "orqella:agent-registry-error") {
+        updateWorkspaceAgentUi(panel);
         const status = panel.querySelector("#workspaceDefaultStatus");
         if (status) status.textContent = message.message || "Could not update the default agent.";
         toast("Could not update default agent", message.message || "Registry error", "bad");
-        updateWorkspaceAgentUi(panel);
       }
     };
     window.addEventListener("message", state.agentRegistryHandler);
     clearTimeout(state.agentRegistryTimer);
-    state.agentRegistryTimer = harness?.has_settings && harness.enabled
+    state.agentRegistryTimer = registryFrame
       ? setTimeout(() => {
           if (state.settingsTab !== AGENTS_TAB || state.agentRegistry) return;
           const status = panel.querySelector("#workspaceDefaultStatus");
@@ -1557,21 +1203,23 @@
 
     if (harness) {
       bindModuleConfigForm(harness, panel, "local");
-      panel.querySelectorAll("[data-open-workspace]").forEach((button) => button.onclick = () => selectModule(harness.id));
-      panel.querySelectorAll("[data-open-module-details]").forEach((button) => button.onclick = () => {
+      if (hubSelected) panel.querySelectorAll("[data-open-workspace]").forEach((button) => button.onclick = () => selectModule(harness.id));
+      if (hubSelected) panel.querySelectorAll("[data-open-module-details]").forEach((button) => button.onclick = () => {
         state.settingsTab = "modules";
         state.settingsModule = harness.id;
         renderSettings();
       });
       panel.querySelectorAll("[data-review-agent-permissions]").forEach((button) => button.onclick = () => openPermissions(harness.id));
     }
-    panel.querySelectorAll("[data-open-install]").forEach((button) => button.onclick = () => {
+    if (hubSelected) panel.querySelectorAll("[data-open-install]").forEach((button) => button.onclick = () => {
       state.settingsTab = "general";
       renderSettings();
       requestAnimationFrame(() => {
-        const advanced = panel.querySelector(".module-install-advanced");
-        if (advanced) advanced.open = true;
-        const input = $("installPath");
+        const input = $("moduleSearch");
+        if (input) {
+          input.value = "Agent Harness";
+          renderModuleIndex();
+        }
         input?.scrollIntoView({ block: "center", behavior: "smooth" });
         input?.focus();
       });
@@ -1644,7 +1292,7 @@
       const online = node.local || node.online;
       const checked = node.local ? "" : checkedAge(node.checked_at);
       const transport = node.local
-        ? "This machine"
+        ? "Serving hub"
         : node.active_transport === "tailnet"
           ? "Tailnet"
           : node.active_transport === "direct"
@@ -1678,20 +1326,17 @@
         method: "POST",
         body: "{}",
       });
+      if (!result?.code) throw new Error(result?.error || "No pairing code returned.");
       if (box) {
         box.hidden = false;
-        const tailnet = state.tailnetStatus || {};
-        const url = tailnet.serve_configured && tailnet.serve_url
-          ? `${tailnet.serve_url} · transport Tailnet`
-          : `${state.info?.config?.origin || location.origin} · transport Direct`;
-        box.textContent = `Code ${result.code} · expires in ${Math.round(result.expires_in_secs / 60)} min. On the other machine: Add machine, target URL ${url}.`;
+        box.textContent = `Code ${result.code} · expires in ${Math.round(result.expires_in_secs / 60)} min. On the other hub, enter this code and a URL it can reach for ${machineName("local")}.`;
       }
       toast("Pairing code ready", "Enter it on the other machine.", "ok");
     } catch (error) {
       toast("Could not create a pairing code", error.message, "bad");
     } finally {
       button.disabled = false;
-      button.textContent = "Pair this machine";
+      button.textContent = "Create code on serving hub";
     }
   }
 
@@ -1720,10 +1365,15 @@
           transport,
         }),
       });
-      if (status) status.textContent = `Added ${result.target?.name || result.target?.machine_id || "machine"}.`;
-      $("pairCodeInput").value = "";
-      await reloadMachines();
-      toast("Machine paired", "The machine is available in the selector.", "ok");
+      if (!result?.target) throw new Error(result?.error || "Pairing was not confirmed.");
+      if (status) status.textContent = `Added ${result.target.name || result.target.machine_id || "machine"}.`;
+      if ($("pairCodeInput")) $("pairCodeInput").value = "";
+      try {
+        await reloadMachines();
+        toast("Machine paired", "The machine is available in the selector.", "ok");
+      } catch (error) {
+        toast("Machine paired, but the list could not refresh", error.message, "bad");
+      }
     } catch (error) {
       if (status) status.textContent = error.message;
       toast("Could not pair machine", error.message, "bad");
@@ -1734,13 +1384,44 @@
   }
 
 
-  async function refreshTailnetStatus() {
-    try {
-      state.tailnetStatus = await api("/api/v1/tailnet");
-    } catch (error) {
-      state.tailnetStatus = { enabled: false, error: error.message };
-    }
+  let tailnetBusy = "";
+  let tailnetError = "";
+
+  function tailnetServing(status) {
+    return status.enabled === true && status.running === true && status.serve_configured === true
+      && status.installed !== false && !status.error;
+  }
+
+  async function requestTailnetStatus(action = "refresh") {
+    if (tailnetBusy) return renderTailnetStatus();
+    const disabling = action === "disable";
+    if (disabling && !confirm("Disable Direct on the serving hub? This removes its Tailscale Serve entry and may disconnect remote clients.")) return;
+    tailnetBusy = action;
+    tailnetError = "";
     renderTailnetStatus();
+    try {
+      const status = action === "refresh"
+        ? await api("/api/v1/tailnet")
+        : await api(`/api/v1/tailnet/${action}`, { method: "POST", body: "{}" });
+      if (typeof status?.enabled !== "boolean") throw new Error(status?.error || "No Direct status returned.");
+      state.tailnetStatus = status;
+      if (action === "refresh") return;
+      if (disabling && !status.enabled && !status.serve_configured && !status.error) {
+        toast("Direct disabled", "The serving hub is no longer sharing this dashboard over Tailscale.", "ok");
+      } else if (!disabling && tailnetServing(status)) {
+        toast("Direct configured", "Serving this dashboard on your tailnet.", "ok");
+      } else {
+        tailnetError = status.error || (disabling ? "Could not confirm that Direct was disabled." : "Serve is not ready. Check setup and retry.");
+        toast("Tailscale setup needs attention", tailnetError, "bad");
+      }
+    } catch (error) {
+      if (action === "refresh") state.tailnetStatus = null;
+      tailnetError = error.message;
+      if (action !== "refresh") toast("Could not confirm Direct status", tailnetError, "bad");
+    } finally {
+      tailnetBusy = "";
+      renderTailnetStatus();
+    }
   }
 
   function renderTailnetStatus() {
@@ -1753,109 +1434,49 @@
     const admin = $("tailnetAdmin");
     const list = $("tailnetPeerList");
     if (!line) return;
-    const serving = Boolean(status.enabled && status.running && status.serve_configured);
+    const known = typeof status.enabled === "boolean";
+    const serving = tailnetServing(status);
     const missing = Boolean(status.enabled && status.installed === false);
-    line.textContent = missing
-      ? "Tailscale not installed"
-      : !status.enabled
-        ? "Off"
-        : !status.running
-          ? "Tailscale is not connected"
-          : serving
-            ? "Serving this dashboard on your tailnet"
-            : "Enabled, but Serve is not configured";
-    if (hint) {
-      hint.textContent = missing
-        ? "Install Tailscale, sign in, then enable Direct."
-        : !status.enabled
-          ? "Free transport for your own devices. Remote browsers and mobile use Tailscale Serve and your tailnet identity."
-          : serving
-            ? `${status.dns_name || "This machine"} · ${status.serve_url || ""}`
-            : status.https_enabled
-              ? "Tailscale is running. Enable Direct to configure Orqella's Serve entry on port " + (status.serve_port || 9443) + "."
-              : "HTTPS certificates are not enabled for this tailnet. Finish Tailscale setup, then refresh.";
+    const needsHttps = status.running && status.https_enabled === false;
+    hint.textContent = "";
+    if (tailnetBusy) {
+      line.textContent = { refresh: "Checking…", enable: "Configuring Direct…", disable: "Disabling Direct…" }[tailnetBusy];
+    } else if (!known) {
+      line.textContent = "Direct status unavailable";
+      hint.textContent = "Refresh to check the hub again.";
+    } else if (!status.enabled) {
+      line.textContent = "Off";
+    } else if (missing || !status.running) {
+      line.textContent = missing ? "Tailscale not installed" : "Tailscale is not connected";
+      hint.textContent = `${missing ? "Install Tailscale and sign in" : "Connect Tailscale"} on the serving hub, then retry setup.`;
+    } else if (serving && !tailnetError) {
+      line.textContent = "Serving this dashboard on your tailnet";
+      hint.textContent = status.serve_url || status.dns_name || "";
+    } else {
+      line.textContent = status.serve_configured ? "Direct status needs attention" : "Enabled, but Serve is not configured";
+      hint.textContent = needsHttps
+        ? "Enable HTTPS certificates in Tailscale, then retry setup."
+        : `Check Tailscale Serve on port ${status.serve_port || 9443}, then retry setup.`;
     }
-    if (errorNode) {
-      const error = String(status.error || "");
-      errorNode.hidden = !error;
-      errorNode.textContent = error;
-    }
-    if (toggle) {
-      toggle.disabled = missing;
-      toggle.textContent = status.enabled ? "Disable Direct" : "Enable Direct";
-    }
-    if (repair) {
-      repair.hidden = !status.enabled || serving;
-    }
-    if (admin) {
-      admin.hidden = !status.enabled || Boolean(status.https_enabled);
-    }
+    errorNode.textContent = tailnetError || status.error || "";
+    errorNode.hidden = !errorNode.textContent || Boolean(tailnetBusy);
+    $("tailnetRefresh").disabled = Boolean(tailnetBusy);
+    toggle.disabled = Boolean(tailnetBusy) || !known;
+    toggle.textContent = status.enabled ? "Disable Direct" : "Enable Direct";
+    repair.hidden = !status.enabled || serving;
+    repair.disabled = Boolean(tailnetBusy);
+    admin.hidden = !status.enabled || !needsHttps || serving;
     if (!list) return;
     const peers = Array.isArray(status.peers) ? status.peers : [];
     if (!peers.length) {
       list.innerHTML = status.enabled && status.running
-        ? `<p class="small muted" style="padding:8px 0">No other Tailscale devices are online. Orqella machines appear here automatically when they come online.</p>`
+        ? `<p class="small muted" style="padding:8px 0">No other Tailscale devices are visible to this hub.</p>`
         : "";
       return;
     }
-    list.innerHTML = peers.map((peer) => {
-      const url = peer.dns_name ? `https://${peer.dns_name}:${status.serve_port || 9443}` : "";
-      return `<article class="peer-card machine-row"><div class="peer-main"><b>${esc(peer.hostname || peer.dns_name || peer.node_id)}</b><small>${esc(peer.dns_name || peer.node_id)}</small></div><div class="machine-actions"><span class="chip ${peer.online ? "ok" : "bad"}">${peer.online ? "online" : "offline"}</span>${peer.fleet ? `<span class="chip ok">Orqella</span>` : ""}${peer.paired ? `<span class="chip ok">paired</span>` : ""}${url && !peer.fleet ? `<button class="button ghost small-button" data-tailnet-url="${esc(url)}">Use URL</button>` : ""}</div></article>`;
-    }).join("");
-    list.querySelectorAll("[data-tailnet-url]").forEach((button) => {
-      button.onclick = () => {
-        const target = $("pairTargetUrl");
-        const transport = $("pairTransport");
-        if (target) target.value = button.dataset.tailnetUrl;
-        if (transport) transport.value = "tailnet";
-        toast("Target URL filled", "Enter the pairing code from the other machine, then Add machine.", "ok");
-      };
-    });
-  }
-
-  async function toggleTailnet(event) {
-    const button = event.currentTarget;
-    const enabled = Boolean(state.tailnetStatus?.enabled);
-    if (enabled && !confirm("Disable Direct and remove Orqella's Tailscale Serve entry? Local access is unaffected.")) return;
-    button.disabled = true;
-    button.textContent = enabled ? "Disabling…" : "Enabling…";
-    try {
-      const status = await api(`/api/v1/tailnet/${enabled ? "disable" : "enable"}`, {
-        method: "POST",
-        body: "{}",
-      });
-      state.tailnetStatus = status;
-      renderTailnetStatus();
-      toast(enabled ? "Direct disabled" : "Direct enabled", enabled ? "The Serve entry was removed." : "Machines on your tailnet can reach this dashboard.", "ok");
-    } catch (error) {
-      toast(enabled ? "Could not disable Direct" : "Could not enable Direct", error.message, "bad");
-      await refreshTailnetStatus();
-    } finally {
-      button.disabled = false;
-      renderTailnetStatus();
-    }
-  }
-
-  async function repairTailnet(event) {
-    const button = event.currentTarget;
-    button.disabled = true;
-    button.textContent = "Configuring…";
-    try {
-      state.tailnetStatus = await api("/api/v1/tailnet/enable", {
-        method: "POST",
-        body: "{}",
-      });
-      renderTailnetStatus();
-      const error = state.tailnetStatus?.error;
-      toast(error ? "Tailscale setup still needs attention" : "Direct configured", error || "Orqella's Serve entry is active.", error ? "bad" : "ok");
-    } catch (error) {
-      toast("Could not configure Direct", error.message, "bad");
-      await refreshTailnetStatus();
-    } finally {
-      button.disabled = false;
-      button.textContent = "Retry setup";
-      renderTailnetStatus();
-    }
+    list.innerHTML = peers.map((peer) =>
+      `<article class="peer-card machine-row"><div class="peer-main"><b>${esc(peer.hostname || peer.dns_name || peer.node_id)}</b><small>${esc(peer.dns_name || peer.node_id)}</small></div><div class="machine-actions"><span class="chip ${peer.online ? "ok" : "bad"}">${peer.online ? "online" : "offline"}</span>${peer.fleet ? `<span class="chip ok">Orqella</span>` : ""}${peer.paired ? `<span class="chip ok">Manual route</span>` : ""}</div></article>`
+    ).join("");
   }
 
   function openTailscaleAdmin() {
@@ -2016,7 +1637,8 @@
       <article class="card">
         <div class="row spread"><h2>${esc(module.name)}</h2><span class="chip ${module.enabled ? "ok" : "bad"}">${module.enabled ? "enabled" : "disabled"}</span></div>
         <div class="row wrap module-meta"><span class="chip">${esc(module.version)}</span><span class="chip">${esc(module.backend)}</span>${module.backend === "sidecar" && (module.backend_sandbox_effective ?? module.backend_sandbox) === false ? `<span class="chip bad">unsandboxed</span>` : ""}${module.has_page ? `<span class="chip">page</span>` : ""}${module.has_overview ? `<span class="chip">overview</span>` : ""}${module.node_scope ? `<span class="chip">${esc(module.node_scope)}</span>` : ""}</div>
-        <div class="row wrap" style="margin-top:14px"><button class="button ghost" data-toggle="${esc(module.id)}" data-enabled="${module.enabled}">${module.enabled ? "Disable" : "Enable"}</button>${module.has_page && module.enabled && pageVisible(module) ? `<button class="button ghost" data-open="${esc(module.id)}">Open</button>` : ""}${module.pending_permissions?.length ? `<button class="button" data-review="${esc(module.id)}">Review permissions</button>` : ""}<a class="button ghost" href="${esc(adminModuleApi(module.id, "/export"))}">Export</a><button class="button danger" data-remove="${esc(module.id)}">Remove</button></div>
+        <div class="row wrap" style="margin-top:14px"><button class="button ghost" data-toggle="${esc(module.id)}" data-enabled="${module.enabled}">${module.enabled ? "Disable" : "Enable"}</button>${module.has_page && module.enabled && pageVisible(module) ? `<button class="button ghost" data-open="${esc(module.id)}">Open</button>` : ""}${module.pending_permissions?.length ? `<button class="button" data-review="${esc(module.id)}">Review permissions</button>` : ""}<a class="button ghost" href="${esc(adminModuleApi(module.id, "/export"))}">Export code</a><button class="button danger" data-remove="${esc(module.id)}">Uninstall and keep data</button></div>
+        <p class="small muted">Export saves code only. For a <a href="https://orqella.io/docs/#/guides/maintenance" target="_blank" rel="noopener noreferrer">full backup</a>, run <code>orqella backup create</code> on ${esc(machineName(state.node))}.</p>
         ${module.has_page ? `<label class="config-check" style="margin-top:12px"><input type="checkbox" data-page-toggle="${esc(module.id)}" ${pageVisible(module) ? "checked" : ""}><span><b>Show page tab</b></span></label>` : ""}
         <div class="perm-list">${(module.permissions || []).map((permission) => `<span class="perm" title="${esc(permission === "agent" ? "Runs your configured coding agent with your user privileges" : permission === "backend" ? "Runs a sidecar process" : permission === "downloads" ? "Saves sidecar files to your device" : permission === "mcp" ? "Exposes this module's declared tools to Orqella MCP clients" : permission.startsWith("node.proxy.manage:") ? `Changes the upstream URL for the ${permission.slice("node.proxy.manage:".length)} app proxy` : permission.startsWith("node.proxy:") ? `Uses the ${permission.slice("node.proxy:".length)} app proxy` : "")}">${esc(permission)}</span>`).join("") || '<span class="small muted">No host permissions</span>'}</div>
         ${(module.permissions || []).includes("agent") ? `<p class="small bad" style="margin:8px 0 0">The agent permission can run your configured coding agent, which can execute commands and read files as you. Grant it only to code you trust.</p>` : ""}
@@ -2029,7 +1651,7 @@
         <p class="small muted" style="margin:8px 0 10px">${gitLine}</p>
         <p class="small muted" style="margin:0 0 10px">Source <span class="mono">${esc(module.source || "unknown")}</span></p>
         ${indexManaged ? '<p class="small muted" style="margin:0 0 10px">Installed from the module index. Update it from Settings → General → Install module.</p>' : ""}
-        <div class="row wrap"><button class="button ghost small-button" data-git-update="${esc(module.id)}" ${git.is_repo && !indexManaged ? "" : "disabled"}>Update from git (developer)</button><button class="button ghost small-button" data-git-checkpoint="${esc(module.id)}">Checkpoint</button></div>
+        <div class="row wrap"><button class="button ghost small-button" data-git-update="${esc(module.id)}" ${git.is_repo && String(module.source || "").startsWith("git:") ? "" : "disabled"}>Update from git (developer)</button><button class="button ghost small-button" data-git-checkpoint="${esc(module.id)}">Checkpoint</button></div>
       </article>
       ${module.backend === "sidecar" ? `<article class="card flat">
         <div class="row spread"><h2>Sidecar</h2><span class="chip ${sidecarChip}">${esc(sidecarState)}</span></div>
@@ -2053,39 +1675,32 @@
     panel.querySelectorAll("[data-review]").forEach((button) => button.onclick = () => openPermissions(button.dataset.review, state.node));
     panel.querySelectorAll("[data-toggle]").forEach((button) => button.onclick = () => toggleModule(button.dataset.toggle, button.dataset.enabled !== "true"));
     panel.querySelectorAll("[data-remove]").forEach((button) => button.onclick = async () => {
-      if (!confirm(`Remove ${button.dataset.remove} from ${machineName(state.node)}?`)) return;
+      const node = state.node;
+      if (!confirm(`Uninstall ${module.name} (${module.id}) from ${machineName(node)}?\nThe installed code, settings and permissions will be removed. Runtime data and host storage will be kept separately in History & recovery. Reinstalling does not restore them. Export saves code only.`)) return;
       try {
-        await api(adminModuleApi(button.dataset.remove), { method: "DELETE", body: "{}" });
+        await lifecycle(node, { action: "remove", id: module.id });
+        fleet.invalidate();
+        if (state.node !== node) return;
         state.settingsTab = "modules";
         state.settingsModule = null;
         await refresh();
-        toast("Module removed", button.dataset.remove, "ok");
+        renderSettingsModules();
+        toast("Uninstalled · data kept", `${module.name} · ${machineName(node)}`, "ok");
       } catch (error) { toast("Could not remove module", error.message, "bad"); }
     });
     panel.querySelectorAll("[data-git-update]").forEach((button) => button.onclick = async () => {
       button.disabled = true;
-      const update = (allowUnsigned) => api(adminModuleApi(button.dataset.gitUpdate, "/update"), {
-        method: "POST",
-        body: JSON.stringify({ allow_unsigned: allowUnsigned }),
-      });
+      const node = state.node;
       try {
-        try {
-          await update(false);
-        } catch (error) {
-          if (!/unsigned/i.test(error.message)) throw error;
-          if (!confirm(`This module update is not signed by a trusted publisher. Update it on ${machineName(state.node)} anyway? Only do this for code you trust.`)) {
-            button.disabled = false;
-            return;
-          }
-          await update(true);
-        }
+        const result = await reviewChange(node, { action: "update", id: button.dataset.gitUpdate });
+        if (!result) return;
+        fleet.invalidate();
         await refresh();
         renderSettings();
-        toast("Module updated", button.dataset.gitUpdate, "ok");
+        toast(result.sidecar_error ? "Installed · needs attention" : "Module updated", result.sidecar_error || button.dataset.gitUpdate, result.sidecar_error ? "bad" : "ok");
       } catch (error) {
-        button.disabled = false;
         toast("Could not update module", error.message, "bad");
-      }
+      } finally { button.disabled = false; }
     });
     panel.querySelectorAll("[data-git-checkpoint]").forEach((button) => button.onclick = async () => {
       const message = prompt("Checkpoint message", `Checkpoint ${module.name}`);

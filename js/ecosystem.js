@@ -8,11 +8,17 @@
   let esc;
   let api;
   let openModuleOnNode;
+  let state;
 
   const CACHE_KEY = "orqella.ecosystem.cache.v1";
   const PINS_KEY = "orqella.ecosystem.pins.v1";
   const PINS_SYNCED_KEY = "orqella.ecosystem.pins.synced.v1";
   const PINS_PENDING_KEY = "orqella.ecosystem.pins.pending.v1";
+  const CHANGES_KEY = "orqella.ecosystem.pins.changes.v2";
+  let pinChanges = {};
+  let patchSupported = false;
+  let pinGeneration = 0;
+  let pinsRequest;
   const REFRESH_SECONDS = 30;
   const MODULE_ICON_EXTENSIONS = /\.(svg|png|jpe?g|gif|webp|ico)$/i;
   const HOST_GAP = 10;
@@ -30,11 +36,11 @@
     nodes: [],
     nodesError: "",
     inventory: [],
+    loadedNodes: new Set(),
     inventoryError: "",
     errors: [],
     cache: { nodes: {} },
     pins: {},
-    pinsRevision: 0,
     pinsSaving: false,
     pinsDirty: false,
     loading: false,
@@ -54,7 +60,7 @@
   let globalsInstalled = false;
 
   function install(ctx) {
-    ({ $, esc, api, openModuleOnNode } = ctx);
+    ({ $, esc, api, openModuleOnNode, state } = ctx);
     if (globalsInstalled) return;
     globalsInstalled = true;
     document.addEventListener("keydown", (event) => {
@@ -120,7 +126,7 @@
 
   function readJson(key, fallback) {
     try {
-      const parsed = JSON.parse(global.localStorage.getItem(key) || "null");
+      const parsed = JSON.parse(global.OrqellaStore.storage().getItem(key) || "null");
       return parsed ?? fallback;
     } catch {
       return fallback;
@@ -129,7 +135,7 @@
 
   function writeJson(key, value) {
     try {
-      global.localStorage.setItem(key, JSON.stringify(value));
+      global.OrqellaStore.storage().setItem(key, JSON.stringify(value));
       return true;
     } catch {
       return false;
@@ -273,7 +279,7 @@
   }
 
   function buildNodes() {
-    const liveByNode = new Map();
+    const liveByNode = new Map([...sheet.loadedNodes].map(id => [id, []]));
     for (const module of sheet.inventory) {
       if (
         !module
@@ -295,7 +301,7 @@
     }
 
     const known = new Map();
-    for (const node of sheet.nodes) {
+    for (const node of state.nodes || sheet.nodes) {
       if (!node || typeof node.id !== "string") continue;
       known.set(node.id, node);
     }
@@ -421,7 +427,7 @@
 
   function pinsMigrationDone() {
     try {
-      return global.localStorage.getItem(PINS_SYNCED_KEY) === "1";
+      return global.OrqellaStore.storage().getItem(PINS_SYNCED_KEY) === "1";
     } catch {
       return false;
     }
@@ -429,13 +435,13 @@
 
   function markPinsMigrationDone() {
     try {
-      global.localStorage.setItem(PINS_SYNCED_KEY, "1");
+      global.OrqellaStore.storage().setItem(PINS_SYNCED_KEY, "1");
     } catch {}
   }
 
   function pinsPending() {
     try {
-      return global.localStorage.getItem(PINS_PENDING_KEY) === "1";
+      return global.OrqellaStore.storage().getItem(PINS_PENDING_KEY) === "1";
     } catch {
       return false;
     }
@@ -443,60 +449,50 @@
 
   function markPinsPending() {
     try {
-      global.localStorage.setItem(PINS_PENDING_KEY, "1");
+      global.OrqellaStore.storage().setItem(PINS_PENDING_KEY, "1");
     } catch {}
   }
 
   function clearPinsPending() {
     try {
-      global.localStorage.removeItem(PINS_PENDING_KEY);
+      global.OrqellaStore.storage().removeItem(PINS_PENDING_KEY);
     } catch {}
   }
 
   /// Load the daemon's shared pin list. The local cache is a fast path and a
   /// fallback; on the first run after this feature, its pins are merged into
   /// the daemon list so pins made with older clients are not lost.
-  async function loadPins() {
+  function loadPins() {
+    if (!pinsRequest) pinsRequest = readPins().finally(() => { pinsRequest = null; });
+    return pinsRequest;
+  }
+
+  async function readPins() {
+    const generation = pinGeneration;
+    sheet.cache = normalizeCache(readJson(CACHE_KEY, { nodes: {} }));
     const local = normalizePins(readJson(PINS_KEY, {}));
     sheet.pins = local;
-    const revision = sheet.pinsRevision;
+    pinChanges = { ...readJson(CHANGES_KEY, {}), ...pinChanges };
     render();
     try {
       const result = await api("/api/v1/ecosystem/pins", { cache: "no-store" });
       const remote = normalizePins(result?.pins || {});
-      let next = remote;
-      if (pinsPending()) {
-        // A previous save failed; the local map is the full desired state,
-        // including removals, so push it instead of merging.
-        next = local;
-      } else if (!pinsMigrationDone()) {
-        next = { ...remote };
+      patchSupported = result?.patch === true;
+      if (!pinsMigrationDone() || (pinsPending() && !Object.keys(pinChanges).length)) {
         for (const [key, at] of Object.entries(local)) {
-          if (!Object.prototype.hasOwnProperty.call(next, key) || at > next[key]) {
-            next[key] = at;
-          }
+          if (!Object.hasOwn(pinChanges, key) && !remote[key]) pinChanges[key] = at;
         }
       }
-      if (JSON.stringify(next) !== JSON.stringify(remote)) {
-        try {
-          await api("/api/v1/ecosystem/pins", {
-            method: "PUT",
-            body: JSON.stringify({ pins: next }),
-          });
-          clearPinsPending();
-        } catch (error) {
-          markPinsPending();
-          throw error;
-        }
-      } else {
-        clearPinsPending();
+      if (!sheet.pinsSaving && generation === pinGeneration) {
+        sheet.pins = normalizePins(Object.fromEntries(
+          Object.entries({ ...remote, ...pinChanges }).filter(([, value]) => value !== null),
+        ));
+        savePinsLocal();
+        render();
+        if (Object.keys(pinChanges).length) await syncPins();
+        else clearPinsPending();
       }
       markPinsMigrationDone();
-      if (sheet.pinsRevision === revision) {
-        sheet.pins = normalizePins(next);
-        writeJson(PINS_KEY, sheet.pins);
-        render();
-      }
     } catch {
       // The local cache remains usable when the daemon is unreachable.
     }
@@ -505,21 +501,32 @@
   /// Serialize pin saves so a rapid toggle cannot let an older request land
   /// after a newer one. The daemon list is the cross-client source of truth.
   async function syncPins() {
+    writeJson(CHANGES_KEY, pinChanges);
+    markPinsPending();
+    if (!patchSupported) {
+      setStatus("Pins saved on this device. Reconnect or update the daemon to sync.", true, 5000);
+      return;
+    }
     if (sheet.pinsSaving) {
       sheet.pinsDirty = true;
       return;
     }
     sheet.pinsSaving = true;
+    pinGeneration++;
     try {
       do {
         sheet.pinsDirty = false;
-        const pins = sheet.pins;
+        const changes = { ...pinChanges };
         try {
           const result = await api("/api/v1/ecosystem/pins", {
             method: "PUT",
-            body: JSON.stringify({ pins }),
+            body: JSON.stringify({ changes }),
           });
-          clearPinsPending();
+          for (const [key, value] of Object.entries(changes)) {
+            if (pinChanges[key] === value) delete pinChanges[key];
+          }
+          writeJson(CHANGES_KEY, pinChanges);
+          if (!Object.keys(pinChanges).length) clearPinsPending();
           if (!sheet.pinsDirty && result?.pins && typeof result.pins === "object") {
             const normalized = normalizePins(result.pins);
             sheet.pins = normalized;
@@ -744,6 +751,16 @@
       els.machines.innerHTML = `<div class="empty eco-empty">${esc(emptyMessage())}</div>`;
       return;
     }
+    if (!sheet.loading && online.every((node) => !node.error && !node.modules.length) && !sheet.inventoryError) {
+      const cards = sheet.inventory.some((module) => module.enabled && module.has_overview);
+      els.machines.className = "machines";
+      els.machines.innerHTML = `<div class="empty eco-empty launcher-start">
+        <h2>${cards ? "Your modules provide cards" : "Add your first app"}</h2>
+        <p>${cards ? "Open a dashboard and choose Edit to add a card. Install an app with a page to see it here." : "Choose an app from the module catalog on the selected machine. No coding agent needed."}</p>
+        <button class="button" type="button" data-browse-apps>Browse apps</button>
+      </div>`;
+      return;
+    }
     if (sheet.layout.mobile || sheet.layout.room === 0) {
       if (sheet.layout.room === 0) {
         els.machines.className = "machines is-list";
@@ -958,10 +975,16 @@
   // ---------------------------------------------------------------------------
 
   async function fetchInventory() {
-    const rawNodes = await api("/api/v1/nodes");
+    const rawNodes = state.nodes?.length ? state.nodes : await api("/api/v1/nodes");
     const nodes = Array.isArray(rawNodes) ? rawNodes : [];
     const modules = [];
     const errors = [];
+    sheet.loadedNodes.clear();
+    sheet.nodes = nodes;
+    sheet.nodesError = "";
+    sheet.inventoryError = "";
+    sheet.inventory = modules;
+    sheet.errors = errors;
     await Promise.all(
       nodes
         .filter((node) => node && typeof node.id === "string" && node.online !== false)
@@ -970,6 +993,7 @@
             const list = await api(
               `/api/v1/nodes/${encodeURIComponent(node.id)}/modules`,
             );
+            sheet.loadedNodes.add(node.id);
             for (const module of Array.isArray(list) ? list : []) {
               if (module && typeof module.id === "string") {
                 modules.push({ ...module, node: node.id, node_name: node.name });
@@ -982,6 +1006,8 @@
               error: errorText(error),
             });
           }
+          // A sleeping peer should not hold back the rest of the launcher.
+          if (!mounted?.els.machines.contains(document.activeElement)) render();
         }),
     );
     return { nodes, modules, errors };
@@ -1040,6 +1066,7 @@
         schedule();
         return;
       }
+      void loadPins();
       load();
     }, REFRESH_SECONDS * 1000);
   }
@@ -1084,7 +1111,7 @@
     if (Object.prototype.hasOwnProperty.call(next, key)) delete next[key];
     else next[key] = Date.now();
     sheet.pins = next;
-    sheet.pinsRevision += 1;
+    pinChanges[key] = next[key] ?? null;
     render();
     savePinsLocal();
     void syncPins();
@@ -1257,8 +1284,6 @@
       mounted.observer.observe(els.root);
     }
 
-    sheet.cache = normalizeCache(readJson(CACHE_KEY, { nodes: {} }));
-    sheet.pins = normalizePins(readJson(PINS_KEY, {}));
     sheet.layout = layoutFor(els.root.clientWidth, els.root.clientHeight);
     applyLayout();
     render();
@@ -1283,5 +1308,5 @@
     mount();
   }
 
-  global.OrqellaEcosystem = { install, render: renderView };
+  global.OrqellaEcosystem = { install, render: renderView, inventory: buildNodes, loadPins, isPinned, togglePin };
 })(typeof window !== "undefined" ? window : globalThis);

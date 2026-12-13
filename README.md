@@ -48,8 +48,8 @@ web/logo.png
 {
   "schema": 1,
   "version": "0.1.0",
-  "api_min": "1",
-  "api_max": "1",
+  "api_min": "1.1",
+  "api_max": "1.1",
   "built_at": "2026-01-01T00:00:00Z",
   "tree_sha256": "<sha256 over web/>"
 }
@@ -88,6 +88,10 @@ node --test tests/*.test.mjs
 ```
 
 Playwright tests need a browser; see `tests/dom.test.mjs`.
+Set `ORQELLA_TEST_DAEMON` to a matching daemon executable to include the
+two-browser integration test. It runs with a temporary portable home, a
+loopback port and this checkout as the shell. Set `ORQELLA_TEST_EMBEDDED=1`
+to check the daemon's embedded copy instead.
 
 ## License
 

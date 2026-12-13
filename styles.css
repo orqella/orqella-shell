@@ -932,7 +932,7 @@ label.form-label { display: block; color: var(--muted); font-size: 11px; margin-
   .nav-item { width: auto; padding: 7px 9px; flex: 0 0 auto; }
   .nav-item span:not(.nav-glyph):not(.page-drag-handle) { display: none; }
   .rail-spacer { display: none; }
-  .rail-foot { display: flex; border-top: 0; padding: 0; margin-left: auto; order: 3; flex: 1 1 auto; min-width: 0; justify-content: flex-end; }
+  .rail > .rail-foot { display: flex; border-top: 0; padding: 0; margin-left: auto; order: 3; flex: 1 1 auto; min-width: 0; justify-content: flex-end; }
   .rail-machine {
     flex: 0 1 auto;
     min-width: 0;
@@ -1030,3 +1030,25 @@ html.shell-fullscreen .rail { display: none; }
 html.shell-fullscreen .app { display: block; height: 100%; }
 html.shell-fullscreen .main { height: 100%; }
 html.shell-fullscreen .content { height: 100%; }
+
+/* Access is checked before the shell is mounted, including on narrow screens. */
+body:has(> #sessionBanner:not([hidden])) > :not(#sessionBanner) { display: none !important; }
+#sessionBanner, #onboarding {
+  top: var(--app-offset, 0px);
+  height: var(--app-height, 100dvh);
+  grid-template-columns: minmax(0, 1fr);
+}
+#sessionBanner h1, #onboarding h1 { font-size: clamp(28px, 6vw, 44px); overflow-wrap: anywhere; }
+#sessionActions, .welcome-actions { margin-top: 18px; gap: 10px; }
+#unlockCommand { color: var(--mint); user-select: all; font-size: 1rem; }
+.launcher-start { align-self: start; min-width: 0; }
+.launcher-start p { max-width: 42ch; margin: 8px auto 16px; }
+@media (max-width: 480px), (max-height: 640px) {
+  #sessionBanner, #onboarding { padding: 12px; }
+  .onboarding-box { padding: 18px; max-height: calc(var(--app-height, 100dvh) - 24px); }
+  .onboarding-box > .brand-mark { width: 30px; height: 30px; margin-bottom: 8px; }
+  .onboarding-box .lede { margin: 8px 0; font-size: 14px; }
+  .onboarding-steps { margin: 16px 0 0; }
+  #unlockCommand { width: 100%; }
+  .launcher-start { padding: 16px; }
+}

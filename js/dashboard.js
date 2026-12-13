@@ -122,8 +122,7 @@
     }
     const columns = profile?.columns || OVERVIEW_DEFAULT_COLUMNS;
     const stored = profile?.sizes?.[module.id] || {};
-    const legacyFull = Array.isArray(profile?.fullWidth) && profile.fullWidth.includes(module.id);
-    const storedWidth = Object.prototype.hasOwnProperty.call(stored, "width") ? stored.width : (legacyFull ? 0 : module.overview_width);
+    const storedWidth = stored.width ?? module.overview_width;
     const storedHeight = Object.prototype.hasOwnProperty.call(stored, "height") ? stored.height : module.overview_height;
     const full = storedWidth === 0 || storedWidth === "full";
     return {
@@ -268,7 +267,10 @@
     state.overviewEditing = !!editing;
     renderNav();
     renderDashboard();
-    if (!editing) void loadSharedDashboards({ quiet: true });
+    if (!editing) {
+      $("overviewEditToggle")?.focus();
+      void loadSharedDashboards({ quiet: true });
+    }
   }
 
   function pageVisible(module) {
@@ -336,8 +338,36 @@
     saveSharedDashboardOrder();
   }
 
+  function moveAdjacent(keys, key, step) {
+    const index = keys.indexOf(key);
+    const next = index + step;
+    if (index < 0 || next < 0 || next >= keys.length) return false;
+    [keys[index], keys[next]] = [keys[next], keys[index]];
+    return true;
+  }
+
   function bindPageReorder(container) {
     if (!state.overviewEditing) return;
+    // The grip is decorative inside a native page button. Keep Enter/Space
+    // for navigation and bind reordering to that same tab stop.
+    const pages = () => [...container.querySelectorAll("[data-page-key]")];
+    pages().forEach((item) => {
+      const key = item.dataset.pageKey;
+      item.setAttribute("aria-label", item.title);
+      item.setAttribute("aria-keyshortcuts", "Shift+ArrowUp Shift+ArrowDown");
+      item.setAttribute("aria-describedby", "overviewEditHint");
+      item.title += " · Shift+Up/Down to reorder";
+      item.addEventListener("keydown", (event) => {
+        if (!event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
+        if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+        event.preventDefault();
+        const keys = pages().map((node) => node.dataset.pageKey);
+        if (!moveAdjacent(keys, key, event.key === "ArrowUp" ? -1 : 1)) return;
+        mergeVisiblePageOrder(keys);
+        renderNav();
+        pages().find((node) => node.dataset.pageKey === key)?.focus();
+      });
+    });
     container.querySelectorAll("[data-page-drag]").forEach((handle) => {
       handle.onclick = (event) => {
         event.preventDefault();
@@ -519,6 +549,8 @@
     const modules = orderedOverviewModules(overviewModules.filter(overviewVisible), profile);
     ensureOverviewPositions(modules, profile, compact);
     const authoredColumns = state.overviewLayout.profiles.desktop.columns;
+    const arrows = compact ? "Up/Down" : "arrow keys";
+    const shortcuts = compact ? "ArrowUp ArrowDown" : "ArrowUp ArrowDown ArrowLeft ArrowRight";
     const overviewNonces = new Map();
     const cards = modules.map((module) => {
       const size = overviewCardSize(module, profile, compact);
@@ -533,11 +565,11 @@
       return `
       <article class="overview-card${editing ? " is-editing" : ""}" style="--overview-x:${position.x};--overview-y:${position.y};--overview-card-width:${size.width};--overview-card-height:${size.height}" data-overview-card="${esc(module.id)}">
         <div class="overview-card-head">
-          <div class="overview-card-name">${editing ? `<span class="overview-drag-handle" aria-hidden="true" title="Drag to move">⠿</span>` : ""}<span class="overview-glyph">${moduleIconUrl(module) ? `<img src="${esc(moduleIconUrl(module))}" alt="">` : "◇"}</span><b>${esc(module.name)}</b></div>
+          <div class="overview-card-name">${editing ? `<button type="button" class="overview-drag-handle" aria-label="Move ${esc(module.name)}" aria-keyshortcuts="${shortcuts}" aria-describedby="overviewEditHint" title="Drag or use ${arrows} to move">⠿</button>` : ""}<span class="overview-glyph">${moduleIconUrl(module) ? `<img src="${esc(moduleIconUrl(module))}" alt="">` : "◇"}</span><b>${esc(module.name)}</b></div>
           <div class="overview-card-actions">${editing ? `<span class="overview-size-badge" data-overview-size>${compact ? `${size.height} rows` : `${size.width} × ${size.height}`}</span>` : (module.has_page && pageVisible(module) ? `<button class="overview-open" data-open-module="${esc(module.id)}">Open</button>` : "")}</div>
         </div>
-        <iframe data-overview-frame="${esc(module.id)}" src="${esc(src)}" title="${esc(module.name)} overview" scrolling="no" allow="clipboard-write; fullscreen" allowfullscreen sandbox="${moduleFrameSandbox(module)}"></iframe>
-        ${editing ? `<button type="button" class="overview-resize-handle" data-overview-resize="${esc(module.id)}" aria-label="Resize ${esc(module.name)}" title="Drag to resize">⌟</button>` : ""}
+        <iframe data-overview-frame="${esc(module.id)}" ${editing ? `tabindex="-1"` : ""} src="${esc(src)}" title="${esc(module.name)} overview" scrolling="no" allow="clipboard-write; fullscreen" allowfullscreen sandbox="${moduleFrameSandbox(module)}"></iframe>
+        ${editing ? `<button type="button" class="overview-resize-handle" data-overview-resize="${esc(module.id)}" aria-label="Resize ${esc(module.name)}" aria-keyshortcuts="${shortcuts}" aria-describedby="overviewEditHint" title="Drag or use ${arrows} to resize">⌟</button>` : ""}
       </article>`;
     }).join("");
     const empty = state.modulesError
@@ -546,7 +578,7 @@
         ? `<div class="empty"><h2>No cards shown</h2><p>Choose cards while editing ${esc(dashboardName)}.</p></div>`
         : `<div class="empty"><h2>No overview cards</h2><p>No enabled module defines an overview card.</p></div>`;
     const editbar = editing && overviewModules.length
-      ? `<div class="overview-editbar" role="toolbar" aria-label="Edit ${esc(dashboardName)} layout"><span class="overview-edit-hint">${compact ? "Drag card headers to move · drag page tabs in the menu · drag the corner to resize" : "Drag card headers to move · drag page tabs in the sidebar · drag the corner to resize"}</span><div class="overview-edit-actions"><label class="overview-columns">Columns <input type="number" min="1" max="${OVERVIEW_MAX_COLUMNS}" value="${authoredColumns}" id="overviewEditColumns" aria-label="Dashboard grid columns"></label><button type="button" class="button ghost small-button" id="overviewEditReset">Reset</button><button type="button" class="button small-button" id="overviewEditDone">Done</button></div></div>`
+      ? `<div class="overview-editbar" role="toolbar" aria-label="Edit ${esc(dashboardName)} layout"><span class="overview-edit-hint" id="overviewEditHint">Drag or use ${arrows} on a card grip to move or corner to resize · Drag page tabs or use Shift+Up/Down to reorder · Esc to finish</span><div class="overview-edit-actions"><label class="overview-columns">Columns <input type="number" min="1" max="${OVERVIEW_MAX_COLUMNS}" value="${authoredColumns}" id="overviewEditColumns" aria-label="Dashboard grid columns"></label><button type="button" class="button ghost small-button" id="overviewEditReset">Reset</button><button type="button" class="button small-button" id="overviewEditDone">Done</button></div></div>`
       : "";
     const editToggle = overviewModules.length && !editing
       ? `<div class="overview-toolbar"><button type="button" class="overview-edit-button" id="overviewEditToggle" aria-label="Edit ${esc(dashboardName)} layout" title="Edit ${esc(dashboardName)} layout">✎ Edit</button></div>`
@@ -576,7 +608,10 @@
       setOverviewVisible(input.dataset.overviewToggle, input.checked);
       renderDashboard();
     });
-    $("overviewEditToggle")?.addEventListener("click", () => setOverviewEditing(true));
+    $("overviewEditToggle")?.addEventListener("click", (event) => {
+      setOverviewEditing(true);
+      if (!event.detail) root.querySelector(".overview-drag-handle, [data-overview-toggle]")?.focus();
+    });
     $("overviewEditDone")?.addEventListener("click", () => setOverviewEditing(false));
     $("overviewEditReset")?.addEventListener("click", resetOverviewLayout);
     $("overviewEditColumns")?.addEventListener("change", (event) => setOverviewColumns(event.target.value));
@@ -589,6 +624,7 @@
     if (!state.overviewEditing) return;
     const grid = root.querySelector(".overview-grid");
     if (!grid) return;
+    grid.addEventListener("keydown", (event) => editCardByKey(event, grid));
     root.querySelectorAll("[data-overview-card]").forEach((card) => {
       const head = card.querySelector(".overview-card-head");
       head?.addEventListener("pointerdown", (event) => {
@@ -599,6 +635,50 @@
     root.querySelectorAll("[data-overview-resize]").forEach((handle) => {
       handle.addEventListener("pointerdown", (event) => startCardResize(event, handle.dataset.overviewResize, grid));
     });
+  }
+
+  function editCardByKey(event, grid) {
+    if (event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
+    const resize = event.target.matches("[data-overview-resize]");
+    if (!resize && !event.target.matches(".overview-drag-handle")) return;
+    const dx = Number(event.key === "ArrowRight") - Number(event.key === "ArrowLeft");
+    const dy = Number(event.key === "ArrowDown") - Number(event.key === "ArrowUp");
+    const compact = overviewCompact();
+    if (!dy && (!dx || compact)) return;
+    event.preventDefault();
+
+    const id = event.target.closest("[data-overview-card]").dataset.overviewCard;
+    const placements = overviewVisiblePlacements(grid);
+    const self = placements.find((entry) => entry.id === id);
+    const profile = activeOverviewProfile();
+    const columns = Number(grid.dataset.overviewColumns);
+    if (resize) {
+      const width = self.width + dx;
+      const height = self.height + dy;
+      if (height < 1 || height > OVERVIEW_MAX_ROWS) return;
+      if (!compact && !overviewCanPlace(placements, id, self.x, self.y, width, height, columns)) return;
+      // On a folded grid, resizing vertically must not round-trip the
+      // authored width through the smaller number of visible columns.
+      if (!compact && dy && columns !== profile.columns) {
+        const module = state.modules.find((entry) => entry.id === id);
+        commitOverviewCardSize(id, overviewCardSize(module, profile, false).width, height);
+      } else {
+        commitOverviewCardSize(id, width, height, columns);
+      }
+    } else if (compact) {
+      const ids = placements.map((entry) => entry.id);
+      if (!moveAdjacent(ids, id, dy)) return;
+      overviewMergeVisibleOrder(ids);
+      saveOverviewLayout();
+    } else {
+      const target = { x: self.x + dx, y: self.y + dy };
+      if (target.x < 0 || target.x + self.width > columns || target.y < 0) return;
+      const drop = overviewDropPlacement(placements, id, target, self.width, self.height, self, columns);
+      commitOverviewDrop(id, drop, profile, overviewCardPosition({ id }, profile, false), columns);
+    }
+    renderDashboard();
+    const card = overviewCardElements($("coreView")).get(id);
+    card?.querySelector(resize ? "[data-overview-resize]" : ".overview-drag-handle")?.focus();
   }
 
   function overviewVisiblePlacements(grid) {
@@ -848,41 +928,40 @@
       if (dropPlacement.kind === "move"
         && dropPlacement.target.x === original.x
         && dropPlacement.target.y === original.y) return;
-      const metrics = overviewGridMetrics(grid);
-      const renderedColumns = metrics.columns || profile.columns;
-      const authoredColumns = profile.columns;
-      const toAuthoredX = (x) => (renderedColumns === authoredColumns
-        ? x
-        : clampInt(Math.round(x * authoredColumns / renderedColumns), 0, authoredColumns - 1, 0));
-      const positions = profile.positions || {};
-      if (dropPlacement.kind === "swap") {
-        positions[dropPlacement.other.id] = originalAuthored;
-      }
-      const size = overviewCardSize(
-        state.modules.find((module) => module.id === id) || { id },
-        profile,
-        false,
-      );
-      const targetX = toAuthoredX(dropPlacement.target.x);
-      positions[id] = {
-        x: Math.min(targetX, Math.max(0, authoredColumns - size.width)),
-        y: dropPlacement.target.y,
-      };
-      profile.positions = positions;
-      const visibleModules = orderedOverviewModules(
-        state.modules.filter((module) => module.has_overview && module.enabled && overviewVisible(module)),
-        profile,
-      );
-      // The dragged card wins its target. Any cards displaced by a push are
-      // re-slotted around it by ensureOverviewPositions.
-      ensureOverviewPositions(visibleModules, profile, false, id);
-      overviewSyncOrderFromPositions();
-      saveOverviewLayout();
+      commitOverviewDrop(id, dropPlacement, profile, originalAuthored, overviewGridMetrics(grid).columns);
       renderDashboard();
     };
     document.addEventListener("pointermove", move);
     document.addEventListener("pointerup", finish);
     document.addEventListener("pointercancel", finish);
+  }
+
+  // Both pointer drops and keyboard steps use the rendered grid. Save the
+  // authored position and resolve any displaced cards before syncing order.
+  function commitOverviewDrop(id, dropPlacement, profile, originalAuthored, renderedColumns) {
+    const authoredColumns = profile.columns;
+    const positions = profile.positions || {};
+    if (dropPlacement.kind === "swap") {
+      positions[dropPlacement.other.id] = originalAuthored;
+    }
+    const size = overviewCardSize(
+      state.modules.find((module) => module.id === id) || { id },
+      profile,
+      false,
+    );
+    const targetX = projectOverviewSpan(dropPlacement.target.x, renderedColumns, authoredColumns, 0);
+    positions[id] = {
+      x: Math.min(targetX, Math.max(0, authoredColumns - size.width)),
+      y: dropPlacement.target.y,
+    };
+    profile.positions = positions;
+    const visibleModules = orderedOverviewModules(
+      state.modules.filter((module) => module.has_overview && module.enabled && overviewVisible(module)),
+      profile,
+    );
+    ensureOverviewPositions(visibleModules, profile, false, id);
+    overviewSyncOrderFromPositions();
+    saveOverviewLayout();
   }
 
   function startCardResize(event, id, grid) {

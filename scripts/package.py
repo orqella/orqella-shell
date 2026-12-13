@@ -44,8 +44,8 @@ RUNTIME_FILES = [
 ]
 RUNTIME_DIRS = ["js", "themes"]
 
-API_MIN = "1"
-API_MAX = "1"
+API_MIN = "1.1"
+API_MAX = "1.1"
 
 
 def version() -> str:

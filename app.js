@@ -11,86 +11,11 @@
     const value = new URLSearchParams(location.search).get("__orqella_transport");
     return value ? `__orqella_transport=${encodeURIComponent(value)}` : "";
   };
-  let sessionReady = false;
-  let tailnetSessionError = null;
   // Must match package.json. The daemon refuses bundles outside its API range;
   // this is the shell's own half of the same contract.
   const SHELL_VERSION = "0.1.0";
-  const SHELL_API_MIN = "1";
-  const SHELL_API_MAX = "1";
-
-  async function tryTailnetSession() {
-    // A browser reaching the hub through Tailscale Serve can exchange the
-    // verified tailnet identity for a privileged session when the hub policy
-    // allows it. A local browser gets a harmless 403.
-    try {
-      const response = await fetch("/__orqella/tailnet-session", {
-        method: "POST",
-        cache: "no-store",
-        headers: { "Content-Type": "application/json", "X-Orqella": "1" },
-        body: "{}",
-      });
-      if (response.ok) {
-        tailnetSessionError = null;
-        window.__orqellaSessionError = null;
-        sessionReady = true;
-        window.__orqellaSessionReady = true;
-        return true;
-      }
-      try {
-        tailnetSessionError = await response.json();
-      } catch (_) {
-        tailnetSessionError = { code: `http_${response.status}` };
-      }
-      window.__orqellaSessionError = tailnetSessionError;
-      return false;
-    } catch (_) {
-      tailnetSessionError = { code: "network" };
-      window.__orqellaSessionError = tailnetSessionError;
-      return false;
-    }
-  }
-
-  async function bootstrapSession() {
-    const params = new URLSearchParams(location.hash.replace(/^#/, ""));
-    const nativeCode = params.get("orqella_native") || "";
-    if (nativeCode) {
-      // A paired native gateway mints a one-time code and passes it in the
-      // fragment. Remove it immediately so it never appears in history, then
-      // exchange it for a privileged session cookie.
-      history.replaceState(null, "", location.pathname + location.search);
-      try {
-        const response = await fetch("/__orqella/native-session", {
-          method: "POST",
-          cache: "no-store",
-          headers: { "Content-Type": "application/json", "X-Orqella": "1" },
-          body: JSON.stringify({ code: nativeCode }),
-        });
-        if (response.ok) {
-          sessionReady = true;
-          window.__orqellaSessionReady = true;
-          return true;
-        }
-      } catch (_) {}
-      return false;
-    }
-    const token = params.get("orqella_bootstrap") || "";
-    if (!token) return tryTailnetSession();
-    try {
-      const response = await fetch("/__orqella/bootstrap", {
-        method: "POST",
-        cache: "no-store",
-        headers: { "X-Orqella-Bootstrap": token },
-      });
-      if (!response.ok) return false;
-      history.replaceState(null, "", location.pathname + location.search);
-      sessionReady = true;
-      window.__orqellaSessionReady = true;
-      return true;
-    } catch (_) {
-      return false;
-    }
-  }
+  const SHELL_API_MIN = "1.1";
+  const SHELL_API_MAX = "1.1";
 
   // Fixed shell chrome is positioned from the visual viewport rather than the
   // layout viewport. iOS keeps the layout viewport at the old orientation's
@@ -107,22 +32,6 @@
     if (height > 0) root.setProperty("--app-height", `${height}px`);
     root.setProperty("--app-offset", `${offsetTop}px`);
     root.setProperty("--app-offset-x", `${offsetLeft}px`);
-    applySessionBannerMetrics();
-  }
-
-  // The mobile shell is fixed so it can track the visual viewport. The
-  // read-only session banner is in normal flow above it, so publish its
-  // measured height for the shell's top/height calculations.
-  function applySessionBannerMetrics() {
-    const banner = $("sessionBanner");
-    const height = banner && !banner.hidden
-      ? Math.ceil(banner.getBoundingClientRect().height)
-      : 0;
-    document.documentElement.style.setProperty("--session-banner-height", `${height}px`);
-  }
-  if (window.ResizeObserver) {
-    const banner = $("sessionBanner");
-    if (banner) new ResizeObserver(applySessionBannerMetrics).observe(banner);
   }
   applyViewportMetrics();
   // Rotation reports stale values in the resize/orientationchange handlers.
@@ -152,34 +61,14 @@
     defaultDesktopLayout,
     defaultMobileLayout,
     defaultDashboardLayout,
-    loadPagePrefs,
-    loadPageOrder,
-    normalizeDesktopLayout,
-    normalizeMobileLayout,
-    markPendingLayout,
-    clearPendingLayout,
-    pendingLayoutEntries,
     overviewProfile,
     resolveOverviewColumns,
     projectOverviewSpan,
     dashboardPageKey,
     dashboardView,
     dashboardIdFromView,
-    loadViewState,
     newDashboardId,
-    loadDashboards,
-    sharedDashboards,
-    sharedDashboardsMigrated,
-    markSharedDashboardsMigrated,
-    mergeSharedDashboards,
   } = Store;
-
-  const initialDashboards = loadDashboards();
-  const initialView = loadViewState();
-  const initialViewDashboardId = dashboardIdFromView(initialView.view);
-  const initialDashboard = (initialViewDashboardId && initialDashboards.find((dashboard) => dashboard.id === initialViewDashboardId))
-    || initialDashboards[0]
-    || null;
 
   const state = {
     info: null,
@@ -188,10 +77,10 @@
     modulesError: null,
     nodes: [],
     peers: [],
-    node: localStorage.getItem("orqella.node") || "local",
-    view: initialView.view,
-    module: initialView.module,
-    modulePath: initialView.modulePath,
+    node: "local",
+    view: "home",
+    module: null,
+    modulePath: "",
     // Reported by the active module frame (see the daemon's src/assets/sdk.js);
     // true until it says otherwise so a freshly loaded page is refreshable at the top.
     moduleAtTop: true,
@@ -199,12 +88,12 @@
     buildEditModule: null,
     buildPollTimer: null,
     app: null,
-    dashboards: initialDashboards,
-    dashboardId: initialDashboard?.id || null,
-    overviewPrefs: initialDashboard?.visible || {},
-    pagePrefs: loadPagePrefs(),
-    pageOrder: loadPageOrder(),
-    overviewLayout: initialDashboard?.layout || defaultDashboardLayout(),
+    dashboards: [],
+    dashboardId: null,
+    overviewPrefs: {},
+    pagePrefs: {},
+    pageOrder: [],
+    overviewLayout: defaultDashboardLayout(),
     overviewEditing: false,
     overviewFrames: new Map(),
     settingsFrames: new Map(),
@@ -221,20 +110,6 @@
     railCollapsed: localStorage.getItem("orqella.rail.collapsed") === "1",
   };
 
-  // Custom dashboard definitions and card visibility live in the daemon so
-  // all clients see them. Layouts are daemon-owned too, split into independent
-  // desktop and mobile profiles so one device never rewrites the other.
-  let dashboardsRevision = 0;
-  let dashboardsLoaded = false;
-  let dashboardsPushInFlight = false;
-  let dashboardsPushAgain = false;
-  let layoutsRevision = 0;
-  let layoutsInitialized = false;
-  let layoutsLoaded = false;
-  let layoutSeedPending = false;
-  let layoutPushRunning = false;
-  const pendingLayoutPushes = new Map();
-
   function saveViewState() {
     Store.saveViewState(state);
   }
@@ -249,390 +124,6 @@
 
   function savePagePrefs() {
     Store.savePagePrefs(state);
-  }
-
-  function saveSharedDashboards() {
-    saveDashboards();
-    void pushSharedDashboards();
-  }
-
-  async function putSharedDashboards(dashboards, { quiet = false, migrate = false } = {}) {
-    if (dashboardsPushInFlight) {
-      dashboardsPushAgain = true;
-      return false;
-    }
-    dashboardsPushInFlight = true;
-    try {
-      const saved = await api("/api/v1/dashboards", {
-        method: "PUT",
-        body: JSON.stringify({ dashboards }),
-      });
-      dashboardsLoaded = true;
-      const revision = Number(saved?.revision);
-      if (Number.isFinite(revision)) {
-        dashboardsRevision = revision;
-        layoutsRevision = revision;
-      }
-      if (migrate) markSharedDashboardsMigrated();
-      return true;
-    } catch (error) {
-      if (!quiet) toast("Could not sync dashboards", error.message, "bad");
-      return false;
-    } finally {
-      dashboardsPushInFlight = false;
-      if (dashboardsPushAgain) {
-        dashboardsPushAgain = false;
-        void pushSharedDashboards();
-      } else if (pendingLayoutPushes.size) {
-        void flushDashboardLayoutPushes();
-      }
-    }
-  }
-
-  async function pushSharedDashboards({ quiet = false } = {}) {
-    return putSharedDashboards(sharedDashboards(state.dashboards), { quiet });
-  }
-
-  function dashboardLayout(id, profile) {
-    const dashboard = state.dashboards.find((entry) => entry.id === id);
-    if (!dashboard) return null;
-    return profile === "mobile" ? dashboard.layout.profiles.mobile : dashboard.layout.profiles.desktop;
-  }
-
-  function queueDashboardLayoutPush(id, profile, { quiet = false, pending = true } = {}) {
-    if (!layoutsLoaded || (profile !== "desktop" && profile !== "mobile")) return;
-    if (!dashboardLayout(id, profile)) return;
-    if (pending) markPendingLayout(id, profile);
-    const key = `${id}\u0000${profile}`;
-    const previous = pendingLayoutPushes.get(key);
-    pendingLayoutPushes.set(key, {
-      id,
-      profile,
-      quiet: previous ? previous.quiet && quiet : quiet,
-    });
-    if (!dashboardsPushInFlight && !dashboardsPushAgain) void flushDashboardLayoutPushes();
-  }
-
-  async function flushDashboardLayoutPushes() {
-    if (layoutPushRunning) return;
-    layoutPushRunning = true;
-    try {
-      while (pendingLayoutPushes.size) {
-        const [key, entry] = pendingLayoutPushes.entries().next().value;
-        pendingLayoutPushes.delete(key);
-        const layout = dashboardLayout(entry.id, entry.profile);
-        if (!layout) continue;
-        try {
-          const saved = await api(
-            `/api/v1/dashboards/${encodeURIComponent(entry.id)}/layout/${encodeURIComponent(entry.profile)}`,
-            { method: "PUT", body: JSON.stringify({ layout }) },
-          );
-          const revision = Number(saved?.revision);
-          if (Number.isFinite(revision)) {
-            layoutsRevision = revision;
-            // A layout write does not change dashboard definitions, so keep
-            // the next poll from re-rendering every card for a revision bump.
-            dashboardsRevision = revision;
-          }
-          if (!pendingLayoutPushes.has(key)) {
-            clearPendingLayout(entry.id, entry.profile);
-          }
-          layoutsInitialized = true;
-        } catch (error) {
-          if (!entry.quiet) toast("Could not sync layout", error.message, "bad");
-          if (!layoutsInitialized) layoutSeedPending = false;
-          if (/dashboard not found|not found|404/i.test(error?.message || "")) {
-            clearPendingLayout(entry.id, entry.profile);
-          }
-        }
-      }
-    } finally {
-      layoutPushRunning = false;
-      if (pendingLayoutPushes.size) void flushDashboardLayoutPushes();
-      else layoutSeedPending = false;
-    }
-  }
-
-  function pendingLayoutTargets() {
-    const targets = [];
-    for (const entry of pendingLayoutEntries()) {
-      if (!dashboardLayout(entry.id, entry.profile)) {
-        clearPendingLayout(entry.id, entry.profile);
-        continue;
-      }
-      targets.push(entry);
-    }
-    return targets;
-  }
-
-  function queuePendingLayoutTargets(targets) {
-    for (const entry of targets) {
-      queueDashboardLayoutPush(entry.id, entry.profile, { quiet: true, pending: false });
-    }
-  }
-
-  /// Last-chance write for a reload/close that happens before the normal queue
-  /// acknowledges. The local pending marker is the durable fallback: the next
-  /// boot resumes any write that this keepalive request does not complete.
-  function flushPendingLayoutsKeepalive() {
-    if (!layoutsLoaded) return;
-    for (const entry of pendingLayoutTargets()) {
-      const layout = dashboardLayout(entry.id, entry.profile);
-      if (!layout) continue;
-      try {
-        void fetch(
-          `/api/v1/dashboards/${encodeURIComponent(entry.id)}/layout/${encodeURIComponent(entry.profile)}`,
-          {
-            method: "PUT",
-            keepalive: true,
-            credentials: "same-origin",
-            headers: { "Content-Type": "application/json", "X-Orqella": "1" },
-            body: JSON.stringify({ layout }),
-          },
-        ).catch(() => {});
-      } catch {}
-    }
-  }
-
-  window.addEventListener("pagehide", flushPendingLayoutsKeepalive);
-  document.addEventListener("visibilitychange", () => {
-    if (document.hidden) flushPendingLayoutsKeepalive();
-  });
-
-  function saveDashboardLayout(id, profile) {
-    queueDashboardLayoutPush(id, profile);
-  }
-
-  function dashboardLayoutsChanged(layouts) {
-    if (!layouts || typeof layouts !== "object" || Array.isArray(layouts)) return false;
-    for (const dashboard of state.dashboards) {
-      const entry = layouts[dashboard.id];
-      if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
-      if (entry.desktop
-        && stableJson(normalizeDesktopLayout(entry.desktop)) !== stableJson(dashboard.layout.profiles.desktop)) {
-        return true;
-      }
-      if (entry.mobile
-        && stableJson(normalizeMobileLayout(entry.mobile, dashboard.layout.profiles.desktop.order)) !== stableJson(dashboard.layout.profiles.mobile)) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  function applyDashboardLayouts(layouts) {
-    if (!layouts || typeof layouts !== "object" || Array.isArray(layouts)) return false;
-    let changed = false;
-    for (const dashboard of state.dashboards) {
-      const entry = layouts[dashboard.id];
-      if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
-      if (entry.desktop) {
-        const next = normalizeDesktopLayout(entry.desktop);
-        if (stableJson(next) !== stableJson(dashboard.layout.profiles.desktop)) {
-          dashboard.layout.profiles.desktop = next;
-          changed = true;
-        }
-      }
-      if (entry.mobile) {
-        const next = normalizeMobileLayout(entry.mobile, dashboard.layout.profiles.desktop.order);
-        if (stableJson(next) !== stableJson(dashboard.layout.profiles.mobile)) {
-          dashboard.layout.profiles.mobile = next;
-          changed = true;
-        }
-      }
-    }
-    return changed;
-  }
-
-  function stableJson(value) {
-    if (Array.isArray(value)) return `[${value.map((entry) => stableJson(entry)).join(",")}]`;
-    if (value && typeof value === "object") {
-      return `{${Object.keys(value)
-        .sort()
-        .map((key) => `${JSON.stringify(key)}:${stableJson(value[key])}`)
-        .join(",")}}`;
-    }
-    return JSON.stringify(value);
-  }
-
-  function sharedDashboardsChanged(server) {
-    return stableJson(sharedDashboards(state.dashboards)) !== stableJson(server);
-  }
-
-  function seedDashboardState(remote) {
-    if (!remote.layoutsInitialized && !layoutSeedPending) {
-      layoutSeedPending = true;
-      for (const dashboard of state.dashboards) {
-        queueDashboardLayoutPush(dashboard.id, "desktop", { quiet: true });
-        queueDashboardLayoutPush(dashboard.id, "mobile", { quiet: true });
-      }
-    }
-  }
-
-  async function loadSharedDashboards({ rerender = true, quiet = true } = {}) {
-    if (dashboardsPushInFlight || dashboardsPushAgain) return false;
-    let remote;
-    try {
-      remote = await api("/api/v1/dashboards", { cache: "no-store" });
-    } catch (error) {
-      if (!quiet) toast("Could not load dashboards", error.message, "bad");
-      return false;
-    }
-    if (!remote || typeof remote !== "object") return false;
-    layoutsLoaded = true;
-    if (state.overviewEditing) return false;
-    const revision = Number(remote.revision) || 0;
-    // A newer local layout can be waiting for an acknowledgement that never
-    // arrived (reload, crash, offline write). Resume it and do not let this
-    // poll replace it with the older server copy.
-    const pendingTargets = pendingLayoutTargets();
-    const hasPendingLayouts = pendingTargets.length > 0;
-    const migrate = !sharedDashboardsMigrated();
-    if (!remote.initialized) {
-      dashboardsLoaded = true;
-      dashboardsRevision = 0;
-      layoutsRevision = 0;
-      layoutsInitialized = false;
-      const local = sharedDashboards(state.dashboards);
-      if (local.length) {
-        const saved = await putSharedDashboards(local, { quiet, migrate: true });
-        if (saved) {
-          seedDashboardState(remote);
-          return true;
-        }
-        return false;
-      }
-      markSharedDashboardsMigrated();
-      seedDashboardState(remote);
-      return false;
-    }
-    const server = Array.isArray(remote.dashboards) ? remote.dashboards : [];
-    if (migrate) {
-      // One-time upgrade path: keep dashboards that only exist in this client's
-      // pre-sync local storage. Server entries win when an id or name collides.
-      const local = sharedDashboards(state.dashboards);
-      const serverIds = new Set(server.map((dashboard) => dashboard.id));
-      const serverNames = new Set(server.map((dashboard) => String(dashboard.name || "").toLocaleLowerCase()));
-      const additions = local.filter((dashboard) => !serverIds.has(dashboard.id)
-        && !serverNames.has(String(dashboard.name || "").toLocaleLowerCase()));
-      if (additions.length) {
-        const merged = [...server, ...additions];
-        const saved = await putSharedDashboards(merged, { quiet, migrate: true });
-        if (!saved) return false;
-        layoutsInitialized = remote.layoutsInitialized === true;
-        applySharedDashboards(merged, {
-          rerender,
-          layouts: hasPendingLayouts ? null : remote.layouts,
-        });
-        layoutsRevision = hasPendingLayouts ? revision : dashboardsRevision;
-        if (hasPendingLayouts) queuePendingLayoutTargets(pendingTargets);
-        seedDashboardState(remote);
-        return true;
-      }
-      markSharedDashboardsMigrated();
-    }
-    layoutsInitialized = remote.layoutsInitialized === true;
-    const localLayoutPending = layoutPushRunning || pendingLayoutPushes.size > 0 || hasPendingLayouts;
-    // A layout write bumps the shared revision, so our own push can hide a
-    // profile another device saved just before it. Compare the actual payloads
-    // as well as the revision instead of trusting the counter alone.
-    const remoteLayoutsChanged = dashboardLayoutsChanged(remote.layouts);
-    const applyLayouts = !state.overviewEditing
-      && !localLayoutPending
-      && (revision !== layoutsRevision || remoteLayoutsChanged);
-    const refreshDefinitions = !dashboardsLoaded
-      || revision !== dashboardsRevision
-      || sharedDashboardsChanged(server);
-    if (!applyLayouts && !refreshDefinitions) {
-      if (hasPendingLayouts) {
-        layoutsRevision = revision;
-        queuePendingLayoutTargets(pendingTargets);
-      }
-      seedDashboardState(remote);
-      return false;
-    }
-    dashboardsRevision = revision;
-    dashboardsLoaded = true;
-    if (applyLayouts || hasPendingLayouts) layoutsRevision = revision;
-    applySharedDashboards(server, {
-      rerender: rerender && !(state.overviewEditing && dashboardIdFromView(state.view)),
-      layouts: applyLayouts ? remote.layouts : null,
-    });
-    if (applyLayouts) saveDashboards();
-    if (hasPendingLayouts) queuePendingLayoutTargets(pendingTargets);
-    seedDashboardState(remote);
-    return true;
-  }
-
-  function mergeSharedDashboardOrder(shared) {
-    const keys = (Array.isArray(shared) ? shared : [])
-      .filter((dashboard) => dashboard && typeof dashboard.id === "string" && dashboard.id)
-      .map((dashboard) => dashboardPageKey(dashboard.id));
-    const wanted = new Set(keys);
-    const next = state.pageOrder.filter((key) => !key.startsWith("dashboard:") || wanted.has(key));
-    const slots = [];
-    next.forEach((key, index) => {
-      if (key.startsWith("dashboard:")) slots.push(index);
-    });
-    // Fill the existing dashboard slots in daemon order, then insert any new
-    // dashboards after the last slot so their relative order is preserved.
-    const assigned = keys.slice(0, slots.length);
-    slots.forEach((slot, index) => {
-      if (assigned[index]) next[slot] = assigned[index];
-    });
-    let insertAt = slots.length ? slots[slots.length - 1] + 1 : next.length;
-    for (const key of keys.slice(slots.length)) {
-      next.splice(insertAt, 0, key);
-      insertAt += 1;
-    }
-    if (next.join("\u0000") !== state.pageOrder.join("\u0000")) {
-      state.pageOrder = next;
-      savePageOrder();
-    }
-  }
-
-  function applySharedDashboards(shared, { rerender = true, layouts = null } = {}) {
-    state.dashboards = mergeSharedDashboards(state.dashboards, shared);
-    applyDashboardLayouts(layouts);
-    mergeSharedDashboardOrder(shared);
-    const viewDashboardId = dashboardIdFromView(state.view);
-    if (viewDashboardId && state.dashboards.some((dashboard) => dashboard.id === viewDashboardId)) {
-      activateDashboard(viewDashboardId);
-    } else if (viewDashboardId) {
-      state.view = "home";
-      state.module = null;
-      state.modulePath = "";
-      saveViewState();
-    } else if (state.dashboardId && !state.dashboards.some((dashboard) => dashboard.id === state.dashboardId)) {
-      state.dashboardId = state.dashboards[0]?.id || null;
-      if (state.dashboardId) activateDashboard(state.dashboardId);
-    } else if (state.dashboardId) {
-      activateDashboard(state.dashboardId);
-    }
-    ensureDashboardPageOrder();
-    saveDashboards();
-    if (rerender) {
-      renderNav();
-      if (dashboardIdFromView(state.view)) renderDashboard();
-      else if (state.view === "settings" && state.settingsTab === "dashboards") renderSettingsDashboards();
-      else if (state.view === "home") Ecosystem.render();
-    }
-  }
-
-  function saveSharedDashboardOrder() {
-    if (!dashboardsLoaded) return;
-    const rank = new Map(state.pageOrder.map((key, index) => [key, index]));
-    const ordered = state.dashboards.map((dashboard, index) => ({
-      dashboard,
-      index,
-      rank: rank.has(dashboardPageKey(dashboard.id)) ? rank.get(dashboardPageKey(dashboard.id)) : Number.POSITIVE_INFINITY,
-    }));
-    const before = ordered.map((entry) => entry.dashboard.id).join("\u0000");
-    ordered.sort((a, b) => a.rank - b.rank || a.index - b.index);
-    state.dashboards = ordered.map((entry) => entry.dashboard);
-    if (before !== state.dashboards.map((dashboard) => dashboard.id).join("\u0000")) {
-      saveSharedDashboards();
-    }
   }
 
   function activeDashboard() {
@@ -795,6 +286,20 @@
   document.documentElement.classList.toggle("native-shell", nativeShell());
 
   const api = window.OrqellaApi.api;
+  const { bootstrapSession, showLockedShell, checkSessionExpiry } = window.OrqellaSession({
+    $, nativeShell, nativeDisconnect, transportParam,
+  });
+  const { restoreHubState, saveSharedDashboards, saveDashboardLayout, loadSharedDashboards,
+    saveSharedDashboardOrder } = window.OrqellaPersistence({
+    state, $, api, toast, activateDashboard, ensureDashboardPageOrder,
+    saveDashboards, savePageOrder, saveViewState,
+    onChange() {
+      renderNav();
+      if (dashboardIdFromView(state.view)) renderDashboard();
+      else if (state.view === "settings" && state.settingsTab === "dashboards") renderSettingsDashboards();
+      else if (state.view === "home") Ecosystem.render();
+    },
+  });
 
   const moduleId = (view = state.view) => view.startsWith("module:") ? view.slice(7) : null;
   const currentModule = () => state.modules.find((module) => module.id === state.module);
@@ -882,12 +387,12 @@
   } = Dashboard;
 
   const Ecosystem = window.OrqellaEcosystem;
-  Ecosystem.install({ $, esc, api, openModuleOnNode });
+  Ecosystem.install({ $, esc, api, openModuleOnNode, state });
 
   const Settings = window.OrqellaSettings;
   Settings.install({
     state, $, esc, api, toast, render, renderNav, refresh, selectModule,
-    saveViewState, moduleId, frameKey, renderDashboard, saveSharedDashboards,
+    saveViewState, moduleId, frameKey, renderDashboard, saveSharedDashboards, saveDashboardLayout,
     savePageOrder, dashboardIdFromView, selectDashboard,
     selectView, setPageVisible, dashboardPageKey, newDashboardId,
     defaultDashboardLayout, sendContext, sendSettingsContext, sendThemeContext,
@@ -941,14 +446,27 @@
       state.info = await api("/api/v1/info");
       const incompatible = incompatibleApi(state.info);
       if (incompatible) {
-        $("coreView").innerHTML = `<div class="stack"><div class="empty"><h2>This shell does not support the daemon API</h2><p>The hub serves API <b class="mono">${esc(incompatible)}</b>; this shell (v${esc(SHELL_VERSION)}) supports ${esc(SHELL_API_MIN)}–${esc(SHELL_API_MAX)}.</p><p class="small muted">Update Orqella on the hub, or install a compatible shell bundle from Settings → General → Shell.</p></div></div>`;
+        $("coreView").innerHTML = `<div class="stack"><div class="empty"><h2>This shell does not support the daemon API</h2><p>The hub serves API <b class="mono">${esc(incompatible)}</b>; this shell (v${esc(SHELL_VERSION)}) requires API ${esc(SHELL_API_MIN)}.</p><p>On the serving hub, run <code>orqella update apply</code> and <code>orqella shell update</code>, then reload.</p></div></div>`;
         $("coreView").hidden = false;
         return;
       }
+      restoreHubState();
       await loadSharedDashboards({ rerender: false });
       await refresh();
-      if (state.info?.onboarding?.completed === false) $("onboarding").hidden = false;
-      window.addEventListener("resize", () => {});
+      window.OrqellaSearch.init({ state, api, toast, openModule: openModuleOnNode, selectView,
+        selectNode: id => {
+          const target = state.nodes.find(node => node.id === id);
+          return target?.online === false ? wakeAndSelect(target) : switchNode(id);
+        } });
+      const url = new URL(location.href);
+      const requestedModule = url.searchParams.get("module");
+      if (requestedModule) {
+        url.searchParams.delete("module");
+        history.replaceState(null, "", url);
+        await openModuleOnNode({ module: requestedModule, node: "local" })
+          .catch(error => toast("Could not open module", error.message, "bad"));
+      }
+      if (state.info?.onboarding?.completed === false) showOnboarding();
       setInterval(refreshNodes, 8000);
       setInterval(() => { if (!document.hidden) void loadSharedDashboards(); }, 15000);
       document.addEventListener("visibilitychange", () => {
@@ -988,7 +506,7 @@
       const selected = nodes.find((node) => node.id === state.node);
       if (!selected || !selected.online) {
         state.node = "local";
-        localStorage.setItem("orqella.node", state.node);
+        Store.storage().setItem("orqella.node", state.node);
       }
     }
     try {
@@ -1025,7 +543,7 @@
         const selected = state.nodes.find((node) => node.id === state.node);
         if (!selected || !selected.online) {
           state.node = "local";
-          localStorage.setItem("orqella.node", state.node);
+          Store.storage().setItem("orqella.node", state.node);
           renderNodeSelect();
           await refresh();
           return;
@@ -1127,6 +645,7 @@
       return navItem(`data-mobile-module="${esc(module.id)}" data-page-key="${esc(entry.key)}" title="${esc(module.name)}"`, glyph, module.name, active, pageDragHandle(entry.key));
     }).join("");
     const utility = [
+      ["search", "⌕", "Search", false],
       ["build", "✦", "Build", state.view === "build" && !state.app],
       ["settings", "⌘", "Settings", state.view === "settings" && !state.app],
     ].map(([view, glyph, label, active]) =>
@@ -1141,6 +660,7 @@
       menu.querySelectorAll("[data-mobile-view]").forEach((button) => {
         button.onclick = () => {
           setMobileMenu(false);
+          if (button.dataset.mobileView === "search") return $("searchButton").click();
           selectView(button.dataset.mobileView);
         };
       });
@@ -1319,6 +839,7 @@
         view = "home";
       } else {
         activateDashboard(dashboardId);
+        window.OrqellaSearch.record("dashboard", dashboardId, state.node);
       }
     }
     state.view = view;
@@ -1360,6 +881,7 @@
     }
     state.module = id;
     state.modulePath = path;
+    window.OrqellaSearch.record("module", id, state.node);
     state.view = `module:${id}`;
     state.app = null;
     render();
@@ -1383,7 +905,7 @@
       if (!target?.online) return false;
     }
     state.node = nodeId;
-    localStorage.setItem("orqella.node", state.node);
+    Store.storage().setItem("orqella.node", state.node);
     state.jobs = [];
     state.jobsUpdatedAt = null;
     state.buildEditModule = null;
@@ -1663,30 +1185,69 @@
     }
   });
 
-  $("finishOnboarding").onclick = async () => {
-    try {
-      await api("/api/v1/onboarding/complete", { method: "POST", body: "{}" });
-      $("onboarding").hidden = true;
-      toast("Welcome to Orqella", "Your local dashboard is ready.", "ok");
-    } catch (error) { toast("Could not finish onboarding", error.message, "bad"); }
-  };
+  function browseApps() {
+    selectView("settings");
+    requestAnimationFrame(() => $("moduleIndexSettings")?.scrollIntoView({ block: "start" }));
+  }
 
-  $("setupAgents").onclick = async () => {
-    try {
-      await api("/api/v1/onboarding/complete", { method: "POST", body: "{}" });
-      $("onboarding").hidden = true;
-      selectView("settings");
-      state.settingsTab = "agents";
-      render();
-      saveViewState();
-    } catch (error) { toast("Could not open agent settings", error.message, "bad"); }
-  };
+  $("coreView").addEventListener("click", (event) => {
+    if (event.target.closest("[data-browse-apps]")) browseApps();
+  });
+
+  function showOnboarding() {
+    const modules = state.modules.filter((module) => module.enabled);
+    const pages = modules.filter((module) => module.has_page);
+    const harness = pages.find((module) => module.id === "agent-harness" && moduleUsable(module));
+    const canBuild = state.node === "local" && state.info.agent_available === true;
+    $("welcomeInventory").textContent = harness
+      ? "Agent Harness is installed. Open it to start a conversation or browse more apps."
+      : pages.length
+        ? "Your apps are ready in the launcher. Open one there or browse more apps."
+        : modules.some((module) => module.has_overview)
+          ? "Your modules provide cards. Open a dashboard, choose Edit and add a card, or browse apps with full pages."
+          : "Start with a ready-made app. You don’t need a coding agent or a second machine.";
+    $("openHarness").hidden = !harness;
+    $("browseApps").classList.toggle("ghost", Boolean(harness));
+    $("buildApp").hidden = !canBuild;
+    $("setupAgents").hidden = canBuild;
+    $("onboarding").hidden = false;
+    $("app").inert = true;
+    $(harness ? "openHarness" : "browseApps").focus();
+    const actions = {
+      browseApps,
+      openHarness: () => selectModule("agent-harness"),
+      buildApp: () => selectView("build"),
+      setupAgents: () => {
+        selectView("settings");
+        state.settingsTab = "agents";
+        render();
+        saveViewState();
+      },
+      finishOnboarding: () => selectView("home"),
+    };
+    const buttons = Object.keys(actions).map($);
+    for (const button of buttons) {
+      button.onclick = async () => {
+        buttons.forEach((item) => { item.disabled = true; });
+        try {
+          await api("/api/v1/onboarding/complete", { method: "POST", body: "{}" });
+          $("onboarding").hidden = true;
+          $("app").inert = false;
+          actions[button.id]();
+        } catch (error) {
+          toast("Could not finish onboarding", error.message, "bad");
+        } finally {
+          buttons.forEach((item) => { item.disabled = false; });
+        }
+      };
+    }
+  }
 
   async function applyNodeSelection(nodeId) {
     const previousModule = currentModule();
     const preserveModule = state.view.startsWith("module:") && !state.app && previousModule;
     state.node = nodeId;
-    localStorage.setItem("orqella.node", state.node);
+    Store.storage().setItem("orqella.node", state.node);
     state.jobs = [];
     state.jobsUpdatedAt = null;
     state.buildEditModule = null;
@@ -1787,7 +1348,7 @@
     }
     const previous = state.nodes.find((node) => node.id === attempt.previous && node.online);
     state.node = previous ? attempt.previous : "local";
-    localStorage.setItem("orqella.node", state.node);
+    Store.storage().setItem("orqella.node", state.node);
     renderNodeSelect();
     render();
     const machine = state.nodes.find((node) => node.id === state.node);
@@ -1976,50 +1537,6 @@
     } catch (error) { toast("Could not save permissions", error.message, "bad"); }
   };
 
-  function sessionBannerText() {
-    const error = tailnetSessionError || {};
-    switch (error.code) {
-      case "browser_control_disabled":
-        return `<b>Read-only session.</b> This hub has not enabled privileged Tailscale sessions. On the hub, set <span class="mono">[tailnet] browser_control = true</span> and restart Orqella.`;
-      case "identity_not_allowed": {
-        const login = typeof error.login === "string" && error.login ? error.login : "";
-        const who = login ? `<b>${esc(login)}</b>` : "This Tailscale user";
-        return `<b>Read-only session.</b> ${who} is not allowed to control this hub. Add that Tailscale login to <span class="mono">[tailnet] browser_users</span> on the hub.`;
-      }
-      case "tailnet_disabled":
-        return `<b>Read-only session.</b> Direct over Tailscale is not enabled on this hub. Enable it in <span class="mono">Settings → General</span>, then reload.`;
-      case "not_serve_host":
-      case "missing_serve_identity":
-      case "missing_source_address":
-        return `<b>Read-only session.</b> Open this hub through its Tailscale Serve URL, or run <span class="mono">orqella open</span> on the hub to manage this machine.`;
-      case "device_unauthorized":
-      case "identity_mismatch":
-      case "identity_unverified":
-        return `<b>Read-only session.</b> This device's Tailscale identity could not be verified. Check that Tailscale is connected, then reload.`;
-      default:
-        return `<b>Read-only session.</b> Run <span class="mono">orqella open</span> on the hub to manage this machine.`;
-    }
-  }
-
-  async function updateSessionBanner() {
-    try {
-      const response = await fetch("/__orqella/session", { cache: "no-store" });
-      const status = response.ok ? await response.json() : {};
-      $("sessionBanner").hidden = Boolean(status.privileged) || !status.authenticated;
-      const text = $("sessionBannerText");
-      if (text) {
-        text.innerHTML = sessionBannerText();
-      }
-    } catch (_) {
-      $("sessionBanner").hidden = true;
-    }
-    applySessionBannerMetrics();
-  }
-
-  window.addEventListener("focus", () => {
-    updateSessionBanner().catch(() => {});
-  });
-
   // Native shells own the pull-to-refresh gesture: the dashboard's scroll
   // surface contains cross-origin module frames, so touches that start in a
   // card never reach this document. The shell watches the gesture and renders
@@ -2099,12 +1616,15 @@
     schedule();
   }
 
-  applyRail();
-  installNativePullRefresh();
   (async () => {
-    sessionReady = await bootstrapSession();
-    window.__orqellaSessionReady = sessionReady;
-    await updateSessionBanner();
-    boot();
+    if (!(await bootstrapSession())) return showLockedShell();
+    window.__orqellaSessionReady = true;
+    window.__orqellaCheckSession = checkSessionExpiry;
+    $("sessionBanner").hidden = true;
+    $("app").hidden = false;
+    applyRail();
+    installNativePullRefresh();
+    window.addEventListener("focus", () => checkSessionExpiry().catch(() => {}));
+    await boot();
   })();
 })();

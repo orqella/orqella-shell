@@ -6,21 +6,26 @@
   <meta name="color-scheme" content="dark light">
   <title>Orqella</title>
   <link rel="icon" type="image/png" href="/assets/logo.png">
-  <link rel="stylesheet" href="/assets/styles.css?v=20261129-2">
+  <link rel="stylesheet" href="/assets/styles.css?v=20261213-1">
   <link rel="stylesheet" href="/assets/ecosystem.css?v=20261209-2">
   <link rel="stylesheet" href="/assets/theme.css" id="themeStylesheet">
 </head>
 <body>
-  <style>
-    .session-banner{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:8px 14px;background:var(--amber,#8a5a00);color:var(--bg,#fff);font:13px/1.4 var(--font-sans,system-ui);}
-    .session-banner input{min-width:220px;padding:5px 8px;border-radius:6px;border:1px solid rgba(0,0,0,.35);}
-    .session-banner button{padding:5px 10px;border-radius:6px;border:1px solid rgba(0,0,0,.35);background:rgba(255,255,255,.15);color:inherit;cursor:pointer;}
-    .session-banner[hidden]{display:none;}
-  </style>
-  <div class="session-banner" id="sessionBanner" hidden>
-    <span id="sessionBannerText"><b>Read-only session.</b> Open this hub through Tailscale or run <span class="mono">orqella open</span> on the hub to manage this machine.</span>
-  </div>
-  <div class="app" id="app">
+  <main class="onboarding" id="sessionBanner">
+    <div class="onboarding-box" aria-live="polite">
+      <img class="brand-mark" src="/assets/logo.png" alt="" width="44" height="44">
+      <p class="eyebrow">Orqella</p>
+      <h1 id="sessionTitle">Checking access…</h1>
+      <p class="lede" id="sessionBannerText"></p>
+      <div class="row wrap" id="sessionActions" hidden>
+        <code class="mono" id="unlockCommand" hidden>orqella open</code>
+        <button class="button" id="copyUnlock" hidden>Copy command</button>
+        <button class="button ghost" id="retryUnlock">Try again</button>
+        <button class="button ghost" id="disconnectLocked" hidden>Disconnect</button>
+      </div>
+    </div>
+  </main>
+  <div class="app" id="app" hidden>
     <aside class="rail">
       <a class="brand" href="#" data-view="home" aria-label="Orqella home">
         <img class="brand-mark" src="/assets/logo.png" alt="" width="24" height="24" aria-hidden="true">
@@ -60,20 +65,23 @@
   <div class="mobile-menu" id="mobileMenu" hidden></div>
   <div class="machine-menu" id="nodeMenu" role="listbox" aria-label="Machines" hidden></div>
 
-  <div class="onboarding" id="onboarding" hidden>
+  <div class="onboarding" id="onboarding" role="dialog" aria-modal="true" aria-labelledby="welcomeTitle" hidden>
     <div class="onboarding-box">
       <img class="brand-mark" src="/assets/logo.png" alt="" width="44" height="44" aria-hidden="true">
-      <p class="eyebrow">Welcome</p>
-      <h1>Your machines,<br>one calm surface.</h1>
-      <p class="lede">Orqella is running on this machine. Add a page with your coding agent, connect another computer, or just start with the live system view.</p>
-      <div class="onboarding-steps">
-        <div><b>01</b><span>Local by default</span><small>One loopback port. No account.</small></div>
-        <div><b>02</b><span>Your coding agent</span><small>Settings → Agents connects OpenCode, Claude Code, Codex, or Gemini. Install OpenCode there if needed.</small></div>
-        <div><b>03</b><span>Build with it</span><small>Describe a page and let your agent make it.</small></div>
-        <div><b>04</b><span>Remote access</span><small>Install Tailscale on this computer, then enable Direct in Settings → General.</small></div>
+      <h1 id="welcomeTitle">Welcome to Orqella</h1>
+      <p class="lede" id="welcomeInventory"></p>
+      <div class="row wrap welcome-actions">
+        <button class="button" id="openHarness" hidden>Open Agent Harness</button>
+        <button class="button" id="browseApps">Browse apps</button>
+        <button class="button ghost" id="buildApp" hidden>Build an app</button>
+        <button class="button ghost" id="setupAgents">Set up agents</button>
+        <button class="button ghost" id="finishOnboarding">Enter Orqella</button>
       </div>
-      <div class="row wrap" style="margin-top:12px"><button class="button" id="finishOnboarding">Enter Orqella</button><button class="button ghost" id="setupAgents">Set up agents</button></div>
-      <p class="small muted" style="margin-top:12px">You can add machines and change permissions later.</p>
+      <div class="onboarding-steps">
+        <div><b>01</b><span>Install an app</span><small>Browse the module catalog and review permissions. No coding agent needed.</small></div>
+        <div><b>02</b><span>Arrange your cards</span><small>Open a dashboard and choose Edit to add or move cards.</small></div>
+        <div><b>03</b><span>Build your own</span><small>Connect a coding agent in Settings → Agents, then describe an app in Build.</small></div>
+      </div>
     </div>
   </div>
 
@@ -106,14 +114,23 @@
   </div>
 
   <div class="toast-stack" id="toasts" aria-live="polite"></div>
-  <script src="/assets/js/store.js?v=20261129-1"></script>
+  <div id="dashboardSync" class="card" role="status" style="position:fixed;bottom:1rem;right:1rem;max-width:90vw;z-index:100" hidden></div>
+  <script src="/assets/js/store.js?v=20261213-2"></script>
+  <script src="/assets/js/sync.js?v=20261213-2"></script>
+  <script src="/assets/js/persistence.js?v=20261213-1"></script>
+  <script src="/assets/js/session.js?v=20261213-1"></script>
+  <script src="/assets/js/dialogs.js?v=20261213-2"></script>
   <script src="/assets/js/module-origins.js?v=20261208-2"></script>
   <script src="/assets/js/frames.js?v=20261203-1"></script>
-  <script src="/assets/js/dashboard.js?v=20261129-1"></script>
-  <script src="/assets/js/ecosystem.js?v=20261209-2"></script>
-  <script src="/assets/js/settings.js?v=20261129-1"></script>
-  <script src="/assets/js/build.js?v=20261122-1"></script>
-  <script src="/assets/js/api.js?v=20261206-1"></script>
-  <script src="/assets/app.js?v=20261206-1"></script>
+  <script src="/assets/js/dashboard.js?v=20261213-2"></script>
+  <script src="/assets/js/ecosystem.js?v=20261213-1"></script>
+  <script src="/assets/js/recipes.js?v=20261213-1"></script>
+  <script src="/assets/js/history.js?v=20261213-1"></script>
+  <script src="/assets/js/search.js?v=20261213-1"></script>
+  <script src="/assets/js/fleet.js?v=20261213-1"></script>
+  <script src="/assets/js/settings.js?v=20261213-2"></script>
+  <script src="/assets/js/build.js?v=20261213-2"></script>
+  <script src="/assets/js/api.js?v=20261213-1"></script>
+  <script src="/assets/app.js?v=20261213-1"></script>
 </body>
 </html>

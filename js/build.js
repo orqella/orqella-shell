@@ -20,6 +20,26 @@
     return job.status === "succeeded" || job.status === "failed" || job.status === "interrupted";
   }
 
+  function workshopOptions(job) {
+    if (job.installed || !job.workspace || !["failed", "interrupted"].includes(job.status)) return "";
+    const latest = job.installed_path;
+    const compare = latest
+      ? `<p>Compare these folders in your editor on ${esc(currentNode().name)}. Ignore <code>.git</code> and runtime <code>data/</code>.</p>
+         <p>Installed: <code>${esc(latest)}</code></p>`
+      : `<p>No installed folder available for comparison on ${esc(currentNode().name)}.</p>`;
+    const edit = latest && job.kind === "edit" && state.modules.some((module) => module.id === job.module_id)
+      ? `<button type="button" class="button ghost small-button" data-edit-latest="${esc(job.id)}">Start edit on latest</button>`
+      : "";
+    const save = job.kind === "module" && job.can_recover
+      ? "To save as new, set an unused ID in the workshop’s module.toml, check the files and select Recover result."
+      : "To save as new, copy the source without .git or private instructions, set an unused ID in module.toml and run orqella module check . in that folder.";
+    return `<details class="small" style="overflow-wrap:anywhere">
+      <summary>${latest ? "Compare changes · " : ""}Keep workshop</summary>
+      ${compare}<p>Workshop: <code>${esc(job.workspace)}</code></p>
+      <p>Copy the workshop before removing this session or clearing history. ${save}</p>${edit}
+    </details>`;
+  }
+
   function jobsUpdatedText() {
     if (!state.jobsUpdatedAt) return "";
     const time = state.jobsUpdatedAt.toLocaleTimeString([], {
@@ -63,7 +83,7 @@
       ? `<div class="modal" id="moduleEditModal" role="presentation">
         <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="moduleEditTitle">
           <div class="row spread"><div><p class="eyebrow">Module edit</p><h2 id="moduleEditTitle">${esc(editModule.name)}</h2></div><button class="icon-button" id="closeModuleEdit" aria-label="Close">×</button></div>
-          <p class="small muted" style="margin-top:8px">Describe the change. The agent works on a copy, then Orqella validates and installs it. Module data and permissions are preserved.</p>
+          <p class="small muted" style="margin-top:8px">The agent works on a fresh copy. Orqella installs the edit only if the original source is unchanged. You may need to review new permissions.</p>
           <textarea class="field" id="moduleEditPrompt" rows="5" placeholder="Describe what to change or add…" style="margin-top:14px"></textarea>
           <div class="row wrap" style="margin-top:12px"><button class="button ghost" id="cancelModuleEdit">Cancel</button><button class="button" id="startModuleEdit">Ask agent</button><span class="small muted" id="moduleEditStatus"></span></div>
         </div>
@@ -204,19 +224,56 @@
         const remove = isFinished(job)
           ? `<button type="button" class="button ghost small-button" data-remove-job="${esc(job.id)}" data-remove-label="${esc(label)}">Remove</button>`
           : "";
-        const recover = job.status === "interrupted"
+        const recover = job.can_recover && !job.installed
           ? `<button type="button" class="button small-button" data-recover-job="${esc(job.id)}" data-recover-label="${esc(label)}">Recover result</button>`
           : "";
+        const attention = job.installed && job.status === "failed";
+        const log = job.module_id && attention
+          ? `<button type="button" class="button ghost small-button" data-job-log="${esc(job.module_id)}">Show sidecar log</button>`
+          : "";
         const recovered = job.recovered ? `<span class="chip">recovered</span>` : "";
-        const errorColor = job.status === "interrupted" ? "var(--amber)" : "var(--red)";
-        return `<article class="job"><div class="job-head"><div class="row wrap"><span class="chip ${job.status === "succeeded" ? "ok" : job.status === "failed" ? "bad" : "warn"}">${esc(job.status)}</span>${recovered}<b>${esc(label)}</b>${job.session_id ? `<button type="button" class="button ghost small-button" data-open-job="${esc(job.id)}">Open session</button>` : ""}${recover}${remove}</div><span class="small muted mono">${esc(job.id.slice(0, 8))}</span></div><p class="prompt">${esc(job.prompt)}</p>${job.error ? `<p class="small" style="color:${errorColor}">${esc(job.error)}</p>` : ""}</article>`;
+        const errorColor = job.status === "interrupted" || attention ? "var(--amber)" : "var(--red)";
+        const status = attention ? "Installed · needs attention" : job.status;
+        return `<article class="job"><div class="job-head"><div class="row wrap"><span class="chip ${job.status === "succeeded" ? "ok" : job.status === "failed" && !attention ? "bad" : "warn"}">${esc(status)}</span>${recovered}<b>${esc(label)}</b>${job.session_id ? `<button type="button" class="button ghost small-button" data-open-job="${esc(job.id)}">Open session</button>` : ""}${recover}${log}${remove}</div><span class="small muted mono">${esc(job.id.slice(0, 8))}</span></div>
+          <p class="prompt">${esc(job.prompt)}</p>${job.error ? `<p class="small" style="color:${errorColor}">${esc(job.error)}</p>` : ""}
+          ${workshopOptions(job)}${log ? `<pre class="build-log" hidden></pre>` : ""}</article>`;
       }).join("") : `<div class="empty">No build sessions yet.</div>`;
+      list.querySelectorAll("[data-edit-latest]").forEach((button) => {
+        button.onclick = () => {
+          const job = state.jobs.find((entry) => entry.id === button.dataset.editLatest);
+          if (!job || state.node !== node) return;
+          state.buildEditModule = job.module_id;
+          renderBuild();
+          if ($("moduleEditPrompt")) $("moduleEditPrompt").value = job.prompt;
+        };
+      });
+      list.querySelectorAll("[data-job-log]").forEach((button) => {
+        button.onclick = async () => {
+          const panel = button.closest(".job").querySelector(".build-log");
+          if (!panel.hidden) {
+            panel.hidden = true;
+            button.textContent = "Show sidecar log";
+            return;
+          }
+          button.disabled = true;
+          try {
+            const data = await api(`/api/v1/nodes/${encodeURIComponent(node)}/modules/${encodeURIComponent(button.dataset.jobLog)}/log`);
+            panel.textContent = data.text || "No sidecar log yet.";
+            panel.hidden = false;
+            panel.scrollTop = panel.scrollHeight;
+            button.textContent = "Hide sidecar log";
+          } catch (error) {
+            toast("Could not read sidecar log", error.message, "bad");
+          } finally { button.disabled = false; }
+        };
+      });
       list.querySelectorAll("[data-open-job]").forEach((button) => {
         button.onclick = async () => {
           button.disabled = true;
           try {
             const result = await api(buildApi(node, `/${encodeURIComponent(button.dataset.openJob)}/open`));
             if (!(await openConversationPayload(result.open))) throw new Error(result.open_error || "No conversation viewer is configured.");
+            window.OrqellaSearch.record("build", button.dataset.openJob, node);
           } catch (error) {
             toast("Could not open session", error.message, "bad");
           } finally {
@@ -247,7 +304,7 @@
         button.onclick = async () => {
           const targetNode = state.node;
           const label = button.dataset.recoverLabel || "this build session";
-          if (!confirm(`Recover “${label}”? Orqella will validate the workshop copy and install its module, replacing the installed copy and keeping a backup. Make sure the agent session has finished writing to it.`)) return;
+          if (!confirm(`Recover “${label}”? New modules require an unused ID. Edits require the original installed source to be unchanged. Make sure the agent has finished and you have reviewed the workshop files.`)) return;
           button.disabled = true;
           button.textContent = "Recovering…";
           try {
@@ -257,7 +314,9 @@
               button.disabled = false;
               button.textContent = "Recover result";
             }
-            toast("Could not recover build result", error.message, "bad");
+            if (state.node === targetNode && state.view === "build") await pollJobs();
+            const installed = state.node === targetNode && state.jobs?.find((job) => job.id === button.dataset.recoverJob)?.installed;
+            toast(installed ? "Installed · needs attention" : "Could not recover build result", error.message, "bad");
             return;
           }
           if (state.node === targetNode && state.view === "build") {

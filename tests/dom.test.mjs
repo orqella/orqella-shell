@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { readFile, mkdir, mkdtemp, writeFile, rm } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { tmpdir } from "node:os";
+import { setTimeout as delay } from "node:timers/promises";
 import { extname, join, normalize } from "node:path";
 import test from "node:test";
 
@@ -55,6 +59,11 @@ const MIME = {
 function staticServer() {
   return createServer(async (req, res) => {
     const path = new URL(req.url, "http://localhost").pathname;
+    if (path === "/__orqella/session") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ privileged: true }));
+      return;
+    }
     let file;
     if (path === "/" || path === "/index.html") file = join(ROOT, "index.html");
     else if (path.startsWith("/assets/")) file = join(ROOT, path.slice("/assets/".length));
@@ -95,7 +104,7 @@ const info = (origin) => ({
   name: "Orqella",
   version: "0.1.0",
   commit: "test",
-  api_version: "1",
+  api_version: "1.1",
   node: { id: "local", name: "test", dashboard: true, origin },
   capabilities: ["system", "modules"],
   onboarding: { completed: true },
@@ -308,9 +317,12 @@ async function withPage(fn, {
     if (path === "/api/v1/ecosystem/pins") {
       if (route.request().method() === "PUT") {
         const body = route.request().postDataJSON();
-        pinsStore = body?.pins && typeof body.pins === "object" ? body.pins : {};
+        for (const [key, value] of Object.entries(body.changes)) {
+          if (value === null) delete pinsStore[key];
+          else pinsStore[key] = value;
+        }
       }
-      return route.fulfill({ json: { pins: pinsStore } });
+      return route.fulfill({ json: { pins: pinsStore, patch: true } });
     }
     if (path === "/api/v1/modules") return route.fulfill({ json: modules });
     if (path === "/api/v1/nodes") return route.fulfill({ json: nodeList });
@@ -499,10 +511,96 @@ async function withPage(fn, {
   }
 }
 
+test("two verified browsers merge stale edits against an isolated real daemon",
+  { skip: domSkip || !process.env.ORQELLA_TEST_DAEMON }, async (t) => {
+    const home = await mkdtemp(join(tmpdir(), "orqella-sync-"));
+    await mkdir(join(home, "config"));
+    await writeFile(join(home, "config/config.toml"),
+      "[tailnet]\nenabled=false\n[shell]\nauto_check=false\n[onboarding]\ncompleted=true\n");
+    const socket = createServer();
+    socket.listen(0, "127.0.0.1");
+    await once(socket, "listening");
+    const port = socket.address().port;
+    await new Promise(resolve => socket.close(resolve));
+    const origin = `http://127.0.0.1:${port}`;
+    const env = { ...process.env, ORQELLA_HOME: home, ORQELLA_WEB_DIR: ROOT };
+    if (process.env.ORQELLA_TEST_EMBEDDED) delete env.ORQELLA_WEB_DIR;
+    const browser = await launchBrowser();
+    const daemon = spawn(process.env.ORQELLA_TEST_DAEMON, ["serve", "--port", String(port)], { env });
+    t.after(async () => {
+      await browser.close();
+      if (daemon.exitCode === null && daemon.kill()) await once(daemon, "exit");
+      await rm(home, { recursive: true, force: true });
+    });
+    for (let i = 0; i < 100; i++) {
+      if (daemon.exitCode !== null) assert.fail(`daemon exited ${daemon.exitCode}`);
+      if (await fetch(`${origin}/healthz`).then(r => r.ok, () => false)) break;
+      await delay(50);
+    }
+    const token = (await readFile(join(home, "data/bootstrap.token"), "utf8")).trim();
+    const clients = [];
+    for (const name of ["Studio", "Lab"]) {
+      const page = await browser.newPage();
+      page.setDefaultTimeout(8000);
+      await page.route("**/module-index*", route => route.fulfill({ json: { modules: [] } }));
+      await page.goto(origin);
+      await page.waitForSelector("#unlockCommand");
+      assert.equal((await page.request.get(`${origin}/api/v1/dashboards`)).status(), 401);
+      await page.goto(`${origin}/?start#orqella_bootstrap=${token}`);
+      await page.click("[data-view='settings']");
+      await page.click("[data-settings-tab='dashboards']");
+      await page.fill("#newDashboardName", name);
+      clients.push(page);
+    }
+    const writes = [];
+    for (const page of clients) {
+      page.on("response", r => {
+        if (r.url().endsWith("/api/v1/dashboards") && r.request().method() === "PUT") writes.push(r.status());
+      });
+      await page.click("#createDashboard");
+      await page.locator("#toasts", { hasText: "Dashboard created" }).waitFor();
+    }
+    assert.ok(writes.includes(409), "the stale client must rebase");
+    for (const page of clients) {
+      await page.reload();
+      for (const name of ["Studio", "Lab"]) {
+        await page.locator("[data-dashboard]", { hasText: name }).waitFor();
+      }
+    }
+    await clients[0].click("#searchButton");
+    await clients[0].waitForSelector("#destinationSearch[open]");
+    await clients[0].locator("#destinationSearch [data-destination]", { hasText: "Last used" }).first().waitFor();
+    const recent = await (await clients[0].request.get(`${origin}/api/v1/recents`)).json();
+    assert.equal(recent.recent.length, 2);
+    assert.ok(recent.recent.every(item => item.kind === "dashboard" && item.node === "local"));
+    await clients[0].keyboard.press("Escape");
+
+    // The daemon committed the first write, but the response never reached
+    // the client. Retrying must not create a second dashboard or overwrite B.
+    const page = clients[0];
+    await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='dashboards']");
+    await page.fill("#newDashboardName", "Workshop");
+    await page.route("**/api/v1/dashboards", async route => {
+      if (route.request().method() !== "PUT") return route.continue();
+      const saved = await route.fetch();
+      if (!saved.ok()) return route.fulfill({ response: saved });
+      await route.fulfill({ status: 503, json: { error: "Lost response" } });
+    });
+    await page.click("#createDashboard");
+    await page.locator("#dashboardSync", { hasText: "Lost response" }).waitFor();
+    assert.doesNotMatch(await page.locator("#toasts").innerText(), /Dashboard created/);
+    await page.unroute("**/api/v1/dashboards");
+    await page.reload();
+    await page.locator("[data-dashboard]", { hasText: "Workshop" }).waitFor();
+    const result = await (await page.request.get(`${origin}/api/v1/dashboards`)).json();
+    assert.deepEqual(result.dashboards.map(d => d.name), ["Dashboard", "Studio", "Lab", "Workshop"]);
+  });
+
 test("shell boots and renders the ecosystem home", { skip: domSkip }, async () => {
   await withPage(async (page, errors) => {
     await page.waitForSelector("#ecosystem");
-    await page.waitForSelector(".machine");
+    await page.waitForSelector("[data-browse-apps]");
     assert.equal(await page.locator("#railNode").textContent(), "test");
     assert.equal(await page.locator("[data-dashboard]").count(), 0);
     assert.deepEqual(errors, []);
@@ -697,6 +795,21 @@ test("ecosystem keeps the mobile host layout", { skip: domSkip }, async () => {
   });
 });
 
+test("search pins a machine-specific app before Home is visited", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.click("#searchButton");
+    const pin = page.locator('[data-destination="module:local:demo-page"] [aria-pressed]');
+    const saved = page.waitForResponse(r => r.url().endsWith("/ecosystem/pins") && r.request().method() === "PUT");
+    await pin.click();
+    const result = await (await saved).json();
+    assert.ok(result.pins["local\u0000demo-page"]);
+    await page.keyboard.press("Escape");
+    await page.click("[data-view='home']");
+    await page.locator("#ecoPinned .app-name", { hasText: "Demo page" }).waitFor();
+    assert.deepEqual(errors, []);
+  }, { modules: [demoModule, demoPage] });
+});
+
 test("ecosystem pins survive a new origin through the daemon", { skip: domSkip }, async () => {
   await withPage(async (page, errors) => {
     await page.waitForSelector("#ecosystem");
@@ -789,6 +902,222 @@ test("settings tabs render and switch", { skip: domSkip }, async () => {
     await page.click("[data-settings-tab='modules']");
     await page.waitForSelector("[data-settings-tab='modules'].active");
     assert.deepEqual(errors, []);
+  });
+});
+
+test("permission dialog wraps Tab and returns focus on Escape or Cancel", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='modules']");
+    const review = page.locator("[data-review='demo']");
+    await review.press("Enter");
+    await page.waitForSelector("#closePermissions:focus");
+    await page.keyboard.press("Shift+Tab");
+    assert.equal(await page.locator("#grantPermissions:focus").count(), 1);
+    await page.keyboard.press("Tab");
+    assert.equal(await page.locator("#closePermissions:focus").count(), 1);
+    await page.keyboard.press("Tab");
+    assert.equal(await page.locator("[data-permission='storage']:focus").count(), 1);
+    await page.keyboard.press("Escape");
+    await page.waitForSelector("[data-review='demo']:focus");
+    assert.equal(await page.locator("#permissionModal").isVisible(), false);
+    await page.keyboard.press("Enter");
+    await page.click("#cancelPermissions");
+    await page.waitForSelector("[data-review='demo']:focus");
+    assert.deepEqual(errors, []);
+  }, { modules: [{ ...demoModule, permissions: ["storage"], pending_permissions: ["storage"] }] });
+});
+
+test("ecosystem dialog returns focus to the redrawn machine row", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.locator("[data-machine-overlay='local']").press("Enter");
+    await page.waitForSelector("#ecoOverlayClose:focus");
+    await page.keyboard.press("Escape");
+    await page.waitForSelector("[data-machine-overlay='local']:focus");
+    assert.equal(await page.locator("#ecoOverlay").isVisible(), false);
+    assert.deepEqual(errors, []);
+  }, { modules: [demoPage], dashboardHome: false, viewport: { width: 280, height: 600 } });
+});
+
+test("module edit dialog restores the matching Edit button after Build redraws", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.click("[data-view='build']");
+    await page.locator("[data-edit-module='demo-page']").press("Enter");
+    await page.waitForSelector("#moduleEditPrompt:focus");
+    await page.keyboard.press("Escape");
+    await page.waitForSelector("[data-edit-module='demo-page']:focus");
+    assert.equal(await page.locator("#moduleEditModal").count(), 0);
+    assert.deepEqual(errors, []);
+  }, { modules: [demoModule, demoPage] });
+});
+
+test("wake dialog traps focus on Cancel and Escape cancels the wake", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.waitForSelector("#overviewEditToggle");
+    await page.locator("#nodeButton").press("Enter");
+    await page.keyboard.press("ArrowDown");
+    await page.waitForSelector("[data-node-id='asleep']:focus");
+    await page.keyboard.press("Enter");
+    await page.waitForSelector("#cancelWake:focus");
+    await page.keyboard.press("Tab");
+    assert.equal(await page.locator("#cancelWake:focus").count(), 1);
+    await page.keyboard.press("Escape");
+    await page.waitForSelector("#nodeButton:focus");
+    assert.equal(await page.locator("#wakeModal").isVisible(), false);
+    assert.equal(await page.locator("#nodeButton").isEnabled(), true);
+    assert.deepEqual(errors, []);
+  }, { nodes: [
+    { id: "local", name: "test", online: true, local: true },
+    { id: "asleep", name: "Asleep", online: false, wake: true },
+  ] });
+});
+
+test("Escape in the folder picker preserves the dashboard editor underneath", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.locator("#overviewEditToggle").press("Enter");
+    await page.waitForSelector(".overview-drag-handle:focus");
+    await page.evaluate(() => { document.getElementById("pickDirModal").hidden = false; });
+    await page.waitForSelector("#closePickDir:focus");
+    await page.keyboard.press("Shift+Tab");
+    assert.equal(await page.locator("#pickDirChoose:focus").count(), 1);
+    await page.keyboard.press("Escape");
+    await page.waitForSelector(".overview-drag-handle:focus");
+    assert.equal(await page.locator("#pickDirModal").isVisible(), false);
+    await page.keyboard.press("Escape");
+    await page.waitForSelector("#overviewEditToggle:focus");
+    assert.deepEqual(errors, []);
+  });
+});
+
+// Exercise settings after session verification, including on a manual reload.
+async function withSettingsPage(fn, options = {}) {
+  await withPage(async (page, errors) => {
+    await page.route("**/__orqella/session", (route) => route.fulfill({ json: { privileged: true } }));
+    await page.reload();
+    await fn(page, errors);
+  }, options);
+}
+
+test("Direct requires a confirmed Serve entry and stays retryable after setup errors", { skip: domSkip }, async () => {
+  await withSettingsPage(async (page, errors) => {
+    let status = { enabled: false };
+    let attempts = 0;
+    await page.route("**/api/v1/tailnet", (route) => route.fulfill({ json: status }));
+    await page.route("**/api/v1/tailnet/enable", (route) => {
+      attempts++;
+      status = {
+        enabled: true, running: true, serve_configured: attempts >= 3,
+        error: attempts === 1 ? "Port in use" : null,
+      };
+      return route.fulfill({ json: status });
+    });
+    await page.click("[data-view='settings']");
+    await page.click("#tailnetToggle");
+    await page.waitForSelector("#tailnetRepair");
+    assert.match(await page.locator("#tailnetError").textContent(), /Port in use/);
+    await page.click("[data-settings-tab='agents']");
+    await page.click("[data-settings-tab='general']");
+    await page.click("#tailnetRepair");
+    await page.waitForFunction(() => document.querySelector("#tailnetError")?.textContent.includes("not ready"));
+    assert.equal(await page.locator("#toasts .toast.ok").count(), 0);
+    assert.doesNotMatch(await page.locator("#tailnetStatusLine").textContent(), /Serving/);
+    await page.click("#tailnetRepair");
+    await page.waitForFunction(() => document.querySelector("#tailnetStatusLine")?.textContent.includes("Serving"));
+    assert.equal(await page.locator("#tailnetRepair").isVisible(), false);
+    assert.equal(await page.locator("#tailnetError").isVisible(), false);
+    assert.equal(attempts, 3);
+    assert.deepEqual(errors, []);
+  });
+});
+
+test("fleet shell results survive navigation and reload; retries target only unconfirmed machines", { skip: domSkip }, async () => {
+  await withSettingsPage(async (page, errors) => {
+    const calls = [];
+    page.on("dialog", (dialog) => dialog.accept());
+    await page.route(/\/api\/v1\/shell\/apply(?:\/[^/]+)?$/, (route) => {
+      const path = new URL(route.request().url()).pathname;
+      calls.push(path);
+      if (path.endsWith("/apply")) return route.fulfill({ json: {
+        local: { ok: true, node: "local", shell: { version: "0.2.0" } },
+        peers: [
+          { id: "a", name: "Alpha", ok: true, result: { ok: true, shell: { version: "0.2.1" } } },
+          { id: "b", name: "Beta", ok: false, result: { ok: false, error: "Disk full" } },
+        ],
+      } });
+      if (path.endsWith("/b") && calls.length === 2) return route.fulfill({ status: 503, json: { error: "Offline" } });
+      return route.fulfill({ json: { ok: true, shell: { version: "0.2.2" } } });
+    });
+    await page.click("[data-view='settings']");
+    await page.click("#shellUpdateFleet");
+    await page.waitForSelector("#shellRetry");
+    assert.match(await page.locator("[data-shell-result='local']").textContent(), /0\.2\.0/);
+    assert.match(await page.locator("[data-shell-result='a']").textContent(), /0\.2\.1/);
+    assert.match(await page.locator("[data-shell-result='b']").textContent(), /Disk full/);
+    assert.match(await page.locator("[data-shell-result='c']").textContent(), /missing/);
+    await page.click("[data-settings-tab='agents']");
+    await page.click("[data-settings-tab='general']");
+    await page.click("#shellRetry");
+    await page.waitForFunction(() => document.querySelector("[data-shell-result='c']")?.textContent.includes("0.2.2"));
+    assert.match(await page.locator("[data-shell-result='b']").textContent(), /Offline/);
+    await page.click("#shellReload");
+    await page.waitForSelector("[data-view='settings']");
+    await page.click("[data-view='settings']");
+    await page.click("#shellRetry");
+    await page.waitForFunction(() => document.querySelector("[data-shell-result='b']")?.textContent.includes("0.2.2"));
+    assert.equal(await page.locator("#shellRetry").isVisible(), false);
+    assert.equal(await page.locator("#shellResults .chip.ok").count(), 4);
+    assert.deepEqual(calls, ["", "/b", "/c", "/b"].map((suffix) => `/api/v1/shell/apply${suffix}`));
+    assert.deepEqual(errors, []);
+  }, { nodes: [
+    { id: "local", name: "test", local: true, online: true },
+    { id: "a", name: "Alpha", online: true },
+    { id: "b", name: "Beta", online: true },
+    { id: "c", name: "Gamma", online: false },
+  ] });
+});
+
+test("General distinguishes device, serving hub and selected machine; hub errors allow retry", { skip: domSkip }, async () => {
+  await withSettingsPage(async (page, errors) => {
+    let saves = 0;
+    await page.route("**/api/v1/config/agent", (route) => route.fulfill({ json: ++saves === 1
+      ? { ok: false, error: "Cannot save configuration" }
+      : { ok: true, agent: { ...route.request().postDataJSON(), preset: "custom" } },
+    }));
+    await page.evaluate(() => {
+      window.OrqellaNative.backgroundKeepAlive = false;
+      window.OrqellaNative.setBackgroundKeepAlive = () => {};
+      window.OrqellaNative.disconnect = () => { window.disconnected = true; };
+    });
+    await page.route("**/api/v1/shell/check", (route) => route.fulfill({ json: { ok: false, error: "Signature unavailable" } }));
+    await page.click("[data-view='settings']");
+    assert.match(await page.locator("#themeSettings").textContent(), /Serving hub: test/);
+    assert.match(await page.locator("#moduleIndexSettings").textContent(), /Selected machine: Peer/);
+    const mobile = await page.locator("#mobileSettings").textContent();
+    assert.match(mobile, /This device/);
+    assert.match(mobile, /iOS uses background location/);
+    assert.doesNotMatch(mobile, /SSH|tunnel|journal/i);
+    await page.click("#disconnectTunnel");
+    assert.equal(await page.evaluate(() => window.disconnected), true);
+    await page.click("#shellCheck");
+    await page.waitForSelector("#shellError");
+    assert.match(await page.locator("#shellError").textContent(), /Signature unavailable/);
+    assert.equal(await page.locator("#shellCheck").isEnabled(), true);
+    await page.click("[data-settings-tab='agents']");
+    assert.match(await page.locator("#settingsPanel").textContent(), /Serving hub: test/);
+    await page.fill("#agentCommand", "my-custom-command");
+    await page.click("#saveAgent");
+    await page.waitForFunction(() => document.querySelector("#agentSaveStatus")?.textContent.includes("Cannot save"));
+    assert.equal(await page.locator("#agentCommand").inputValue(), "my-custom-command");
+    await page.click("#saveAgent");
+    await page.waitForFunction(() => document.querySelector("#agentSaveStatus")?.textContent === "Saved");
+    assert.equal(saves, 2);
+    await page.click("[data-open-install]");
+    await page.waitForSelector("#nodeMenu:not([hidden])");
+    assert.deepEqual(errors, []);
+  }, {
+    nativeBridge: true,
+    localStorage: { "orqella.node": "peer" },
+    nodes: [{ id: "local", name: "test", local: true, online: true }, { id: "peer", name: "Peer", online: true }],
   });
 });
 
@@ -958,6 +1287,28 @@ test("creating a dashboard from settings persists it locally and in the daemon",
   }, { dashboardHome: false, dashboards: false });
 });
 
+test("a failed dashboard create is retained and retried on reload", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    let failed = false;
+    await page.route("**/api/v1/dashboards", route => {
+      if (failed || route.request().method() !== "PUT") return route.fallback();
+      failed = true;
+      return route.fulfill({ status: 503, json: { error: "Temporary failure" } });
+    });
+    await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='dashboards']");
+    await page.fill("#newDashboardName", "Studio");
+    await page.click("#createDashboard");
+    await page.locator("#dashboardSync", { hasText: "Temporary failure" }).waitFor();
+    assert.doesNotMatch(await page.locator("#toasts").innerText(), /Dashboard created/);
+    await page.reload();
+    await page.locator("[data-dashboard]", { hasText: "Studio" }).waitFor();
+    const saved = await page.evaluate(async () => (await fetch("/api/v1/dashboards")).json());
+    assert.equal(saved.dashboards.filter(d => d.name === "Studio").length, 1);
+    assert.deepEqual(errors, []);
+  });
+});
+
 test("pre-sync local dashboards merge into the daemon once", { skip: domSkip }, async () => {
   await withPage(async (page, errors) => {
     await page.locator("[data-dashboard]", { hasText: "Legacy" }).waitFor();
@@ -1014,6 +1365,89 @@ test("build view renders the prompt form", { skip: domSkip }, async () => {
     await page.waitForSelector("#startBuild");
     assert.deepEqual(errors, []);
   });
+});
+
+test("keyboard moves and resizes a desktop card without losing the focused grip", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.locator("#overviewEditToggle").press("Enter");
+    const move = "[data-overview-card='demo'] .overview-drag-handle";
+    await page.waitForSelector(`${move}:focus`);
+    assert.match(await page.locator("#overviewEditHint").textContent(), /arrow keys/i);
+    await page.keyboard.press("ArrowRight");
+    assert.equal(await page.locator(`${move}:focus`).count(), 1);
+    await page.keyboard.press("Tab");
+    assert.equal(await page.locator("[data-overview-resize='demo']:focus").count(), 1);
+    await page.keyboard.press("ArrowRight"); // Already against the right edge.
+    await page.keyboard.press("ArrowLeft");
+    await page.keyboard.press("ArrowDown");
+    assert.equal(await page.locator("[data-overview-resize='demo']:focus").count(), 1);
+    const desktop = await page.evaluate(() =>
+      JSON.parse(localStorage.getItem("orqella.dashboards.v1")).dashboards[0].layout.profiles.desktop);
+    assert.deepEqual(desktop.positions.demo, { x: 2, y: 0 });
+    assert.deepEqual(desktop.positions.second, { x: 0, y: 0 });
+    assert.deepEqual(desktop.order, ["second", "demo"]);
+    assert.deepEqual(desktop.sizes.demo, { width: 1, height: 3 });
+    assert.deepEqual(errors, []);
+  }, { modules: [demoModule, { ...demoModule, id: "second", name: "Second" }] });
+});
+
+test("keyboard height changes preserve authored width on a folded grid", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.locator("#overviewEditToggle").press("Enter");
+    await page.fill("#overviewEditColumns", "12");
+    await page.keyboard.press("Enter");
+    const columns = Number(await page.locator(".overview-grid").getAttribute("data-overview-columns"));
+    assert.ok(columns > 0 && columns < 12);
+    await page.locator("[data-overview-resize='demo']").press("ArrowDown");
+    const size = await page.evaluate(() =>
+      JSON.parse(localStorage.getItem("orqella.dashboards.v1")).dashboards[0].layout.profiles.desktop.sizes.demo);
+    assert.deepEqual(size, { width: demoModule.overview_width, height: demoModule.overview_height + 1 });
+    assert.deepEqual(errors, []);
+  }, { viewport: { width: 720, height: 900 } });
+});
+
+test("keyboard edits the mobile order and height independently of desktop", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.locator("#overviewEditToggle").press("Enter");
+    await page.waitForSelector("[data-overview-card='demo'] .overview-drag-handle:focus");
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("ArrowUp");
+    assert.equal(await page.locator("[data-overview-resize='demo']:focus").count(), 1);
+    const profiles = await page.evaluate(() =>
+      JSON.parse(localStorage.getItem("orqella.dashboards.v1")).dashboards[0].layout.profiles);
+    assert.deepEqual(profiles.mobile.order, ["second", "demo"]);
+    assert.deepEqual(profiles.mobile.sizes.demo, { height: 1 });
+    assert.deepEqual(profiles.desktop.order, []);
+    assert.deepEqual(profiles.desktop.sizes, {});
+    assert.deepEqual(errors, []);
+  }, {
+    modules: [demoModule, { ...demoModule, id: "second", name: "Second" }],
+    viewport: { width: 600, height: 900 },
+  });
+});
+
+test("keyboard reorders focused page buttons in the rail and mobile menu only while editing", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.waitForSelector("#overviewEditToggle");
+    const rail = "#moduleNav [data-page-key='demo-page']";
+    await page.locator(rail).press("Shift+ArrowUp");
+    assert.equal(await page.locator("#moduleNav [data-page-key]").first().getAttribute("data-page-key"), "dashboard:dashboard-home");
+    await page.locator("#overviewEditToggle").press("Enter");
+    assert.match(await page.locator("#overviewEditHint").textContent(), /Shift\+Up\/Down/);
+    await page.locator(rail).press("Shift+ArrowUp");
+    assert.equal(await page.locator(`${rail}:focus`).count(), 1);
+    assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem("orqella.page.order"))),
+      ["demo-page", "dashboard:dashboard-home"]);
+    await page.setViewportSize({ width: 600, height: 900 });
+    await page.locator("#mobileMenuButton").press("Enter");
+    const mobile = "#mobileMenu [data-page-key='demo-page']";
+    await page.locator(mobile).press("Shift+ArrowDown");
+    assert.equal(await page.locator(`${mobile}:focus`).count(), 1);
+    assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem("orqella.page.order"))),
+      ["dashboard:dashboard-home", "demo-page"]);
+    assert.deepEqual(errors, []);
+  }, { modules: [demoModule, demoPage] });
 });
 
 test("overview edit mode toggles with a rendered card", { skip: domSkip }, async () => {

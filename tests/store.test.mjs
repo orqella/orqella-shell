@@ -19,6 +19,20 @@ function load() {
 
 const entries = (Store) => JSON.parse(JSON.stringify(Store.pendingLayoutEntries()));
 
+test("switching hubs on a reused origin never replays another hub's edits", () => {
+  const { Store } = load();
+  Store.markPendingLayout("legacy", "mobile");
+  Store.useHub("first");
+  Store.markPendingLayout("studio", "desktop", 13);
+  Store.useHub("second");
+  assert.deepEqual(entries(Store), []);
+  Store.markPendingLayout("studio", "desktop", 2);
+  Store.useHub("first");
+  assert.deepEqual(entries(Store), [
+    { id: "legacy", profile: "mobile" }, { id: "studio", profile: "desktop", revision: 13 },
+  ]);
+});
+
 test("a pending layout is durable until it is acknowledged", () => {
   const { Store, values } = load();
   Store.markPendingLayout("overview", "desktop");
