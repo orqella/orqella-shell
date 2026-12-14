@@ -6,7 +6,6 @@
   const dialogs = [
     { id: "ecoOverlay", cancel: "ecoOverlayClose" },
     { id: "onboarding", cancel: "finishOnboarding", initial: "welcomeTitle" },
-    { id: "moduleEditModal", cancel: "cancelModuleEdit", initial: "moduleEditPrompt" },
     { id: "permissionModal", cancel: "cancelPermissions" },
     { id: "wakeModal", cancel: "cancelWake" },
     { id: "pickDirModal", cancel: "pickDirCancel" },
@@ -27,9 +26,9 @@
   }
 
   function restoreFocus(opener, id) {
-    // Build and Ecosystem redraw the opener on both open and close.
+    // A redraw can replace the opener while the dialog is open.
     if (opener && !opener.isConnected) {
-      for (const attr of ["data-edit-module", "data-machine-overlay", "data-review"]) {
+      for (const attr of ["data-machine-overlay", "data-review"]) {
         if (!opener.hasAttribute(attr)) continue;
         const key = opener.getAttribute(attr);
         opener = [...document.querySelectorAll(`[${attr}]`)]
@@ -87,8 +86,7 @@
     }
   }, true);
 
-  // Static dialogs toggle hidden, while Build inserts/removes its entire
-  // dialog. Also re-establish focus if a live list replaces the focused row.
+  // Re-establish focus if a live list replaces the focused row.
   new MutationObserver(syncDialogs).observe(document.body, {
     subtree: true, childList: true, attributeFilter: ["hidden", "disabled"],
   });

@@ -49,32 +49,15 @@
     return recentEntries(await shell.read(RECENTS, { signal, cache: "no-store" }));
   }
 
-  // Build renders the list asynchronously in state.jobs order. Some jobs have
-  // no associated conversation or action buttons, so target the article itself.
-  function focusBuild(item) {
+  async function focusBuild(item) {
     const { state, toast } = shell;
-    const list = document.getElementById("jobList");
-    if (!list) return;
-    const observer = new MutationObserver(finish);
-    const timer = setTimeout(finish, 15000);
-    function finish() {
-      clearTimeout(timer);
-      observer.disconnect();
-      if (!list.isConnected || state.node !== item.node || state.view !== "build") return;
-      const index = state.jobs.findIndex((job) => job.id === item.id);
-      const row = list.querySelectorAll(".job")[index];
-      if (!row) {
-        toast("Build session unavailable", "Refresh sessions to check again.", "bad");
-        return;
-      }
-      row.tabIndex = -1;
-      row.setAttribute("aria-label", item.name);
-      row.focus({ preventScroll: true });
-      row.scrollIntoView({ block: "center" });
-      record("build", item.id, item.node);
+    const found = await global.OrqellaBuild.focusJob(item.id);
+    if (state.node !== item.node || state.view !== "build") return;
+    if (!found) {
+      toast("Build session unavailable", "Refresh sessions to check again.", "bad");
+      return;
     }
-    if (list.childElementCount) finish();
-    else observer.observe(list, { childList: true });
+    record("build", item.id, item.node);
   }
 
   async function open(item) {

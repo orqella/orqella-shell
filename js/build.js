@@ -1,362 +1,748 @@
 (function (global) {
   "use strict";
 
-  let state;
-  let $;
-  let esc;
-  let api;
-  let read;
-  let toast;
-  let refresh;
-  let currentNode;
-  let buildApi;
-  let moduleIconUrl;
-  let openConversationPayload;
-  let pollGeneration = 0;
+  // Keep private work orders in this shell session, never in shared recents.
+  const machines = new Map();
+  const examples = [
+    ["Focus timer", "Dashboard card", "Make a 25-minute focus timer with Start, Pause and Reset. Keep it local, with no backend or network access."],
+    ["Disk space", "Dashboard card", "Show free space on each disk. Highlight disks with less than 10% remaining. Use the host metrics API."],
+    ["Daily notes", "Page and card", "Make a daily journal with search and a dashboard card showing today’s note. Keep entries on this machine."],
+  ];
+  const phases = { queued: "Queued", agent: "Agent working", validate: "Validating", install: "Installing", backend: "Starting backend" };
+  const presets = { opencode: "OpenCode", codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI", custom: "Custom agent" };
+  let shell, state, $, esc, view, viewer;
 
   function install(ctx) {
-    ({ state, $, esc, api, read, toast, refresh, currentNode, buildApi, moduleIconUrl, openConversationPayload } = ctx);
+    shell = ctx;
+    ({ state, $, esc } = ctx);
     document.addEventListener("visibilitychange", () => {
+      if (!current(view)) return;
       if (document.hidden) clearTimeout(state.buildPollTimer);
-      else if (state.view === "build" && !state.app && $("jobList")) void pollJobs();
+      else void poll(view, true);
     });
   }
 
-  function isFinished(job) {
-    return job.status === "succeeded" || job.status === "failed" || job.status === "interrupted";
-  }
-
-  function workshopOptions(job) {
-    if (job.installed || !job.workspace || !["failed", "interrupted"].includes(job.status)) return "";
-    const latest = job.installed_path;
-    const compare = latest
-      ? `<p>Compare these folders in your editor on ${esc(currentNode().name)}. Ignore <code>.git</code> and runtime <code>data/</code>.</p>
-         <p>Installed: <code>${esc(latest)}</code></p>`
-      : `<p>No installed folder available for comparison on ${esc(currentNode().name)}.</p>`;
-    const edit = latest && job.kind === "edit" && state.modules.some((module) => module.id === job.module_id)
-      ? `<button type="button" class="button ghost small-button" data-edit-latest="${esc(job.id)}">Start edit on latest</button>`
-      : "";
-    const save = job.kind === "module" && job.can_recover
-      ? "To save as new, set an unused ID in the workshop’s module.toml, check the files and select Recover result."
-      : "To save as new, copy the source without .git or private instructions, set an unused ID in module.toml and run orqella module check . in that folder.";
-    return `<details class="small" style="overflow-wrap:anywhere">
-      <summary>${latest ? "Compare changes · " : ""}Keep workshop</summary>
-      ${compare}<p>Workshop: <code>${esc(job.workspace)}</code></p>
-      <p>Copy the workshop before removing this session or clearing history. ${save}</p>${edit}
-    </details>`;
-  }
-
-  function jobsUpdatedText() {
-    if (!state.jobsUpdatedAt) return "";
-    const time = state.jobsUpdatedAt.toLocaleTimeString([], {
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
+  function model(node) {
+    if (!machines.has(node)) machines.set(node, {
+      target: null, repair: null, drafts: new Map(), selected: null, busy: false,
     });
-    return `Updated ${time}`;
+    return machines.get(node);
   }
 
-  function updateJobsToolbar() {
-    const jobs = Array.isArray(state.jobs) ? state.jobs : [];
-    const finished = jobs.filter(isFinished).length;
-    const clear = $("clearFinished");
-    if (clear) {
-      clear.disabled = finished === 0;
-      clear.textContent = finished ? `Clear finished (${finished})` : "Clear finished";
-    }
-    const updated = $("jobsUpdated");
-    if (updated) updated.textContent = jobsUpdatedText();
+  function current(v) {
+    return v && v === view && v.node === state.node && state.view === "build" && !state.app && v.root.isConnected;
+  }
+
+  function unmount() {
+    clearTimeout(state.buildPollTimer);
+    if (view) clearInterval(view.clock);
+    view = null;
+  }
+
+  function returning() {
+    return viewer?.node === state.node && ((viewer.module && state.module === viewer.module && state.modulePath === viewer.path)
+      || (viewer.mount && state.app?.mount === viewer.mount));
+  }
+
+  function updateReturnLink() {
+    const button = document.querySelector('#utilityNav [data-view="build"]');
+    if (!button) return;
+    const back = returning();
+    button.title = back ? "Back to build" : "Build";
+    button.querySelector(".nav-label").textContent = button.title;
+    button.querySelector(".nav-glyph").textContent = back ? "←" : "✦";
+  }
+
+  function edit(id) {
+    if (!state.modules.some(m => m.id === id)) return;
+    Object.assign(model(state.node), { target: id, repair: null });
+    shell.selectView("build");
+    $("buildPrompt")?.focus();
+  }
+
+  function draft(v) {
+    const { drafts, repair, target } = v.model;
+    const key = repair ? `repair:${repair.id}` : target === null ? "new" : `edit:${target}`;
+    if (!drafts.has(key)) drafts.set(key, { text: "", layout: "", review: false });
+    return drafts.get(key);
   }
 
   function renderBuild() {
+    unmount();
+    const node = state.node;
     const root = $("coreView");
-    const nodeName = currentNode().name;
-    const needsAgent = state.node === "local" && state.info?.config?.agent?.command === "";
-    const modules = [...state.modules].sort((a, b) => a.name.localeCompare(b.name));
-    const editModule = state.buildEditModule
-      ? modules.find((module) => module.id === state.buildEditModule)
-      : null;
-    const moduleRows = modules.map((module) => {
-      const icon = moduleIconUrl(module)
-        ? `<img src="${esc(moduleIconUrl(module))}" alt="">`
-        : "◇";
-      return `<div class="build-module-row">
-        <span class="overview-glyph">${icon}</span>
-        <div class="build-module-copy"><b>${esc(module.name)}</b><small>${esc(module.version)} · ${esc(module.id)}${module.enabled ? "" : " · disabled"}</small></div>
-        <button type="button" class="button ghost small-button" data-edit-module="${esc(module.id)}" ${needsAgent ? "disabled" : ""}>Edit</button>
-      </div>`;
-    }).join("");
-    const editPanel = editModule
-      ? `<div class="modal" id="moduleEditModal" role="presentation">
-        <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="moduleEditTitle">
-          <div class="row spread"><div><p class="eyebrow">Module edit</p><h2 id="moduleEditTitle">${esc(editModule.name)}</h2></div><button class="icon-button" id="closeModuleEdit" aria-label="Close">×</button></div>
-          <p class="small muted" style="margin-top:8px">The agent works on a fresh copy. Orqella installs the edit only if the original source is unchanged. You may need to review new permissions.</p>
-          <textarea class="field" id="moduleEditPrompt" rows="5" placeholder="Describe what to change or add…" style="margin-top:14px"></textarea>
-          <div class="row wrap" style="margin-top:12px"><button class="button ghost" id="cancelModuleEdit">Cancel</button><button class="button" id="startModuleEdit">Ask agent</button><span class="small muted" id="moduleEditStatus"></span></div>
+    root.innerHTML = `<div class="build-workspace">
+      <div class="row spread wrap build-head"><h1>Build</h1><div class="row wrap"><b>${esc(shell.currentNode().name)}</b><span class="muted">/</span><span id="buildAgent"></span></div></div>
+      <button class="button ghost build-jump" id="buildJump" type="button">Build sessions ↓</button>
+      <div class="build-columns">
+        <div class="build-main">
+          <section class="card flat build-form">
+            <div class="build-modes" role="group" aria-label="Build mode">
+              <button id="buildNew">New module</button><button id="buildEdit">Edit existing</button>
+            </div>
+            <div id="buildSetup" hidden></div>
+            <div id="buildPicker" hidden>
+              <div class="row spread"><b id="buildTarget"></b><button id="buildChange" class="button ghost small-button">Change</button></div>
+              <div id="buildChoices">
+                <input class="field" type="search" id="buildFind" placeholder="Find an installed module…" aria-label="Find an installed module">
+                <div id="buildModules"></div>
+              </div>
+            </div>
+            <div id="buildRepair" class="small" hidden></div>
+            <label class="build-question" id="buildQuestion" for="buildPrompt"></label>
+            <textarea class="field" id="buildPrompt" rows="3"></textarea>
+            <div class="row wrap" id="buildExamples">${examples.map(([label], i) =>
+              `<button class="button ghost small-button" data-example="${i}">${label}</button>`).join("")}</div>
+            <div class="row wrap spread build-controls">
+              <select class="field" id="buildLayout" aria-label="Requested layout">
+                <option value="">Let agent decide</option><option>Dashboard card</option><option>Full page</option><option>Page and card</option>
+              </select>
+              <label class="small"><input type="checkbox" id="buildReview"> Review before install</label>
+              <button class="button" id="startBuild" disabled>Start build</button>
+            </div>
+            <p class="small muted" id="buildPolicy"></p>
+            <label class="small muted" id="buildFollowLabel"><input type="checkbox" id="buildFollow"> Open conversation automatically</label>
+            <p id="buildFeedback" class="small" role="status"></p>
+          </section>
+          <div id="buildResult" tabindex="-1" aria-label="Build details"></div>
         </div>
-      </div>`
-      : "";
-    root.innerHTML = `<div class="stack">
-      <article class="card flat"><div class="row spread"><h2>Build a new page</h2><span class="small muted">${esc(nodeName)}</span></div>
-        ${needsAgent ? `<p class="lede">Choose a coding agent to turn a description into an app. You can also install ready-made apps without AI.</p>
-          <div class="row wrap"><button class="button" data-setup-agent>Choose agent</button><button class="button ghost" data-browse-apps>Browse apps</button></div>` : ""}
-        <div ${needsAgent ? "hidden" : ""}><textarea class="field" id="buildPrompt" placeholder="Describe the page you want to build." style="margin-top:12px"></textarea><div class="row" style="margin-top:10px"><button class="button" id="startBuild">Start build</button></div></div></article>
-      <article class="card flat"><div class="row spread"><h2>Existing modules</h2><span class="small muted">${modules.length} on ${esc(nodeName)}</span></div><div class="build-module-list">${moduleRows || `<div class="empty small">No modules installed on ${esc(nodeName)}.</div>`}</div></article>
-      <article class="card flat">
-        <div class="row spread wrap">
-          <div><p class="eyebrow">History</p><h2>Build sessions</h2><p class="small muted" style="margin-top:4px">Auto-refreshes while a build runs. Finished sessions stay here until you remove them.</p></div>
-          <div class="row wrap">
-            <span class="small muted" id="jobsUpdated">${esc(jobsUpdatedText())}</span>
-            <button class="button ghost small-button" type="button" id="clearFinished" disabled>Clear finished</button>
-            <button class="button ghost small-button" type="button" id="refreshJobs" title="Reload installed modules and build sessions">Refresh sessions</button>
-          </div>
-        </div>
-        <div class="stack-sm" id="jobList" style="margin-top:12px"></div>
-      </article>${editPanel}
+        <aside class="build-sessions" aria-label="Build sessions">
+          <div class="row spread"><h2>Build sessions</h2><button id="refreshJobs" class="button ghost small-button" title="Refresh sessions and installed modules">Refresh</button></div>
+          <input id="jobSearch" class="field" type="search" placeholder="Search modules and prompts" aria-label="Search build sessions">
+          <p class="small muted" role="status" id="jobsNotice"></p>
+          <div id="jobList"></div>
+          <button id="clearFinished" class="button ghost small-button" hidden></button>
+        </aside>
+      </div>
     </div>`;
-    updateJobsToolbar();
-    $("startBuild").onclick = async () => {
-      const field = $("buildPrompt");
-      const button = $("startBuild");
-      const prompt = field.value.trim();
-      if (!prompt) return;
-      button.disabled = true;
-      try {
-        const node = state.node;
-        const result = await api(buildApi(node), { method: "POST", body: JSON.stringify({ prompt }) });
-        if (state.node !== node || !field.isConnected) return;
-        if (field.value.trim() === prompt) field.value = "";
-        void pollJobs();
-        if (result?.open && await openConversationPayload(result.open)) {
-          toast("Build started", "Opened the agent session.", "ok");
-        } else {
-          toast("Build started", "You can leave this page; the job keeps running.", "ok");
-        }
-      } catch (error) { toast("Could not start build", error.message, "bad"); }
-      finally { button.disabled = false; }
+    const v = view = { node, root: root.firstElementChild, model: model(node), jobs: [], generation: 0,
+      ready: false, options: null, pendingOpen: null, inventoryDirty: true };
+    viewer = null;
+    updateReturnLink();
+    $("buildNew").onclick = () => choose(v, null);
+    $("buildEdit").onclick = () => choose(v, "");
+    $("buildChange").onclick = () => choose(v, "");
+    $("buildFind").oninput = () => renderPicker(v);
+    $("buildFind").onkeydown = e => {
+      if (e.key === "Enter") $("buildModules").querySelector("button")?.click();
     };
-    root.querySelectorAll("[data-edit-module]").forEach((button) => {
-      button.onclick = () => {
-        state.buildEditModule = button.dataset.editModule;
-        renderBuild();
-      };
-    });
-    if (editModule) {
-      const close = () => {
-        state.buildEditModule = null;
-        renderBuild();
-      };
-      $("closeModuleEdit").onclick = close;
-      $("cancelModuleEdit").onclick = close;
-      let editBackdropPress = false;
-      $("moduleEditModal").addEventListener("pointerdown", (event) => {
-        editBackdropPress = event.target === $("moduleEditModal");
-      });
-      $("moduleEditModal").addEventListener("pointercancel", () => {
-        editBackdropPress = false;
-      });
-      $("moduleEditModal").addEventListener("click", (event) => {
-        const shouldClose = editBackdropPress && event.target === $("moduleEditModal");
-        editBackdropPress = false;
-        if (shouldClose) close();
-      });
-      $("startModuleEdit").onclick = async () => {
-        const prompt = $("moduleEditPrompt").value.trim();
-        if (!prompt) return;
-        const button = $("startModuleEdit");
-        const status = $("moduleEditStatus");
-        button.disabled = true;
-        status.textContent = "Starting…";
-        try {
-          const node = state.node;
-          const result = await api(buildApi(node), { method: "POST", body: JSON.stringify({ module_id: editModule.id, prompt }) });
-          if (state.node !== node || !button.isConnected) return;
-          state.buildEditModule = null;
-          renderBuild();
-          if (result?.open && await openConversationPayload(result.open)) {
-            toast("Module edit started", "Opened the agent session.", "ok");
-          } else {
-            toast("Module edit started", editModule.name, "ok");
-          }
-        } catch (error) {
-          button.disabled = false;
-          status.textContent = error.message;
-          toast("Could not start module edit", error.message, "bad");
-        }
-      };
-      setTimeout(() => $("moduleEditPrompt")?.focus(), 30);
-    }
-    $("refreshJobs").onclick = async () => {
-      const button = $("refreshJobs");
-      button.disabled = true;
-      button.textContent = "Refreshing…";
-      try {
-        await refresh();
-        toast("Build view refreshed", "Installed modules and build sessions were reloaded.", "ok");
-      } catch (error) {
-        if (button.isConnected) {
-          button.disabled = false;
-          button.textContent = "Refresh sessions";
-        }
-        toast("Could not refresh the build view", error.message, "bad");
+    $("buildPrompt").oninput = () => { draft(v).text = $("buildPrompt").value; controls(v); };
+    $("buildPrompt").onkeydown = e => {
+      if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.isComposing) {
+        e.preventDefault();
+        $("startBuild").click();
       }
     };
-    $("clearFinished").onclick = async () => {
-      const node = state.node;
-      const finished = (Array.isArray(state.jobs) ? state.jobs : []).filter(isFinished).length;
-      if (!finished) return;
-      const noun = finished === 1 ? "session" : "sessions";
-      if (!confirm(`Remove ${finished} finished build ${noun}? Their workshop copies are deleted; installed modules are not affected.`)) return;
-      const button = $("clearFinished");
-      button.disabled = true;
-      try {
-        await api(buildApi(node), { method: "DELETE" });
-      } catch (error) {
-        if (button.isConnected) button.disabled = false;
-        toast("Could not clear finished builds", error.message, "bad");
+    $("buildExamples").onclick = e => {
+      const button = e.target.closest("[data-example]");
+      if (!button) return;
+      const d = draft(v);
+      if (d.text.trim() && !examples.some(ex => ex[2] === d.text) && !confirm("Replace this draft with the example?")) return;
+      [, d.layout, d.text] = examples[Number(button.dataset.example)];
+      compose(v);
+      $("buildPrompt").focus();
+    };
+    $("buildLayout").onchange = () => { draft(v).layout = $("buildLayout").value; };
+    $("buildReview").onchange = () => { draft(v).review = $("buildReview").checked; controls(v); };
+    try { $("buildFollow").checked = global.OrqellaStore.storage().getItem("orqella.build.follow") === "1"; } catch {}
+    $("buildFollow").onchange = () => {
+      if (!$("buildFollow").checked) v.pendingOpen = null;
+      try { global.OrqellaStore.storage().setItem("orqella.build.follow", $("buildFollow").checked ? "1" : "0"); } catch {}
+    };
+    $("startBuild").onclick = () => start(v);
+    $("jobSearch").oninput = () => sessions(v);
+    $("jobList").onclick = e => {
+      const row = e.target.closest("[data-job]");
+      if (!row) return;
+      selectJob(v, row.dataset.job);
+      global.OrqellaSearch.record("build", row.dataset.job, node);
+      $("buildResult").focus({ preventScroll: true });
+      $("buildResult").scrollIntoView({ block: "nearest" });
+    };
+    $("buildJump").onclick = () => {
+      $("jobSearch").focus({ preventScroll: true });
+      $("jobSearch").scrollIntoView({ block: "start" });
+    };
+    $("refreshJobs").onclick = () => { void options(v); void poll(v, true); };
+    $("clearFinished").onclick = () => remove(v);
+    compose(v);
+    void options(v);
+    v.first = poll(v);
+    v.clock = setInterval(() => { if (current(v) && !document.hidden) times(v); }, 1000);
+  }
+
+  function choose(v, target, repair = null, text = "") {
+    Object.assign(v.model, { target, repair });
+    const d = draft(v);
+    if (text && (!d.text || d.text === text || confirm("Replace the saved draft with this request?"))) {
+      d.text = text;
+      d.layout = "";
+    }
+    if (repair?.progress?.review) d.review = true;
+    $("buildFeedback").textContent = "";
+    $("buildFind").value = "";
+    compose(v);
+    $(target === "" ? "buildFind" : "buildPrompt").focus();
+  }
+
+  function renderPicker(v) {
+    const id = v.model.target;
+    $("buildPicker").hidden = id === null;
+    if (id === null) return;
+    const module = state.modules.find(m => m.id === id);
+    $("buildTarget").textContent = module ? `${module.name} · ${module.version}${module.enabled ? "" : " · disabled"}` : id ? `${id} · unavailable` : "";
+    $("buildChange").hidden = !id;
+    $("buildChoices").hidden = Boolean(id);
+    if (id) return;
+    const q = $("buildFind").value.toLowerCase().trim();
+    const modules = state.modules.filter(m => `${m.name} ${m.id}`.toLowerCase().includes(q)).sort((a,b) => a.name.localeCompare(b.name));
+    const list = $("buildModules");
+    const focused = list.contains(document.activeElement) && document.activeElement.dataset.editModule;
+    list.innerHTML = modules.map(m => {
+      const icon = shell.moduleIconUrl(m);
+      return `<button data-edit-module="${esc(m.id)}">${icon ? `<img alt="" src="${esc(icon)}">` : "◇"}<b>${esc(m.name)}</b><small>${esc(m.version)}${m.enabled ? "" : " · disabled"}</small></button>`;
+    }).join("") || `<p class="small muted">${esc(state.modulesError || (q ? "No matching modules." : "No installed modules."))}</p>`;
+    if (focused) [...list.children].find(el => el.dataset.editModule === focused)?.focus({ preventScroll: true });
+    list.onclick = e => {
+      const button = e.target.closest("[data-edit-module]");
+      if (button) choose(v, button.dataset.editModule);
+    };
+  }
+
+  function compose(v) {
+    const { target, repair } = v.model;
+    const d = draft(v);
+    const editing = target !== null;
+    $("buildNew").setAttribute("aria-pressed", String(!editing));
+    $("buildEdit").setAttribute("aria-pressed", String(editing));
+    renderPicker(v);
+    $("buildRepair").hidden = !repair;
+    $("buildRepair").textContent = repair ? `Using a copy of workshop ${repair.id.slice(0,8)}. Select a mode above to start fresh.` : "";
+    $("buildQuestion").textContent = repair ? "What should the agent fix?" : editing ? "What should change?" : "What would you like to build?";
+    $("buildPrompt").disabled = target === "";
+    $("buildPrompt").placeholder = target === "" ? "Select a module above to start an edit." :
+      editing || repair ? "Describe the change and what to keep." : "Describe what it should show, how it should work, and anything to avoid.";
+    $("buildPrompt").value = d.text;
+    $("buildLayout").value = d.layout;
+    $("buildExamples").hidden = $("buildLayout").hidden = editing || Boolean(repair);
+    controls(v);
+  }
+
+  async function options(v) {
+    const request = v.optionsRequest = {};
+    let info;
+    try {
+      const result = await shell.read(shell.buildApi(v.node, "/workshop"), { cache: "no-store" });
+      if (result?.protocol === 1) info = result;
+    } catch { /* Pre-workshop API 1.1 hubs still support automatic builds. */ }
+    if (!current(v) || request !== v.optionsRequest) return;
+    v.options = info;
+    v.ready = true;
+    controls(v);
+    result(v);
+  }
+
+  function controls(v) {
+    const { target, busy, repair } = v.model;
+    const d = draft(v);
+    const local = v.node === "local";
+    const legacy = local && state.info?.config?.agent;
+    const agent = v.options?.agent || legacy?.preset;
+    const missing = v.options ? !v.options.configured : legacy?.command === "";
+    const unavailable = !missing && (v.options ? !v.options.available : local && state.info?.agent_available === false);
+    $("buildAgent").textContent = missing ? "No build agent" : `${presets[agent] || agent || (local ? "Build agent" : "Machine default")}${unavailable ? " · not found" : ""}`;
+    const setup = $("buildSetup");
+    setup.hidden = !missing && !unavailable;
+    if (!setup.hidden && !setup.childElementCount) setup.innerHTML = `<p>${local ? "Choose an available coding agent to build modules." : `Configure a build agent in Settings → Agents on ${esc(shell.currentNode().name)}.`}</p>
+      <div class="row wrap">${local ? '<button class="button" data-setup-agent>Choose agent</button>' : ""}<button class="button ghost" data-browse-apps>Browse apps</button></div>`;
+    $("buildReview").checked = d.review;
+    $("buildReview").disabled = target === "" || (!v.options && !d.review);
+    $("buildFollowLabel").hidden = v.options?.viewer === false;
+    const policy = d.review ? "Review the proposed files before installing." : target === null
+      ? "Valid modules install automatically." : "Valid edits replace installed code only if the original is unchanged.";
+    $("buildPolicy").textContent = `${policy} Sensitive permissions require approval.${v.ready && !v.options ? " Update the hub and target for source review and workshop fixes." : ""}`;
+    const button = $("startBuild");
+    button.textContent = busy ? "Starting…" : repair ? "Start fix" : target === null ? "Start build" : "Start edit";
+    button.disabled = !v.ready || busy || missing || unavailable || !d.text.trim() || (!v.options && (d.review || repair))
+      || (target !== null && !state.modules.some(m => m.id === target));
+  }
+
+  async function start(v) {
+    const d = draft(v);
+    const { target, repair } = v.model;
+    const prompt = d.text.trim() + (d.layout ? `\n\nRequested layout: ${d.layout}.` : "");
+    const body = { prompt, module_id: target };
+    if (v.options) Object.assign(body, { action: "start", review: d.review, from_job: repair?.id });
+    else if (d.review || repair) return;
+    const original = { ...d };
+    v.model.busy = true;
+    controls(v);
+    $("buildFeedback").textContent = "Preparing workshop…";
+    try {
+      const response = await shell.api(shell.buildApi(v.node, v.options ? "/workshop" : ""), { method: "POST", body: JSON.stringify(body) });
+      if (!response?.job?.id) throw new Error("Start not confirmed. Refresh sessions before retrying.");
+      if (d.text === original.text && d.layout === original.layout && d.review === original.review) {
+        Object.assign(d, { text: "", layout: "", review: false });
+      }
+      v.model.selected = response.job.id;
+      global.OrqellaSearch.record("build", response.job.id, v.node);
+      if (!current(v)) {
+        if (current(view) && view.model === v.model) {
+          if (draft(view) === d) compose(view);
+          void poll(view, true);
+        }
         return;
       }
-      if (state.node === node && state.view === "build") {
-        try { await pollJobs({ throwOnError: true }); } catch {}
+      if (draft(v) === d && !d.text) {
+        v.model.repair = null;
+        compose(v);
       }
-      toast("Finished builds cleared", `${finished} ${noun} removed.`, "ok");
-    };
-    pollJobs();
-  }
-
-  async function pollJobs(options = {}) {
-    const node = state.node;
-    const list = $("jobList");
-    if (!list) return;
-    const generation = ++pollGeneration;
-    const current = () => state.node === node && generation === pollGeneration && list.isConnected;
-    clearTimeout(state.buildPollTimer);
-    try {
-      const jobs = await read(buildApi(node));
-      if (!current()) return;
-      state.jobs = Array.isArray(jobs) ? jobs : [];
-      state.jobsUpdatedAt = new Date();
-      updateJobsToolbar();
-      list.innerHTML = state.jobs.length ? state.jobs.map((job) => {
-        const name = state.modules.find((module) => module.id === job.module_id)?.name || job.module_id || "module";
-        const label = job.kind === "edit" ? `Edit ${name}` : name;
-        const remove = isFinished(job)
-          ? `<button type="button" class="button ghost small-button" data-remove-job="${esc(job.id)}" data-remove-label="${esc(label)}">Remove</button>`
-          : "";
-        const recover = job.can_recover && !job.installed
-          ? `<button type="button" class="button small-button" data-recover-job="${esc(job.id)}" data-recover-label="${esc(label)}">Recover result</button>`
-          : "";
-        const attention = job.installed && job.status === "failed";
-        const log = job.module_id && attention
-          ? `<button type="button" class="button ghost small-button" data-job-log="${esc(job.module_id)}">Show sidecar log</button>`
-          : "";
-        const recovered = job.recovered ? `<span class="chip">recovered</span>` : "";
-        const errorColor = job.status === "interrupted" || attention ? "var(--amber)" : "var(--red)";
-        const status = attention ? "Installed · needs attention" : job.status;
-        return `<article class="job"><div class="job-head"><div class="row wrap"><span class="chip ${job.status === "succeeded" ? "ok" : job.status === "failed" && !attention ? "bad" : "warn"}">${esc(status)}</span>${recovered}<b>${esc(label)}</b>${job.session_id ? `<button type="button" class="button ghost small-button" data-open-job="${esc(job.id)}">Open session</button>` : ""}${recover}${log}${remove}</div><span class="small muted mono">${esc(job.id.slice(0, 8))}</span></div>
-          <p class="prompt">${esc(job.prompt)}</p>${job.error ? `<p class="small" style="color:${errorColor}">${esc(job.error)}</p>` : ""}
-          ${workshopOptions(job)}${log ? `<pre class="build-log" hidden></pre>` : ""}</article>`;
-      }).join("") : `<div class="empty">No build sessions yet.</div>`;
-      list.querySelectorAll("[data-edit-latest]").forEach((button) => {
-        button.onclick = () => {
-          const job = state.jobs.find((entry) => entry.id === button.dataset.editLatest);
-          if (!job || state.node !== node) return;
-          state.buildEditModule = job.module_id;
-          renderBuild();
-          if ($("moduleEditPrompt")) $("moduleEditPrompt").value = job.prompt;
-        };
-      });
-      list.querySelectorAll("[data-job-log]").forEach((button) => {
-        button.onclick = async () => {
-          const panel = button.closest(".job").querySelector(".build-log");
-          if (!panel.hidden) {
-            panel.hidden = true;
-            button.textContent = "Show sidecar log";
-            return;
-          }
-          button.disabled = true;
-          try {
-            const data = await api(`/api/v1/nodes/${encodeURIComponent(node)}/modules/${encodeURIComponent(button.dataset.jobLog)}/log`);
-            panel.textContent = data.text || "No sidecar log yet.";
-            panel.hidden = false;
-            panel.scrollTop = panel.scrollHeight;
-            button.textContent = "Hide sidecar log";
-          } catch (error) {
-            toast("Could not read sidecar log", error.message, "bad");
-          } finally { button.disabled = false; }
-        };
-      });
-      list.querySelectorAll("[data-open-job]").forEach((button) => {
-        button.onclick = async () => {
-          button.disabled = true;
-          try {
-            const result = await read(buildApi(node, `/${encodeURIComponent(button.dataset.openJob)}/open`));
-            if (state.node !== node || !list.isConnected) return;
-            if (!(await openConversationPayload(result.open))) throw new Error(result.open_error || "No conversation viewer is configured.");
-            window.OrqellaSearch.record("build", button.dataset.openJob, node);
-          } catch (error) {
-            toast("Could not open session", error.message, "bad");
-          } finally {
-            button.disabled = false;
-          }
-        };
-      });
-      list.querySelectorAll("[data-remove-job]").forEach((button) => {
-        button.onclick = async () => {
-          const targetNode = state.node;
-          const label = button.dataset.removeLabel || "this build session";
-          if (!confirm(`Remove “${label}”? Its workshop copy is deleted; the installed module is not affected.`)) return;
-          button.disabled = true;
-          try {
-            await api(buildApi(targetNode, `/${encodeURIComponent(button.dataset.removeJob)}`), { method: "DELETE" });
-          } catch (error) {
-            if (button.isConnected) button.disabled = false;
-            toast("Could not remove build session", error.message, "bad");
-            return;
-          }
-          if (state.node === targetNode && state.view === "build") {
-            try { await pollJobs({ throwOnError: true }); } catch {}
-          }
-          toast("Build session removed", label, "ok");
-        };
-      });
-      list.querySelectorAll("[data-recover-job]").forEach((button) => {
-        button.onclick = async () => {
-          const targetNode = state.node;
-          const label = button.dataset.recoverLabel || "this build session";
-          if (!confirm(`Recover “${label}”? New modules require an unused ID. Edits require the original installed source to be unchanged. Make sure the agent has finished and you have reviewed the workshop files.`)) return;
-          button.disabled = true;
-          button.textContent = "Recovering…";
-          try {
-            await api(buildApi(targetNode, `/${encodeURIComponent(button.dataset.recoverJob)}/recover`), { method: "POST" });
-          } catch (error) {
-            if (button.isConnected) {
-              button.disabled = false;
-              button.textContent = "Recover result";
-            }
-            if (state.node === targetNode && state.view === "build") await pollJobs();
-            const installed = state.node === targetNode && state.jobs?.find((job) => job.id === button.dataset.recoverJob)?.installed;
-            toast(installed ? "Installed · needs attention" : "Could not recover build result", error.message, "bad");
-            return;
-          }
-          if (state.node === targetNode && state.view === "build") {
-            try { await refresh(); } catch {}
-          }
-          toast("Build result recovered", label, "ok");
-        };
-      });
-      if (!document.hidden && state.jobs.some(job => job.status === "queued" || job.status === "running")) {
-        state.buildPollTimer = setTimeout(() => { if (current()) void pollJobs(); }, 3000);
-      }
+      $("buildFeedback").textContent = "";
+      $("jobSearch").value = "";
+      v.pendingOpen = $("buildFollow").checked && v.options?.viewer !== false ? response.job.id : null;
+      v.jobs = [response.job, ...v.jobs.filter(j => j.id !== response.job.id)];
+      renderJobs(v);
+      $("buildResult").scrollIntoView({ block: "nearest" });
+      v.inventoryDirty ||= installed(response.job);
+      void poll(v);
     } catch (error) {
-      if (!current()) return;
-      list.innerHTML = `<div class="empty small">${esc(error.message || "Could not load build sessions.")}</div>`;
-      if (!document.hidden && state.jobs.some(job => job.status === "queued" || job.status === "running")) {
-        state.buildPollTimer = setTimeout(() => { if (current()) void pollJobs(); }, 10000);
+      if (current(v)) {
+        $("buildFeedback").textContent = `Could not confirm start: ${error.message}`;
+        void poll(v);
       }
-      if (options.throwOnError) throw error;
+    } finally {
+      v.model.busy = false;
+      if (current(view) && view.model === v.model) controls(view);
     }
   }
 
-  global.OrqellaBuild = { install, renderBuild, pollJobs };
+  const active = j => ["queued", "running"].includes(j.status);
+  const finished = j => ["succeeded", "failed", "interrupted"].includes(j.status);
+  const installed = j => j.installed || j.status === "succeeded";
+  const moduleFor = j => state.modules.find(m => m.id === j.module_id);
+  const title = j => (j.kind === "edit" ? "Edit " : "") + (j.progress?.name || moduleFor(j)?.name || j.module_id
+    || j.prompt?.trim().split("\n")[0].slice(0, 72) || "New module");
+
+  function issue(j) {
+    if (j.progress?.issue) return j.progress.issue;
+    if (/already exists; choose a new ID/.test(j.error)) return "id_taken";
+    if (/changed or was removed|no base digest/.test(j.error)) return "source_changed";
+    return "";
+  }
+
+  function status(j) {
+    if (active(j)) return phases[j.progress?.phase] || (j.status === "queued" ? "Queued" : "Running");
+    if (j.status === "review") return "Ready for review";
+    if (j.status === "interrupted") return "Interrupted";
+    if (j.installed && j.status === "failed") return "Backend needs attention";
+    if (!installed(j)) return ({ source_changed: "Source changed", id_taken: "ID already used",
+      review_changed: "Review expired", validate: "Validation failed", agent: "Agent failed", install: "Install failed" })[issue(j)] || "Failed";
+    if (moduleFor(j)?.pending_permissions?.length) return "Review permissions";
+    return j.recovered ? "Recovered" : j.kind === "edit" ? "Updated" : "Installed";
+  }
+
+  function group(j) {
+    return active(j) ? 0 : j.status !== "succeeded" || moduleFor(j)?.pending_permissions?.length ? 1 : 2;
+  }
+
+  function duration(ms) {
+    const s = Math.max(0, Math.floor(ms / 1000));
+    return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s/60)}m ${s%60}s` : `${Math.floor(s/3600)}h ${Math.floor(s/60)%60}m`;
+  }
+
+  function times(v) {
+    const job = v.jobs.find(j => j.id === v.model.selected);
+    if (!job || !$("buildTime")) return;
+    const start = Date.parse(job.started_at);
+    const end = Date.parse(job.finished_at) || Date.now();
+    $("buildTime").textContent = Number.isFinite(start) ? `${new Date(start).toLocaleString()} · ${duration(end-start)}` : "";
+  }
+
+  function sessions(v) {
+    const query = $("jobSearch").value.trim().toLowerCase();
+    const groups = [[], [], []];
+    for (const job of v.jobs) {
+      if (!query || [title(job), job.module_id, job.prompt, job.id, status(job)].join(" ").toLowerCase().includes(query)) {
+        groups[group(job)].push(job);
+      }
+    }
+    const labels = ["In progress", "Needs attention", "Completed"];
+    const markup = groups.map((jobs, i) => !jobs.length ? "" :
+      `<h3 class="eyebrow">${labels[i]} · ${jobs.length}</h3>` + jobs.map(j => {
+        const time = Date.parse(j.started_at);
+        const when = Number.isFinite(time) ? new Date(time).toLocaleDateString(undefined, { month:"short", day:"numeric" }) : "";
+        return `<button class="job" data-job="${esc(j.id)}" aria-current="${v.model.selected === j.id}" data-group="${i}">
+          <span aria-hidden="true">${["◉", "△", "✓"][i]}</span><span><b>${esc(title(j))}</b><small>${esc(status(j))}</small></span><time>${esc(when)}</time></button>`;
+      }).join("")).join("") || `<p class="small muted">${query ? "No matching sessions." : "No build sessions yet."}</p>`;
+    const list = $("jobList");
+    if (v.markup !== markup) {
+      const focused = list.contains(document.activeElement) && document.activeElement.dataset.job;
+      list.innerHTML = markup;
+      v.markup = markup;
+      if (focused) row(focused)?.focus({ preventScroll: true });
+    }
+    const count = v.jobs.filter(finished).length;
+    $("clearFinished").hidden = !count;
+    $("clearFinished").textContent = `Clear finished (${count})`;
+    const attention = v.jobs.filter(j => group(j) === 1).length;
+    $("buildJump").textContent = `${v.jobs.filter(active).length} running · ${attention} ${attention === 1 ? "needs" : "need"} attention · Sessions ↓`;
+  }
+
+  function row(id) {
+    return [...$("jobList").querySelectorAll("[data-job]")].find(el => el.dataset.job === id);
+  }
+
+  function selectJob(v, id) {
+    v.model.selected = id;
+    if (id !== v.pendingOpen) v.pendingOpen = null;
+    renderJobs(v);
+  }
+
+  async function focusJob(id) {
+    const v = view;
+    if (!current(v)) return false;
+    await v.first;
+    if (!current(v) || !v.jobs.some(j => j.id === id)) return false;
+    $("jobSearch").value = "";
+    selectJob(v, id);
+    row(id)?.focus({ preventScroll: true });
+    row(id)?.scrollIntoView({ block: "center" });
+    return true;
+  }
+
+  function renderJobs(v) {
+    if (!v.jobs.some(j => j.id === v.model.selected)) {
+      v.model.selected = (v.jobs.find(active) || v.jobs[0])?.id;
+    }
+    sessions(v);
+    result(v);
+    times(v);
+  }
+
+  async function poll(v, force = false) {
+    if (!current(v)) return;
+    const generation = ++v.generation;
+    const valid = () => current(v) && generation === v.generation;
+    clearTimeout(state.buildPollTimer);
+    $("refreshJobs").disabled = true;
+    let retry = false;
+    try {
+      const jobs = await shell.read(shell.buildApi(v.node));
+      if (!valid()) return;
+      if (!Array.isArray(jobs)) throw new Error("Invalid build history.");
+      if (force || jobs.some(j => installed(j) && !v.jobs.some(old => old.id === j.id && installed(old)))) v.inventoryDirty = true;
+      v.jobs = state.jobs = jobs;
+      state.jobsUpdatedAt = new Date();
+      $("jobsNotice").textContent = "";
+      if (v.inventoryDirty && shell.reloadModules) {
+        try {
+          await shell.reloadModules(v.node, valid);
+          if (!valid()) return;
+          v.inventoryDirty = false;
+          renderPicker(v);
+          controls(v);
+        } catch (error) {
+          if (!valid()) return;
+          $("jobsNotice").textContent = `Refresh modules: ${error.message}`;
+          retry = true;
+        }
+      }
+      renderJobs(v);
+      if (v.pendingOpen) {
+        const j = jobs.find(job => job.id === v.pendingOpen);
+        if (j?.session_id) {
+          v.pendingOpen = null;
+          void conversation(v, j);
+        } else if (j && !active(j)) v.pendingOpen = null;
+      }
+    } catch (error) {
+      if (!valid()) return;
+      $("jobsNotice").textContent = `Could not refresh sessions. ${error.message}`;
+      retry = true;
+    } finally {
+      if (valid()) {
+        $("refreshJobs").disabled = false;
+        if (!document.hidden && (retry || v.jobs.some(active))) {
+          state.buildPollTimer = setTimeout(() => poll(v), retry ? 10000 : 3000);
+        }
+      }
+    }
+  }
+
+  // Result actions are scoped to the selected job and machine, not list positions.
+  function jobPath(v, j, suffix) {
+    return shell.buildApi(v.node, `/${encodeURIComponent(j.id)}${suffix}`);
+  }
+
+  async function conversation(v, j) {
+    try {
+      const payload = await shell.read(jobPath(v, j, "/open"));
+      if (!current(v) || v.model.selected !== j.id) return;
+      const open = payload.open;
+      if (!open) throw new Error(payload.open_error || "No conversation viewer configured.");
+      viewer = { node: v.node, module: open.module, path: open.path || "", mount: open.app?.mount };
+      if (!await shell.openConversationPayload(open)) throw new Error("Could not open the configured viewer.");
+      updateReturnLink();
+      global.OrqellaSearch.record("build", j.id, v.node);
+    } catch (error) {
+      viewer = null;
+      shell.toast("Could not open conversation", error.message, "bad");
+    }
+  }
+
+  async function remove(v, j) {
+    const label = j ? `“${title(j)}”` : `${v.jobs.filter(finished).length} finished sessions, including failed and interrupted builds`;
+    if (!confirm(`Remove ${label} on ${shell.currentNode().name}? This deletes workshop copies, not installed modules.`)) return;
+    try {
+      await shell.api(j ? jobPath(v, j, "") : shell.buildApi(v.node), { method: "DELETE" });
+      if (!current(v)) return;
+      if (v.model.repair && (j ? j.id === v.model.repair.id : finished(v.model.repair))) choose(v, null);
+      await poll(v);
+    } catch (error) { shell.toast("Could not remove sessions", error.message, "bad"); }
+  }
+
+  function summary(changes) {
+    return `${changes.added} added · ${changes.modified} modified · ${changes.deleted} deleted`;
+  }
+
+  function timeline(j) {
+    if (!j.progress?.phase) return "";
+    const steps = [["queued", j.kind === "edit" ? "Copy source" : "Prepare"], ["agent","Build"], ["validate","Validate"]];
+    if (j.progress.review) steps.push(["review","Review"]);
+    steps.push(["install","Install"]);
+    if (j.progress.phase === "backend") steps.push(["backend","Start backend"]);
+    const position = installed(j) && j.progress.phase !== "backend" ? steps.length
+      : Math.max(0, steps.findIndex(([key]) => key === j.progress.phase));
+    return `<ol class="build-steps">${steps.map(([,label], i) =>
+      `<li class="${i < position ? "done" : i === position ? "now" : ""}">${i < position ? "✓ " : i === position ? "● " : ""}${label}</li>`).join("")}</ol>`;
+  }
+
+  function description(j, m) {
+    if (active(j)) return "You can leave Build. The job runs on the selected machine.";
+    if (j.status === "review") return "Validated. Review the files and requested permissions before installing.";
+    if (j.status === "interrupted") return "Orqella restarted. The agent may still be working. Check the conversation and files before recovering.";
+    if (installed(j)) {
+      if (!m) return "This module is no longer in the current inventory. Refresh to check again.";
+      if (j.status === "failed") return "Installed, but backend startup was not confirmed. Check its log and module settings.";
+      if (!m.enabled) return "Installed but disabled. Enable the module in Settings.";
+      if (m.pending_permissions?.length) return `Installed. Review access to ${m.pending_permissions.join(", ")}.`;
+      return [m.has_page && "Page", m.has_overview && "Dashboard card", m.has_settings && "Settings",
+        m.permissions?.length ? "No pending permissions" : "No host permissions requested"].filter(Boolean).join(" · ");
+    }
+    if (issue(j) === "source_changed") return "The installed source changed or was removed. The workshop is intact. Compare both copies before starting a new edit.";
+    if (issue(j) === "id_taken") return "Another module uses this ID. Ask the agent for an unused ID or edit the installed module instead.";
+    if (issue(j) === "review_changed") return "Files changed after review. Validate again before installing.";
+    return "Nothing was installed. Inspect the failure, then fix the workshop or start again.";
+  }
+
+  function result(v) {
+    const j = v.jobs.find(job => job.id === v.model.selected);
+    const panel = $("buildResult");
+    if (!j) {
+      panel.replaceChildren();
+      v.signature = null;
+      return;
+    }
+    const m = moduleFor(j);
+    const signature = JSON.stringify([j, m?.name, m?.enabled, m?.version, m?.pending_permissions, m?.has_page,
+      m?.has_overview, v.ready, v.options?.protocol, v.options?.viewer, state.dashboards?.map(d => [d.id,d.name])]);
+    if (signature === v.signature) return;
+    v.signature = signature;
+    const open = panel.dataset.id === j.id && panel.querySelector("#jobDetails")?.open;
+    panel.dataset.id = j.id;
+    const image = m && shell.moduleIconUrl(m);
+    const label = active(j) ? "In progress" : j === v.jobs[0] ? "Latest result" : "Selected build";
+    panel.innerHTML = `<div class="row wrap spread build-result-head"><h2>${label}</h2><small class="muted" id="buildTime"></small></div>
+      <article class="card flat build-outcome">
+        <div class="row wrap spread"><div class="row build-name"><span class="build-mark">${image ? `<img src="${esc(image)}" alt="">` : "✦"}</span>
+          <div><h2>${esc(title(j))}</h2><small class="muted">${esc([shell.currentNode().name, presets[j.progress?.agent] || j.progress?.agent, j.module_id].filter(Boolean).join(" · "))}</small></div></div>
+          <span role="status" class="chip ${group(j) === 2 ? "ok" : "warn"}">${esc(status(j))}</span></div>
+        ${timeline(j)}
+        <p>${esc(description(j,m))}</p>
+        ${j.error && j.status !== "interrupted" ? `<p class="build-error small">${esc(j.error)}</p>` : ""}
+        ${j.progress?.changes ? `<p class="small muted">${esc(summary(j.progress.changes))}</p>` : ""}
+        <div class="row wrap" id="buildActions"></div>
+        <section id="buildExtra" hidden></section>
+        <details id="jobDetails" ${open ? "open" : ""}><summary>Request and workshop</summary>
+          <p class="build-request">${esc(j.prompt)}</p><small class="muted">Job ${esc(j.id)}</small>
+          ${j.workspace ? `<p class="small">Workshop: <code>${esc(j.workspace)}</code></p>` : ""}
+          ${j.installed_path ? `<p class="small">Installed: <code>${esc(j.installed_path)}</code></p>` : ""}
+          ${!installed(j) && !active(j) ? "<p class='small muted'>Keep a copy before removing this session. Compare source without .git or runtime data/. To save as a new module, use an unused ID and validate the copy with orqella module check.</p>" : ""}
+          <div class="row wrap" id="buildSecondary"></div>
+        </details>
+      </article>`;
+    const actions = $("buildActions"), details = $("buildSecondary");
+    function add(text, fn, container = actions) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = container === actions && !container.childElementCount ? "button" : "button ghost small-button";
+      button.textContent = text;
+      button.onclick = async () => {
+        if (!button.isConnected || !current(v)) return;
+        button.disabled = true;
+        try { await fn(); }
+        catch (error) { shell.toast(text, error.message, "bad"); }
+        finally { button.disabled = false; }
+      };
+      container.append(button);
+      return button;
+    }
+    const hasViewer = j.session_id && v.options?.viewer !== false;
+    const talk = () => add("Open conversation", () => conversation(v,j));
+    const settings = () => {
+      state.settingsModule = m.id;
+      shell.selectView("settings", "modules");
+    };
+    if (active(j)) {
+      if (hasViewer) talk();
+      else actions.textContent = v.options?.viewer === false ? "No conversation viewer configured." : "Waiting for a conversation ID…";
+    } else if (installed(j)) {
+      if (m) {
+        if (j.status === "failed") {
+          const button = add("Show backend log", async () => {
+            if ($("buildExtra").hidden) {
+              await log(v, m);
+              button.textContent = "Hide backend log";
+            } else {
+              $("buildExtra").hidden = true;
+              button.textContent = "Show backend log";
+            }
+          });
+        }
+        if (m.pending_permissions?.length) add("Review permissions", () => shell.openPermissions(m.id, v.node));
+        if (m.enabled && m.has_page) add("Open module", () => shell.selectModule(m.id));
+        if (m.enabled && m.has_overview) {
+          const dashboards = state.dashboards || [];
+          if (!dashboards.length) add("Create dashboard", () => shell.selectView("settings","dashboards"));
+          else {
+            const key = shell.moduleKey(m);
+            const visible = d => d.visible?.[key] ?? (d.defaultVisible && m.overview_default !== false);
+            const primary = dashboards.find(d => d.id === state.dashboardId) || dashboards[0];
+            const picker = document.createElement("select");
+            picker.className = "field build-destination";
+            picker.setAttribute("aria-label", "Destination dashboard");
+            for (const d of dashboards) picker.add(new Option(shell.dashboardLabel(d), d.id));
+            picker.value = primary.id;
+            if (dashboards.length > 1) actions.append(picker);
+            const destination = () => state.dashboards.find(d => d.id === picker.value);
+            const place = add("", () => {
+              const d = destination();
+              if (!d) throw new Error("Dashboard removed. Refresh to choose another.");
+              if (!visible(d)) {
+                if (!confirm(`Add ${m.name} on ${shell.currentNode().name} to the shared dashboard “${d.name}”?`)) return;
+                d.visible[key] = true;
+                shell.saveSharedDashboards("Card added");
+              }
+              shell.selectDashboard(d.id);
+            });
+            picker.onchange = () => { place.textContent = destination() && visible(destination()) ? "View dashboard" : "Add to dashboard"; };
+            picker.onchange();
+          }
+        }
+        if (!m.enabled || j.status === "failed") add("Module settings", settings);
+        add("Edit module", () => choose(v,m.id));
+        if (m.enabled && j.status !== "failed") add("Module settings", settings, details);
+      } else add("Refresh modules", () => poll(v,true));
+      if (hasViewer) talk();
+    } else {
+      const conflict = issue(j) === "source_changed";
+      const taken = issue(j) === "id_taken";
+      const review = j.status === "review";
+      const canFix = v.options && !conflict && (j.kind !== "edit" || (j.base_digest && m));
+      if (j.status === "interrupted" && hasViewer) talk();
+      if (conflict && m) add("Edit latest version", () => choose(v, m.id, null, j.prompt));
+      if (v.options && (review || conflict || j.status === "interrupted")) {
+        add(review ? "Review changes" : "Compare source", () => changes(v,j));
+      }
+      if (canFix) add(review ? "Revise with agent" : "Fix with agent", () => {
+        const instruction = taken ? "Choose an unused module ID and fix the collision." : review ? "" :
+          `Fix the workshop and validate the result.${j.error ? ` Diagnostic: ${j.error}` : ""}`;
+        choose(v, j.kind === "edit" ? j.module_id : null, j, instruction ? `${instruction}\n\nOriginal request: ${j.prompt}` : "");
+      });
+      if (taken && m) add("Edit installed module", () => choose(v, m.id));
+      if (v.options && !review && !conflict && j.status !== "interrupted") add("Compare source", () => changes(v,j));
+      if (!review && j.can_recover && (!j.progress?.review || v.options)) {
+        add(j.progress?.review ? "Validate for review" : "Recover result", () => recover(v, j), conflict || taken ? details : actions);
+      }
+      if (hasViewer && j.status !== "interrupted") talk();
+      if (!review && (j.kind !== "edit" || m)) add("Reuse request", () =>
+        choose(v, j.kind === "edit" ? j.module_id : null, null, j.prompt));
+      if (review && v.ready && !v.options) actions.append("Refresh or update this machine to review the pending build.");
+    }
+    if (!active(j)) add(j.status === "review" ? "Discard workshop" : "Remove session", () => remove(v,j), details);
+    times(v);
+  }
+
+  async function log(v, m) {
+    const extra = $("buildExtra");
+    const data = await shell.read(`/api/v1/nodes/${encodeURIComponent(v.node)}/modules/${encodeURIComponent(m.id)}/log`);
+    if (!extra.isConnected) return;
+    const pre = document.createElement("pre");
+    pre.className = "build-log";
+    pre.textContent = data.text || "No backend log yet.";
+    extra.replaceChildren(pre);
+    extra.hidden = false;
+    pre.scrollTop = pre.scrollHeight;
+  }
+
+  async function recover(v, j) {
+    const action = j.progress?.review ? "Validate for review" : "Validate and install";
+    if (!confirm(`${action} on ${shell.currentNode().name}? Check that the agent has finished and inspect the workshop files first. Edits require unchanged source; new modules require an unused ID.`)) return;
+    try {
+      if (j.progress?.review) {
+        await shell.api(shell.buildApi(v.node,"/workshop"), {
+          method: "POST", body: JSON.stringify({ action: "validate", id: j.id }),
+        });
+      } else await shell.api(jobPath(v,j,"/recover"), { method: "POST" });
+    }
+    finally { await poll(v,true); }
+  }
+
+  async function changes(v, j) {
+    const extra = $("buildExtra");
+    const data = await shell.read(jobPath(v,j,"/changes"), { cache: "no-store" });
+    if (!current(v) || !extra.isConnected) return;
+    const { manifest: m, comparison, previous_permissions: previous = [] } = data;
+    const permissions = m?.permissions || [];
+    const removed = previous.filter(p => !permissions.includes(p));
+    const files = comparison.files || [];
+    const omitted = comparison.truncated || files.some(f => f.omitted);
+    extra.hidden = false;
+    extra.innerHTML = `<div class="row spread"><h3>Workshop changes</h3><button class="button ghost small-button" id="hideChanges">Close</button></div>
+      ${m ? `<p><b>${esc(m.name)}</b> · ${esc(m.version)} · ${esc(m.id)}</p>
+        <p>Requested permissions: ${esc(permissions.map(p => previous.includes(p) ? p : `+ ${p}`).join(", ") || "None")}</p>
+        ${removed.length ? `<p>Removed: ${esc(removed.join(", "))}</p>` : ""}
+        ${m.backend === "sidecar" ? `<p>Backend: ${esc(m.backend_command?.join(" ") || "Platform artifact")}${m.backend_sandbox === false ? " · unsandboxed" : ""}</p>
+          <p>Read paths: ${esc(m.backend_read_paths?.join(", ") || "None")}</p>` : ""}` : "<p>No readable manifest.</p>"}
+      <p class="small muted">${esc(summary(comparison))} · compared with ${j.installed_path ? "current installed source" : "an empty folder"}</p>
+      ${omitted ? `<p class="build-error">Some files are binary or exceed preview limits. Inspect the full workshop at <code>${esc(j.workspace)}</code>.</p>` : ""}
+      ${files.map(f => `<details><summary>${esc(f.kind)} · ${esc(f.path)}</summary>
+        ${f.omitted ? "<p>Full comparison unavailable here.</p>" : ""}
+        ${f.before != null ? `<small>Installed</small><pre class="build-log">${esc(f.before)}</pre>` : ""}
+        ${f.after != null ? `<small>Proposed</small><pre class="build-log">${esc(f.after)}</pre>` : ""}</details>`).join("")}`;
+    $("hideChanges").onclick = () => { extra.replaceChildren(); extra.hidden = true; };
+    if (j.status === "review" && m && data.digest) {
+      const button = document.createElement("button");
+      button.className = "button";
+      button.textContent = j.kind === "edit" ? "Apply edit" : "Install module";
+      button.onclick = async () => {
+        if (!current(v) || !extra.isConnected) return;
+        if (!confirm(`${button.textContent} on ${shell.currentNode().name}? Previously granted permissions may already be active. New sensitive permissions require separate approval.`)) return;
+        button.disabled = true;
+        try {
+          await shell.api(shell.buildApi(v.node,"/workshop"), { method:"POST", body: JSON.stringify({ action:"apply", id:j.id, digest:data.digest }) });
+        } catch (error) {
+          shell.toast("Could not confirm installation", error.message, "bad");
+        } finally {
+          await poll(v,true);
+          button.disabled = false;
+        }
+      };
+      extra.append(button);
+    }
+    $("hideChanges").focus({ preventScroll: true });
+    extra.scrollIntoView({ block: "nearest" });
+  }
+
+  global.OrqellaBuild = { install, renderBuild, edit, unmount, focusJob, returning, updateReturnLink };
 })(typeof window !== "undefined" ? window : globalThis);

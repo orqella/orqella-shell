@@ -1117,7 +1117,7 @@
             <div><label class="form-label">Viewer path</label><input class="field" id="agentViewerPath" value="${esc(agentViewer.path || "")}" placeholder="${esc(resolvedViewer.path || "/?session={session}")}" autocomplete="off"></div>
             <div><label class="form-label">External viewer URL</label><input class="field" id="agentViewerUrl" value="${esc(agentViewer.url || "")}" placeholder="https://example.com/conversation/{session}" autocomplete="off"></div>
           </div>
-          <p class="small muted" style="margin-top:7px">Build and edit runs open the agent's conversation when the harness exposes a session id. Keep the timeout at <span class="mono">0</span> for long builds; a positive value stops the process and can leave a service-backed session running.</p>
+          <p class="small muted" style="margin-top:7px">Build tracks progress here on this machine. Choose “Open conversation automatically” in Build to follow the agent in its viewer. A timeout of <span class="mono">0</span> allows long builds; a positive value stops the process and can leave a service-backed session running.</p>
           <p class="small muted">For custom endpoints, set the variables the selected CLI expects. Claude Code uses <span class="mono">ANTHROPIC_BASE_URL</span> / <span class="mono">ANTHROPIC_AUTH_TOKEN</span>; Codex can use its provider config or <span class="mono">--oss --local-provider</span>; OpenCode uses its provider config.</p>
         </details>
         <div class="row wrap" style="margin-top:14px"><button class="button" id="saveAgent">Save agent</button><span class="small muted" id="agentSaveStatus" role="status"></span></div>
@@ -1748,6 +1748,7 @@
         <div class="row wrap" style="margin-top:14px">
           ${module.permissions?.length ? `<button class="button ${module.pending_permissions?.length ? "" : "ghost"}" data-review="${esc(module.id)}">Review permissions</button>` : ""}
           ${module.has_page && module.enabled ? `<button class="button ghost" data-open="${esc(module.id)}" ${pageVisible(module) ? "" : "hidden"}>Open</button>` : ""}
+          <button class="button ghost" data-build-edit>Edit with AI</button>
           <button class="button ghost" data-toggle="${esc(module.id)}" data-enabled="${module.enabled}">${module.enabled ? "Disable" : "Enable"}</button>
         </div>
         ${module.has_page ? `<label class="config-check" style="margin-top:12px"><input type="checkbox" data-page-toggle="${esc(module.id)}" ${pageVisible(module) ? "checked" : ""}><span><b>Show page tab</b> <small class="muted">This device only</small></span></label>` : ""}
@@ -1790,6 +1791,7 @@
       if (open) open.hidden = !input.checked;
       renderNav();
     });
+    panel.querySelector("[data-build-edit]").onclick = () => window.OrqellaBuild.edit(module.id);
     panel.querySelectorAll("[data-review]").forEach((button) => button.onclick = () => openPermissions(button.dataset.review, state.node));
     panel.querySelectorAll("[data-toggle]").forEach((button) => button.onclick = () => toggleModule(button.dataset.toggle, button.dataset.enabled !== "true"));
     panel.querySelectorAll("[data-remove]").forEach((button) => button.onclick = async () => {

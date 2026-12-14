@@ -13,7 +13,7 @@
   };
   // Must match package.json. The daemon refuses bundles outside its API range;
   // this is the shell's own half of the same contract.
-  const SHELL_VERSION = "0.3.2";
+  const SHELL_VERSION = "0.4.0";
   const SHELL_API_MIN = "1.1";
   const SHELL_API_MAX = "1.1";
 
@@ -83,7 +83,6 @@
     // true until it says otherwise so a freshly loaded page is refreshable at the top.
     moduleAtTop: true,
     jobs: [],
-    buildEditModule: null,
     buildPollTimer: null,
     app: null,
     dashboards: [],
@@ -386,7 +385,9 @@
   } = Settings;
 
   const Build = window.OrqellaBuild;
-  Build.install({ state, $, esc, api, read, toast, refresh, currentNode, buildApi, moduleIconUrl, openConversationPayload });
+  Build.install({ state, $, esc, api, read, toast, currentNode, buildApi, moduleIconUrl, openConversationPayload,
+    moduleKey, selectView, selectModule, selectDashboard, dashboardLabel, saveSharedDashboards,
+    openPermissions, reloadModules: reloadBuildModules });
   const { renderBuild } = Build;
 
   function toast(title, message, kind = "") {
@@ -495,13 +496,25 @@
     // Never replay a saved peer URL (including its private path) on the hub.
     if (state.node !== node) {
       if (state.view.startsWith("module:") || state.app) state.view = "home";
-      Object.assign(state, { app: null, module: null, modulePath: "", jobs: [], jobsUpdatedAt: null, buildEditModule: null });
+      Object.assign(state, { app: null, module: null, modulePath: "", jobs: [], jobsUpdatedAt: null });
     }
     Object.assign(state, { nodes, node, localModules: local, modules, modulesError });
     Store.storage().setItem("orqella.node", node);
     Ecosystem.seed("local", local);
     if (node !== "local" && !modulesError) Ecosystem.seed(node, modules);
     return true;
+  }
+
+  // An install updates inventory, not the active form, drawer, or keyboard focus.
+  async function reloadBuildModules(node, current) {
+    const generation = inventoryGeneration;
+    const modules = await fetchModules(node);
+    if (generation !== inventoryGeneration || !current()) return;
+    state.modules = modules;
+    state.modulesError = null;
+    if (node === "local") state.localModules = modules;
+    Ecosystem.seed(node, modules);
+    renderNav();
   }
 
   async function refresh() {
@@ -632,8 +645,9 @@
     }).join("");
     const utility = [
       ["home", window.OrqellaHome.icon("home"), "Home", state.view === "home" && !state.app],
+      ...(state.module && !state.app ? [["edit-current", "✎", `Edit ${currentModule()?.name || "module"} with AI`, false]] : []),
       ["search", "⌕", "Search", false],
-      ["build", "✦", "Build", state.view === "build" && !state.app],
+      ["build", "✦", Build.returning() ? "Back to build" : "Build", state.view === "build" && !state.app],
       ["settings", "⌘", "Settings", state.view === "settings" && !state.app],
     ].map(([view, glyph, label, active]) =>
       navItem(`data-mobile-view="${view}" title="${esc(label)}"`, glyph, label, active)
@@ -648,6 +662,7 @@
         button.onclick = () => {
           setMobileMenu(false);
           if (button.dataset.mobileView === "search") return $("searchButton").click();
+          if (button.dataset.mobileView === "edit-current") return Build.edit(state.module);
           selectView(button.dataset.mobileView);
         };
       });
@@ -671,7 +686,7 @@
     if (state.app || state.view !== "home") Ecosystem.unmount();
     if (state.app || !dashboardIdFromView(state.view)) Dashboard.unmount();
     if (state.app || state.view !== "settings") Settings.unmount();
-    if (state.app || state.view !== "build") clearTimeout(state.buildPollTimer);
+    if (state.app || state.view !== "build") Build.unmount();
     // CSS hiding keeps cards and settings iframes polling in the background.
     if ((state.app || state.view.startsWith("module:")) && core.firstChild) core.replaceChildren();
   }
@@ -763,6 +778,11 @@
   let navSignature = "";
 
   function renderNav() {
+    const edit = $("editCurrentModule");
+    edit.hidden = !state.module || Boolean(state.app) || state.view !== `module:${state.module}`;
+    edit.title = `Edit ${currentModule()?.name || "module"} with AI`;
+    edit.onclick = () => Build.edit(state.module);
+    Build.updateReturnLink();
     const nav = $("moduleNav");
     const home = `<button type="button" class="nav-item" data-view="home" title="Home"><span class="nav-glyph">${window.OrqellaHome.icon("home")}</span><span class="nav-label">Home</span></button>`;
     const items = home + orderedPageEntries().map((entry) => {
@@ -852,7 +872,6 @@
     state.module = null;
     state.modulePath = "";
     state.overviewEditing = false;
-    state.buildEditModule = null;
     if (view === "settings") state.settingsTab = settingsTab;
     render();
     saveViewState();
@@ -871,7 +890,6 @@
     cancelSwitch();
     stopAllRecordings();
     state.overviewEditing = false;
-    state.buildEditModule = null;
     const module = state.modules.find((entry) => entry.id === id);
     if (!module || !module.has_page) {
       toast("No module page", "This module only provides an overview card.", "bad");
@@ -932,7 +950,7 @@
       stopAllRecordings();
       Object.assign(state, {
         node: nodeId, modules, modulesError: null, jobs: [], jobsUpdatedAt: null,
-        buildEditModule: null, modulePath: "",
+        modulePath: "",
       });
       if (nodeId === "local") state.localModules = modules;
       Store.storage().setItem("orqella.node", nodeId);
@@ -1270,6 +1288,7 @@
 
   async function applyNodeSelection(nodeId) {
     const previousModule = currentModule();
+    const preserveBuild = state.view === "build" && !state.app;
     const preserveModule = state.view.startsWith("module:") && !state.app && previousModule;
     try {
       if (!await switchNode(nodeId)) return false;
@@ -1284,7 +1303,7 @@
         || pages.find(module => previousName && moduleNameKey(module) === previousName);
       if (match) return selectModule(match.id);
     }
-    selectView("home");
+    selectView(preserveBuild ? "build" : "home");
     return true;
   }
 
@@ -1430,10 +1449,6 @@
       setMobileMenu(false);
       setNodeMenu(false);
       if (state.overviewEditing) setOverviewEditing(false);
-      if (state.buildEditModule) {
-        state.buildEditModule = null;
-        if (state.view === "build") renderBuild();
-      }
     }
   });
   const mobileViewport = window.matchMedia("(max-width: 680px)");

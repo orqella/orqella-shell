@@ -1353,16 +1353,187 @@ test("ecosystem dialog returns focus to the redrawn machine row", { skip: domSki
   }, { modules: [demoPage], nodes: launchNodes, dashboardHome: false, viewport: { width: 280, height: 600 } });
 });
 
-test("module edit dialog restores the matching Edit button after Build redraws", { skip: domSkip }, async () => {
+test("Build keeps drafts separate through target changes, refresh and Edit with AI", { skip: domSkip }, async () => {
   await withPage(async (page, errors) => {
     await page.click("[data-view='build']");
+    await page.fill("#buildPrompt","New app");
+    await page.click("#buildEdit");
+    await page.fill("#buildFind","demo-page");
     await page.locator("[data-edit-module='demo-page']").press("Enter");
-    await page.waitForSelector("#moduleEditPrompt:focus");
-    await page.keyboard.press("Escape");
-    await page.waitForSelector("[data-edit-module='demo-page']:focus");
-    assert.equal(await page.locator("#moduleEditModal").count(), 0);
+    await page.waitForSelector("#buildPrompt:focus");
+    await page.fill("#buildPrompt","Edit draft");
+    await page.click("#refreshJobs");
+    await page.waitForSelector("#refreshJobs:enabled");
+    assert.equal(await page.inputValue("#buildPrompt"),"Edit draft");
+    await page.click("#buildNew");
+    assert.equal(await page.inputValue("#buildPrompt"),"New app");
+    await page.click("[data-module='demo-page']");
+    await page.click("#editCurrentModule");
+    assert.equal(await page.inputValue("#buildPrompt"),"Edit draft");
+    assert.match(await page.innerText("#buildTarget"), /Demo page/);
     assert.deepEqual(errors, []);
   }, { modules: [demoModule, demoPage] });
+});
+
+test("Build keeps review explicit, renders untrusted source as text and refreshes the installed result", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    const writes = [];
+    let job;
+    await page.route("**/nodes/local/build/workshop", route => {
+      if (route.request().method() === "GET") return route.fulfill({json:{protocol:1, available:true, configured:true, agent:"codex", viewer:false}});
+      const body = route.request().postDataJSON();
+      writes.push(body);
+      job = { id:"sample", kind:"module", prompt:"Focus", module_id:"timer", progress:{review:true},
+        ...(body.action === "apply" ? {status:"succeeded",installed:true} : {status:"review"}) };
+      return route.fulfill({json:{job}});
+    });
+    await page.route("**/nodes/local/build", route => route.fulfill({json:job ? [job] : []}));
+    await page.route("**/nodes/local/build/sample/changes", route => route.fulfill({json:{
+      manifest:{id:"timer",name:"Timer",version:"1",permissions:["backend"]}, digest:"abc",
+      comparison:{added:1,modified:0,deleted:0,files:[{path:"index.html",kind:"added",after:"<img src=x onerror=alert(1)>"}]},
+    }}));
+    await page.route("**/api/v1/modules", route => route.fulfill({json:job?.installed ?
+      [{...demoModule,id:"timer",name:"Focus timer",permissions:["backend"],pending_permissions:["backend"]}] : []}));
+    await page.click("[data-view='build']");
+    await page.click("[data-example='0']");
+    await page.check("#buildReview");
+    await page.click("#startBuild");
+    await page.getByRole("button",{name:"Review changes"}).click();
+    assert.equal(writes[0].review,true);
+    assert.equal(await page.isChecked("#buildReview"),false);
+    assert.match(writes[0].prompt,/Requested layout: Dashboard card/);
+    assert.equal(await page.locator("#buildExtra img").count(),0);
+    await page.locator("#buildExtra summary").click();
+    assert.match(await page.innerText("#buildExtra pre"), /<img src=x/);
+    await page.fill("#buildPrompt", "Next idea");
+    await page.click("#refreshJobs");
+    await page.waitForSelector("#refreshJobs:enabled");
+    assert.equal(await page.locator("#buildExtra details[open]").count(),1);
+    assert.equal(await page.inputValue("#buildPrompt"),"Next idea");
+    assert.equal(writes.length,1);
+    page.once("dialog", dialog => dialog.accept());
+    await page.getByRole("button",{name:"Install module",exact:true}).click();
+    await page.getByRole("button",{name:"Review permissions",exact:true}).click();
+    await page.waitForSelector("#permissionModal");
+    assert.equal(await page.innerText("#permissionTitle"),"Focus timer");
+    assert.deepEqual(writes[1],{action:"apply",id:"sample",digest:"abc"});
+    assert.deepEqual(errors, []);
+  }, { viewport: {width:390,height:844} });
+});
+
+test("A failed review job can be fixed or revalidated but never falls back to the old install route", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    const job = { id: "bad", status: "failed", prompt: "Make a clock", kind: "module",
+      can_recover: true, error: "Missing UI", progress: { review: true, issue: "validate" } };
+    let available = true;
+    const posts = [];
+    await page.route("**/nodes/local/build**", route => {
+      if (route.request().method() === "POST") {
+        posts.push([new URL(route.request().url()).pathname, route.request().postDataJSON()]);
+        job.status = "review";
+        return route.fulfill({ json: { job } });
+      }
+      if (!route.request().url().endsWith("/workshop")) return route.fulfill({ json: [job] });
+      return available ? route.fulfill({ json: { protocol: 1, available: true, configured: true } })
+        : route.fulfill({ status: 405, body: "" });
+    });
+    await page.click("[data-view='build']");
+    await page.getByRole("button", { name: "Fix with agent" }).click();
+    assert.equal(await page.isChecked("#buildReview"), true);
+    assert.match(await page.inputValue("#buildPrompt"), /Missing UI/);
+    available = false;
+    await page.click("#refreshJobs");
+    await page.waitForSelector("#startBuild:disabled");
+    assert.equal(await page.getByRole("button", { name: "Validate for review" }).count(), 0);
+    available = true;
+    await page.click("#refreshJobs");
+    page.once("dialog", dialog => dialog.accept());
+    await page.getByRole("button", { name: "Validate for review" }).click();
+    await page.getByRole("button", { name: "Review changes" }).waitFor();
+    assert.deepEqual(posts, [["/api/v1/nodes/local/build/workshop", { action: "validate", id: "bad" }]]);
+    assert.deepEqual(errors, []);
+  });
+});
+
+test("Build places a card in the chosen shared dashboard without changing other cards", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.route("**/nodes/local/build", route => route.fulfill({ json: [
+      {id:"card-job",prompt:"Dashboard timer",kind:"module",status:"succeeded",module_id:"demo",installed:true},
+    ] }));
+    await page.click("[data-view='build']");
+    await page.selectOption(".build-destination","work");
+    page.once("dialog", dialog => dialog.accept());
+    await page.getByRole("button",{name:"Add to dashboard",exact:true}).click();
+    await page.waitForSelector("[data-overview-frame='demo']");
+    const dashboards = await page.evaluate(() => JSON.parse(localStorage.getItem("orqella.dashboards.v1")).dashboards);
+    assert.equal(dashboards.find(d => d.id === "work").visible.demo,true);
+    assert.equal(dashboards.find(d => d.id === "work").visible.other,false);
+    assert.equal(dashboards.find(d => d.id === "dashboard-home").visible.demo,false);
+    assert.deepEqual(errors, []);
+  }, { dashboards: [
+    {id:"dashboard-home",name:"Home",visible:{demo:false}},
+    {id:"work",name:"Work",visible:{other:false}},
+  ] });
+});
+
+test("Build follows an opted-in late conversation, never a different machine's draft", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    let job;
+    await page.route("**/nodes/*/build/workshop", route => {
+      if (route.request().method() === "GET") return route.fulfill({json:{protocol:1, available:true, configured:true, agent:"codex", viewer:true}});
+      job = {id:"running",kind:"module",status:"running",prompt:route.request().postDataJSON().prompt};
+      return route.fulfill({json:{job}});
+    });
+    await page.route("**/nodes/*/build", route => route.fulfill({json:job ? [job] : []}));
+    await page.route("**/nodes/peer/build/running/open", route => route.fulfill({json:{open:{node:"peer",module:"demo-page",path:"/?session=late"}}}));
+    await page.click("[data-view='build']");
+    await page.fill("#buildPrompt","Local only");
+    await page.click("#nodeButton");
+    await page.click("[data-node-id=peer]");
+    await page.waitForSelector("#railNode:text('Lab')");
+    assert.equal(await page.inputValue("#buildPrompt"),"");
+    await page.fill("#buildPrompt","Remote only");
+    await page.check("#buildFollow");
+    await page.click("#startBuild");
+    await page.waitForSelector("[data-job=running]");
+    assert.equal(job.prompt,"Remote only");
+    job.session_id = "late";
+    await page.click("#refreshJobs");
+    await page.waitForSelector("#moduleHost:not([hidden])");
+    await page.getByRole("button",{name:"Back to build"}).click();
+    await page.click("#nodeButton");
+    await page.click("[data-node-id=local]");
+    await page.waitForSelector("#railNode:text('test')");
+    assert.equal(await page.inputValue("#buildPrompt"),"Local only");
+    assert.deepEqual(errors, []);
+  }, { modules:[demoPage], dashboardHome:false, nodes:[
+    {id:"local",name:"test",online:true,local:true}, {id:"peer",name:"Lab",online:true},
+  ] });
+});
+
+test("Build on older hubs stays put, opens the correct conversation on demand and restores its job", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    const job = {id:"one",kind:"module",prompt:"Only this session",status:"interrupted",session_id:"conversation",can_recover:true};
+    let submitted = false;
+    await page.route("**/nodes/local/build/workshop", route => route.fulfill({status:404,body:""}));
+    await page.route("**/nodes/local/build", route => {
+      if (route.request().method() === "POST") {
+        submitted = true;
+        return route.fulfill({json:{job,open:{module:"demo-page"}}});
+      }
+      return route.fulfill({json:submitted ? [job] : []});
+    });
+    await page.route("**/nodes/local/build/one/open", route => route.fulfill({json:{open:{module:"demo-page",path:"/?session=conversation"}}}));
+    await page.click("[data-view='build']");
+    await page.fill("#buildPrompt",job.prompt);
+    await page.click("#startBuild");
+    await page.waitForSelector("[data-job=one]");
+    assert.equal(await page.locator("#buildReview").isDisabled(),true);
+    await page.getByRole("button",{name:"Open conversation"}).click();
+    await page.getByRole("button",{name:"Back to build"}).click();
+    await page.waitForSelector("[data-job=one][aria-current=true]");
+    assert.deepEqual(errors, []);
+  }, { modules:[demoModule,demoPage] });
 });
 
 test("wake dialog traps focus on Cancel and Escape cancels the wake", { skip: domSkip }, async () => {

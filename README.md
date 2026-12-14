@@ -23,6 +23,19 @@ switch to **By machine** for separate lists. Home remembers the layout on
 this device. Expand **Offline machines** for cached apps and wake options.
 **Add app** opens the catalog for the machine selected in the sidebar.
 
+## Build workspace
+
+Choose **New module** or **Edit existing** on the selected machine. **Edit
+with AI** on a module page or in Settings opens the same editor. Drafts are
+kept in memory per machine and target. Build tracks progress and results;
+**Open conversation** follows a job in the configured viewer.
+
+Validated jobs install automatically unless **Review before install** is
+selected for that request. Review, source comparison and agent-assisted fixes
+require workshop support on both the hub and the selected machine. On older
+API 1.1 machines the shell can still start normal builds and manage sessions.
+See [Coding agents and Build](https://orqella.io/docs/#/guides/ai-builder).
+
 ## Developing the shell
 
 The `orqella` daemon serves these static files alongside the API. Opening

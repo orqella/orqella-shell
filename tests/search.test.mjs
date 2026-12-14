@@ -47,7 +47,7 @@ async function setup(t) {
     };
     const jobs = Array.from({ length: 15 }, (_, index) => ({
       id: `${String(index).padStart(8, "0")}000040008000000000000000`,
-      kind: "edit", status: "succeeded", module_id: `module-${index}`,
+      kind: "edit", status: index === 14 ? "interrupted" : "succeeded", module_id: `module-${index}`,
       prompt: "private prompt", workspace: "/private/path", open: { url: "http://private.test/" },
     }));
     const pins = new Set();
@@ -151,7 +151,7 @@ test("dashboard navigation waits for selection and tolerates unavailable peers a
     [{ kind: "dashboard", node: "lab", id: "energy" }]);
 });
 
-test("build search focuses the matching article after Build loads; only the job ID is recorded", { skip }, async (t) => {
+test("build search focuses the job by ID after grouping; only the job ID is recorded", { skip }, async (t) => {
   const page = await setup(t);
   await page.keyboard.press("Control+k");
   await page.getByRole("button", { name: /Edit module-14/ }).waitFor();
@@ -160,6 +160,7 @@ test("build search focuses the matching article after Build loads; only the job 
   await page.keyboard.press("Enter");
   await page.locator("#jobList .job:focus").waitFor();
   assert.match(await page.locator("#jobList .job:focus").innerText(), /Edit module-14/);
+  assert.equal(await page.locator("#jobList .job").first().getAttribute("aria-current"), "true");
   assert.equal(await page.locator(".job:focus").evaluate((row) => row.getBoundingClientRect().top < innerHeight), true);
   assert.deepEqual(await page.evaluate(() => actions), [["node", "lab"], ["view", "build"]]);
   assert.deepEqual(await page.evaluate(() => requests.filter((r) => r.method !== "GET")), [
