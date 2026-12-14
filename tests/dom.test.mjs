@@ -1661,6 +1661,65 @@ test("fleet shell results survive navigation and reload; retries target only unc
   ] });
 });
 
+test("Fleet adapts to a mobile card layout without overflowing the viewport", { skip: domSkip }, async () => {
+  const fleetModules = [
+    { ...demoModule, id: "alpha", name: "Alpha tool", version: "0.2.0", source: "index:alpha" },
+    { ...demoModule, id: "demo", name: "Demo", version: "1.0.0", source: "index:demo" },
+  ];
+  const fleetIndex = {
+    ...demoIndex,
+    modules: [
+      { ...demoIndex.modules[0], id: "alpha", name: "Alpha tool", latest_version: "0.2.0", change_action: "installed", customized: false },
+      { ...demoIndex.modules[0], id: "demo", name: "Demo", latest_version: "1.1.0", change_action: "update", customized: false },
+    ],
+  };
+  await withSettingsPage(async (page, errors) => {
+    await page.route("**/api/v1/nodes/*/module-index", (route) => route.fulfill({ json: fleetIndex }));
+    await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='fleet']");
+    await page.waitForSelector(".fleet-mobile-card");
+    const layout = await page.evaluate(() => {
+      const core = document.querySelector("#coreView");
+      const input = document.querySelector("#fleetSearch").getBoundingClientRect();
+      const cards = [...document.querySelectorAll(".fleet-mobile-card")].map((card) => card.getBoundingClientRect());
+      const mobile = document.querySelector(".fleet-mobile");
+      return {
+        inputHeight: input.height,
+        tableDisplay: getComputedStyle(document.querySelector(".fleet-table-wrap")).display,
+        mobileDisplay: getComputedStyle(mobile).display,
+        coreOverflow: core.scrollWidth - core.clientWidth,
+        cards: cards.length,
+        cardsInViewport: cards.every((box) => box.left >= 0 && box.right <= window.innerWidth),
+        text: mobile.innerText,
+      };
+    });
+    assert.equal(layout.tableDisplay, "none");
+    assert.notEqual(layout.mobileDisplay, "none");
+    assert.ok(layout.inputHeight >= 30 && layout.inputHeight <= 48, `filter input height was ${layout.inputHeight}px`);
+    assert.equal(layout.coreOverflow, 0);
+    assert.equal(layout.cards, 2);
+    assert.equal(layout.cardsInViewport, true);
+    assert.match(layout.text, /Alpha tool/);
+    assert.match(layout.text, /Demo/);
+    assert.match(layout.text, /Not installed/);
+    assert.match(layout.text, /Offline/);
+    assert.equal(await page.locator(".fleet-mobile [data-fleet-cell-update]").count(), 2);
+    assert.equal(await page.locator(".fleet-mobile [data-fleet-machine-update]").count(), 2);
+    await page.fill("#fleetSearch", "alpha");
+    assert.equal(await page.locator(".fleet-mobile-card").count(), 1);
+    assert.match(await page.locator(".fleet-mobile-card").textContent(), /Alpha tool/);
+    assert.deepEqual(errors, []);
+  }, {
+    modulesByNode: { local: fleetModules, "peer-a": [fleetModules[1]], "peer-b": [] },
+    nodes: [
+      { id: "local", name: "test", local: true, online: true },
+      { id: "peer-a", name: "Alpha", online: true },
+      { id: "peer-b", name: "Beta", online: false },
+    ],
+    viewport: { width: 390, height: 844 },
+  });
+});
+
 test("General distinguishes device, serving hub and selected machine; hub errors allow retry", { skip: domSkip }, async () => {
   await withSettingsPage(async (page, errors) => {
     let saves = 0;

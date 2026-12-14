@@ -119,6 +119,47 @@
       return `${nodeId}\u0000${moduleId}`;
     }
 
+    function fleetCellState(row, node) {
+      const nodeOnline = node.online !== false;
+      const missingTitle = !nodeOnline
+        ? `${node.name || node.id} is offline`
+        : fleetCache.errors.get(node.id)
+          ? fleetCache.errors.get(node.id)
+          : `Not installed on ${node.name || node.id}`;
+      if (!nodeOnline || fleetCache.errors.get(node.id)) {
+        return {
+          missing: true,
+          missingTitle,
+          missingLabel: !nodeOnline ? "Offline" : "Read error",
+          offline: !nodeOnline,
+        };
+      }
+      const module = row.byNode.get(node.id);
+      if (!module) {
+        return { missing: true, missingTitle, missingLabel: "Not installed", offline: false };
+      }
+      const update = fleetUpdateTarget(row, node.id);
+      const catalog = fleetCache.index.get(node.id)?.get(row.id);
+      const review = catalog?.customized || module.git?.dirty || module.git?.ahead
+        ? "Customized" : catalog?.change_action === "switch_source" ? "Different source" : "";
+      const key = fleetKey(node.id, row.id);
+      const updating = fleetUpdating.has(key);
+      const version = module.version ? `v${module.version}` : "unknown";
+      const label = `${module.name || row.name}${module.version ? ` ${version}` : ""}${module.enabled === false ? " · disabled" : ""}`;
+      return {
+        missing: false,
+        module,
+        update,
+        review,
+        key,
+        updating,
+        version,
+        label,
+        disabled: module.enabled === false,
+        offline: false,
+      };
+    }
+
     function paintFleetTable() {
       if (state.settingsTab !== FLEET_TAB) return;
       const table = $("fleetTable");
@@ -157,14 +198,34 @@
         return;
       }
 
-      const header = `<th class="fleet-module-head">Module</th>${nodes.map((node) => {
+      const machineState = (node) => {
         const nodeOnline = node.online !== false;
         const updates = nodeOnline ? fleetMachineUpdates(node.id) : [];
         const checked = checkedAge(node.checked_at);
-        const stateText = nodeOnline ? "online" : `offline${checked ? ` · ${checked}` : ""}`;
+        return {
+          nodeOnline,
+          updates,
+          stateText: nodeOnline ? "online" : `offline${checked ? ` · ${checked}` : ""}`,
+        };
+      };
+      const machineUpdateButton = (node, updates, extraClass = "") => updates.length
+        ? `<button class="fleet-update fleet-machine-update${extraClass}" type="button" data-fleet-machine-update="${esc(node.id)}" title="${esc(`Update all ${updates.length} available module${updates.length === 1 ? "" : "s"} on ${node.name || node.id}`)}">↑ ${updates.length}</button>`
+        : "";
+      const moduleCopy = (row) =>
+        `<span class="fleet-module-copy"><span class="fleet-module-name">${esc(row.name)}</span><span class="fleet-module-id">${esc(row.id)}</span></span>`;
+      const rowUpdateButton = (row, updates) => updates.length
+        ? `<button class="fleet-update fleet-row-update" type="button" data-fleet-row-update="${esc(row.id)}" title="${esc(`Update this module on ${updates.length} machine${updates.length === 1 ? "" : "s"}`)}">↑ ${updates.length}</button>`
+        : "";
+      const cellReview = (cell, node) =>
+        cell.review ? `<span class="chip warn" title="Review individually in Settings on ${esc(node.name || node.id)}">${esc(cell.review)}</span>` : "";
+      const cellUpdateButton = (cell, row, node, extraClass = "") =>
+        cell.update ? `<button class="fleet-update${extraClass}" type="button" data-fleet-cell-update="${esc(node.id)}" data-fleet-module="${esc(row.id)}" title="${esc(fleetUpdateLabel(cell.update, node.id))}" ${cell.updating ? "disabled" : ""}>${cell.updating ? "…" : "↑"}</button>` : "";
+
+      const header = `<th class="fleet-module-head">Module</th>${nodes.map((node) => {
+        const { nodeOnline, updates, stateText } = machineState(node);
         return `<th class="fleet-machine-head ${nodeOnline ? "" : "is-offline"}">
           <span class="fleet-machine-line"><span class="status-dot ${nodeOnline ? "online" : ""}"></span><span class="fleet-machine-name" title="${esc(node.name || node.id)}">${esc(node.name || node.id)}</span>${node.id === "local" ? '<span class="chip">local</span>' : ""}</span>
-          <span class="fleet-machine-meta"><span>${esc(stateText)}</span>${updates.length ? `<button class="fleet-update fleet-machine-update" type="button" data-fleet-machine-update="${esc(node.id)}" title="${esc(`Update all ${updates.length} available module${updates.length === 1 ? "" : "s"} on ${node.name || node.id}`)}">↑ ${updates.length}</button>` : ""}</span>
+          <span class="fleet-machine-meta"><span>${esc(stateText)}</span>${machineUpdateButton(node, updates)}</span>
           ${fleetCache.errors.get(node.id) ? `<span class="fleet-error" title="${esc(fleetCache.errors.get(node.id))}">read error</span>` : ""}
         </th>`;
       }).join("")}`;
@@ -172,40 +233,69 @@
       const body = rows.map((row) => {
         const rowUpdates = fleetRowUpdates(row);
         const modules = nodes.map((node) => {
-          const module = row.byNode.get(node.id);
-          const nodeOnline = node.online !== false;
-          if (!nodeOnline) {
-            return `<td class="fleet-cell is-offline"><span class="fleet-missing" title="${esc(`${node.name || node.id} is offline`)}">—</span></td>`;
+          const cell = fleetCellState(row, node);
+          if (cell.missing) {
+            return `<td class="fleet-cell${cell.offline ? " is-offline" : ""}"><span class="fleet-missing" title="${esc(cell.missingTitle)}">—</span></td>`;
           }
-          if (fleetCache.errors.get(node.id)) {
-            return `<td class="fleet-cell"><span class="fleet-missing" title="${esc(fleetCache.errors.get(node.id))}">—</span></td>`;
-          }
-          if (!module) {
-            return `<td class="fleet-cell"><span class="fleet-missing" title="${esc(`Not installed on ${node.name || node.id}`)}">—</span></td>`;
-          }
-          const update = fleetUpdateTarget(row, node.id);
-          const catalog = fleetCache.index.get(node.id)?.get(row.id);
-          const review = catalog?.customized || module.git?.dirty || module.git?.ahead
-            ? "Customized" : catalog?.change_action === "switch_source" ? "Different source" : "";
-          const key = fleetKey(node.id, row.id);
-          const updating = fleetUpdating.has(key);
-          const version = module.version ? `v${module.version}` : "unknown";
-          return `<td class="fleet-cell${module.enabled === false ? " is-disabled" : ""}">
-            <span class="fleet-version" title="${esc(`${module.name || row.name}${module.version ? ` ${version}` : ""}${module.enabled === false ? " · disabled" : ""}`)}">${esc(version)}</span>
-            ${review ? `<span class="chip warn" title="Review individually in Settings on ${esc(node.name || node.id)}">${review}</span>` : ""}
-            ${update ? `<button class="fleet-update" type="button" data-fleet-cell-update="${esc(node.id)}" data-fleet-module="${esc(row.id)}" title="${esc(fleetUpdateLabel(update, node.id))}" ${updating ? "disabled" : ""}>${updating ? "…" : "↑"}</button>` : ""}
+          return `<td class="fleet-cell${cell.disabled ? " is-disabled" : ""}">
+            <span class="fleet-version" title="${esc(cell.label)}">${esc(cell.version)}</span>
+            ${cellReview(cell, node)}
+            ${cellUpdateButton(cell, row, node)}
           </td>`;
         }).join("");
         return `<tr>
           <th class="fleet-module" scope="row">
-            <span class="fleet-module-copy"><span class="fleet-module-name">${esc(row.name)}</span><span class="fleet-module-id">${esc(row.id)}</span></span>
-            ${rowUpdates.length ? `<button class="fleet-update fleet-row-update" type="button" data-fleet-row-update="${esc(row.id)}" title="${esc(`Update this module on ${rowUpdates.length} machine${rowUpdates.length === 1 ? "" : "s"}`)}">↑ ${rowUpdates.length}</button>` : ""}
+            ${moduleCopy(row)}
+            ${rowUpdateButton(row, rowUpdates)}
           </th>
           ${modules}
         </tr>`;
       }).join("");
 
-      table.innerHTML = `<div class="fleet-table-wrap"><table class="fleet-table"><thead><tr>${header}</tr></thead><tbody>${body}</tbody></table></div>`;
+      const mobileMachines = nodes.map((node) => {
+        const { nodeOnline, updates, stateText } = machineState(node);
+        return `<div class="fleet-mobile-machine${nodeOnline ? "" : " is-offline"}">
+          <span class="fleet-machine-line"><span class="status-dot ${nodeOnline ? "online" : ""}"></span><span class="fleet-machine-name" title="${esc(node.name || node.id)}">${esc(node.name || node.id)}</span>${node.id === "local" ? '<span class="chip">local</span>' : ""}</span>
+          <span class="fleet-mobile-machine-meta"><span>${esc(stateText)}</span>${machineUpdateButton(node, updates)}</span>
+          ${fleetCache.errors.get(node.id) ? `<span class="fleet-error" title="${esc(fleetCache.errors.get(node.id))}">read error</span>` : ""}
+        </div>`;
+      }).join("");
+
+      const mobileCards = rows.map((row) => {
+        const rowUpdates = fleetRowUpdates(row);
+        const cells = nodes.map((node) => {
+          const cell = fleetCellState(row, node);
+          const nodeOnline = node.online !== false;
+          const machine = `<span class="fleet-mobile-cell-machine"><span class="status-dot ${nodeOnline ? "online" : ""}"></span><span class="fleet-machine-name" title="${esc(node.name || node.id)}">${esc(node.name || node.id)}</span>${node.id === "local" ? '<span class="chip">local</span>' : ""}</span>`;
+          if (cell.missing) {
+            return `<div class="fleet-mobile-cell${cell.offline ? " is-offline" : ""}">
+              ${machine}
+              <span class="fleet-mobile-cell-value fleet-mobile-missing" title="${esc(cell.missingTitle)}">${esc(cell.missingLabel)}</span>
+            </div>`;
+          }
+          return `<div class="fleet-mobile-cell${cell.disabled ? " is-disabled" : ""}">
+            ${machine}
+            <span class="fleet-mobile-cell-value">
+              <span class="fleet-version" title="${esc(cell.label)}">${esc(cell.version)}</span>
+              ${cellReview(cell, node)}
+              ${cellUpdateButton(cell, row, node)}
+            </span>
+          </div>`;
+        }).join("");
+        return `<article class="fleet-mobile-card">
+          <header class="fleet-mobile-card-head">
+            ${moduleCopy(row)}
+            ${rowUpdateButton(row, rowUpdates)}
+          </header>
+          <div class="fleet-mobile-cells">${cells}</div>
+        </article>`;
+      }).join("");
+
+      table.innerHTML = `<div class="fleet-table-wrap"><table class="fleet-table"><thead><tr>${header}</tr></thead><tbody>${body}</tbody></table></div>
+        <div class="fleet-mobile">
+          <div class="fleet-mobile-machines" aria-label="Machines">${mobileMachines}</div>
+          <div class="fleet-mobile-modules">${mobileCards}</div>
+        </div>`;
       table.querySelectorAll("[data-fleet-cell-update]").forEach((button) => {
         button.onclick = () => {
           const row = fleetRowMap().get(button.dataset.fleetModule);
