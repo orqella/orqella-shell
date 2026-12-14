@@ -2616,6 +2616,33 @@ test("module external links open through the shell", { skip: domSkip }, async ()
   }, { dashboardHome: false, modules: [demoLinks] });
 });
 
+test("desktop module links reach the navigation policy even with popups blocked", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.evaluate(() => {
+      document.documentElement.dataset.orqellaShell = "desktop";
+      window.open = () => { throw new Error("unexpected desktop popup"); };
+    });
+    await page.click("[data-module='demo-links']");
+    const frame = page.frameLocator("#moduleFrame");
+    await frame.locator("#status", { hasText: "ready" }).waitFor({ timeout: 5000 });
+    const shellUrl = page.url();
+    const url = "https://news.ycombinator.com/item?id=123&source=feed";
+    // Stand in for Tauri intercepting the navigation before it commits.
+    await page.route("https://news.ycombinator.com/**", route => route.fulfill({ status: 204 }));
+    const link = frame.locator("#ext");
+    await link.evaluate((anchor, href) => { anchor.href = href; }, url);
+    const [response] = await Promise.all([
+      page.waitForResponse(res => res.url() === url, { timeout: 5000 }),
+      link.click({ noWaitAfter: true }),
+    ]);
+    const request = response.request();
+    assert.ok(request.isNavigationRequest());
+    assert.equal(request.frame(), page.mainFrame());
+    assert.equal(page.url(), shellUrl);
+    assert.deepEqual(errors, []);
+  }, { dashboardHome: false, modules: [demoLinks] });
+});
+
 test("a late native app resolution cannot replace the newly selected module", { skip: domSkip }, async () => {
   await withPage(async (page, errors) => {
     await page.evaluate(() => {

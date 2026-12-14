@@ -962,7 +962,7 @@
   async function openConversationPayload(open) {
     if (!open) return false;
     if (open.external && open.url) {
-      window.open(open.url, "_blank", "noopener");
+      openExternalUrl(open.url);
       return true;
     }
     if (open.module) {
@@ -1108,6 +1108,20 @@
     }
   }
 
+  function openExternalUrl(value) {
+    const url = safeExternalUrl(value);
+    if (!url) throw new Error("invalid external URL");
+    // WebKitGTK blocks window.open after the frame's MessagePort hop, before
+    // Tauri sees a new-window request. Only the desktop webview injects this
+    // marker. Its navigation policy cancels external navigations and hands
+    // the URL to the system browser, leaving the dashboard in place.
+    if (document.documentElement.dataset.orqellaShell === "desktop") {
+      window.location.assign(url);
+    } else {
+      window.open(url, "_blank", "noopener");
+    }
+  }
+
   async function handleFrameRequest(target, message, respond) {
     if (message.type !== "orqella:request") return;
     if (!frameNonceMatches(target.frame, target.surface, target.id, message.nonce)
@@ -1133,11 +1147,7 @@
           },
         };
       } else if (message.method === "external.open") {
-        const url = safeExternalUrl(message.params?.url);
-        if (!url) throw new Error("invalid external URL");
-        // `window.open(..., "noopener")` returns null even when the tab opens,
-        // so its return value cannot distinguish success from a popup block.
-        window.open(url, "_blank", "noopener");
+        openExternalUrl(message.params?.url);
         response = { result: { ok: true } };
       } else {
         response = await rpc(target.id, message.method, message.params || {});
