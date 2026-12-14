@@ -1095,6 +1095,19 @@
     return { ok: true, module: moduleId, node, path, woke };
   }
 
+  function safeExternalUrl(value) {
+    if (typeof value !== "string") return "";
+    try {
+      const url = new URL(value);
+      if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) {
+        return "";
+      }
+      return url.toString();
+    } catch {
+      return "";
+    }
+  }
+
   async function handleFrameRequest(target, message, respond) {
     if (message.type !== "orqella:request") return;
     if (!frameNonceMatches(target.frame, target.surface, target.id, message.nonce)
@@ -1119,6 +1132,13 @@
             ok: await setShellFullscreen(Boolean(message.params?.enabled)),
           },
         };
+      } else if (message.method === "external.open") {
+        const url = safeExternalUrl(message.params?.url);
+        if (!url) throw new Error("invalid external URL");
+        // `window.open(..., "noopener")` returns null even when the tab opens,
+        // so its return value cannot distinguish success from a popup block.
+        window.open(url, "_blank", "noopener");
+        response = { result: { ok: true } };
       } else {
         response = await rpc(target.id, message.method, message.params || {});
       }

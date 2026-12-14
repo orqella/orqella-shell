@@ -84,6 +84,14 @@ window.orqella.ready(async () => {
 });
 </script></body></html>`);
       return;
+    } else if (path === "/m/demo-links/") {
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(`<!doctype html><html><head><meta charset="utf-8"><script src="/sdk/orqella.js"></script></head><body><p id="status">boot</p><a id="ext" href="https://example.com/article" target="_blank" rel="noopener noreferrer">external</a><script>
+window.orqella.ready(() => {
+  document.getElementById("status").textContent = "ready";
+});
+</script></body></html>`);
+      return;
     } else if (path.startsWith("/m/")) {
       res.writeHead(200, { "content-type": "text/html" });
       res.end("<!doctype html><html><body>module</body></html>");
@@ -196,6 +204,15 @@ const demoLauncher = {
   ...demoModule,
   id: "demo-launcher",
   name: "Demo launcher",
+  has_page: true,
+  has_overview: false,
+  overview_default: false,
+};
+
+const demoLinks = {
+  ...demoModule,
+  id: "demo-links",
+  name: "Demo links",
   has_page: true,
   has_overview: false,
   overview_default: false,
@@ -2574,6 +2591,29 @@ test("module page requests survive a late iframe load event", { skip: domSkip },
     assert.equal(await page.getAttribute("#moduleFrame", "src"), src);
     assert.deepEqual(errors, []);
   }, { modules: [demoModule, demoPage] });
+});
+
+test("module external links open through the shell", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.evaluate(() => {
+      window.__externalOpens = [];
+      window.open = (url, target, features) => {
+        window.__externalOpens.push({ url, target, features });
+        return null;
+      };
+    });
+    await page.click("[data-module='demo-links']");
+    const frame = page.frameLocator("#moduleFrame");
+    await frame.locator("#status", { hasText: "ready" }).waitFor({ timeout: 5000 });
+    await frame.locator("#ext").click();
+    await page.waitForFunction(() => window.__externalOpens?.length > 0, null, { timeout: 5000 });
+    assert.deepEqual(await page.evaluate(() => window.__externalOpens[0]), {
+      url: "https://example.com/article",
+      target: "_blank",
+      features: "noopener",
+    });
+    assert.deepEqual(errors, []);
+  }, { dashboardHome: false, modules: [demoLinks] });
 });
 
 test("a late native app resolution cannot replace the newly selected module", { skip: domSkip }, async () => {
