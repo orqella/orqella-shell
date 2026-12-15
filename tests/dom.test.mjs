@@ -1931,6 +1931,43 @@ test("creating a dashboard from settings persists it locally and in the daemon",
   }, { dashboardHome: false, dashboards: false });
 });
 
+test("Dashboards settings syncs a dashboard to every machine and reports omitted modules", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    let request = null;
+    await page.route("**/api/v1/dashboards/dashboard-home/sync", async (route) => {
+      request = {
+        method: route.request().method(),
+        body: route.request().postDataJSON(),
+        headers: route.request().headers(),
+      };
+      return route.fulfill({
+        json: {
+          local: { id: "local", name: "test", ok: true, omitted: [] },
+          peers: [
+            { id: "peer-1", name: "Laptop", ok: true, omitted: ["second"] },
+            { id: "peer-2", name: "Studio", ok: false, error: "Machine is offline" },
+          ],
+        },
+      });
+    });
+    await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='dashboards']");
+    const button = page.locator("[data-dashboard-sync='dashboard-home']");
+    assert.equal(await button.textContent(), "Sync");
+    await button.click();
+    await page.locator("#toasts", { hasText: "Synced to 1 of 2 machines" }).waitFor();
+    assert.equal(request.method, "POST");
+    assert.equal(request.headers["x-orqella"], "1");
+    assert.deepEqual(request.body, {});
+    const toasts = await page.locator("#toasts").innerText();
+    assert.match(toasts, /Studio: Machine is offline/);
+    assert.match(toasts, /omitted missing modules: second/);
+    assert.equal(await button.isEnabled(), true);
+    assert.equal(await button.textContent(), "Sync");
+    assert.deepEqual(errors, []);
+  });
+});
+
 test("a failed dashboard create is retained and retried on reload", { skip: domSkip }, async () => {
   await withPage(async (page, errors) => {
     let failed = false;

@@ -42,6 +42,7 @@
   let themeAgentTimer = null;
   let moduleIndexData = null;
   let moduleIndexNode = null;
+  const dashboardSyncBusy = new Set();
   function nodeApi(path, node = state.node) {
     return `/api/v1/nodes/${encodeURIComponent(node || "local")}${path}`;
   }
@@ -361,6 +362,7 @@
         <input class="field" data-dashboard-name="${esc(dashboard.id)}" value="${esc(dashboard.name)}" maxlength="60" aria-label="Dashboard name">
         <span class="chip">${count} card${count === 1 ? "" : "s"}</span>
         <button class="button ghost small-button" type="button" data-dashboard-rename="${esc(dashboard.id)}">Rename</button>
+        <button class="button ghost small-button" type="button" data-dashboard-sync="${esc(dashboard.id)}" ${dashboardSyncBusy.has(dashboard.id) ? "disabled" : ""}>${dashboardSyncBusy.has(dashboard.id) ? "Syncing…" : "Sync"}</button>
         <button class="button ghost small-button" type="button" data-dashboard-delete="${esc(dashboard.id)}">Delete</button>
       </div>`;
     }).join("");
@@ -407,6 +409,50 @@
       renderNav();
       if (dashboardIdFromView(state.view) === dashboard.id) renderDashboard();
       renderSettingsDashboards();
+    });
+    panel.querySelectorAll("[data-dashboard-sync]").forEach((button) => button.onclick = async () => {
+      const id = button.dataset.dashboardSync;
+      const dashboard = state.dashboards.find((entry) => entry.id === id);
+      if (!dashboard || dashboardSyncBusy.has(id)) return;
+      dashboardSyncBusy.add(id);
+      button.disabled = true;
+      button.textContent = "Syncing…";
+      try {
+        const result = await api(`/api/v1/dashboards/${encodeURIComponent(id)}/sync`, {
+          method: "POST",
+          body: "{}",
+        });
+        const peers = Array.isArray(result?.peers) ? result.peers : [];
+        const synced = peers.filter((peer) => peer?.ok === true);
+        const failed = peers.filter((peer) => peer?.ok !== true);
+        const omitted = [...new Set(synced.flatMap((peer) =>
+          Array.isArray(peer?.omitted) ? peer.omitted : []))];
+        const omittedText = omitted.length ? ` · omitted missing modules: ${omitted.join(", ")}` : "";
+        if (!peers.length) {
+          toast("Dashboard synced", `${dashboard.name} is already on ${machineName("local")}. No other machines are paired or discovered.`, "ok");
+        } else if (!failed.length) {
+          toast("Dashboard synced", `${dashboard.name} synced to ${synced.length} machine${synced.length === 1 ? "" : "s"}${omittedText}.`, "ok");
+        } else {
+          const detail = failed
+            .map((peer) => `${peer?.name || peer?.id || "Machine"}: ${peer?.error || "failed"}`)
+            .join("; ");
+          toast(
+            synced.length ? `Synced to ${synced.length} of ${peers.length} machines` : "Dashboard not synced",
+            `${detail}${synced.length && omittedText ? omittedText : ""}`,
+            "bad",
+          );
+        }
+      } catch (error) {
+        toast("Could not sync dashboard", error.message, "bad");
+      } finally {
+        dashboardSyncBusy.delete(id);
+        if (button.isConnected) {
+          button.disabled = false;
+          button.textContent = "Sync";
+        } else if (state.view === "settings" && state.settingsTab === "dashboards") {
+          renderSettingsDashboards();
+        }
+      }
     });
     panel.querySelectorAll("[data-dashboard-delete]").forEach((button) => button.onclick = () => {
       const dashboard = state.dashboards.find((entry) => entry.id === button.dataset.dashboardDelete);

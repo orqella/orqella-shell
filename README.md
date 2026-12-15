@@ -23,6 +23,14 @@ switch to **By machine** for separate lists. Home remembers the layout on
 this device. Expand **Offline machines** for cached apps and wake options.
 **Add app** opens the catalog for the machine selected in the sidebar.
 
+## Dashboards
+
+Edit a dashboard from the dashboard toolbar to choose cards and arrange desktop
+and mobile layouts. **Settings → Dashboards** creates, renames, deletes,
+exports and imports dashboards. **Sync** pushes one dashboard's card selection
+and both layout profiles to every paired or discovered machine best-effort;
+each machine keeps only modules it has installed.
+
 ## Build workspace
 
 Choose **New module** or **Edit existing** on the selected machine. **Edit

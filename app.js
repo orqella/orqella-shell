@@ -13,7 +13,7 @@
   };
   // Must match package.json. The daemon refuses bundles outside its API range;
   // this is the shell's own half of the same contract.
-  const SHELL_VERSION = "0.4.1";
+  const SHELL_VERSION = "0.5.0";
   const SHELL_API_MIN = "1.1";
   const SHELL_API_MAX = "1.1";
 
