@@ -1534,11 +1534,12 @@
   let pairExpiry;
   let tailnetBusy = "";
   let tailnetError = "";
+  const forwardingHint = "Manual or shared Serve routes may still expose this hub. Remove forwarding in Tailscale to stop access.";
 
   async function requestTailnetStatus(action = "refresh") {
     if (tailnetBusy) return renderTailnetStatus();
     const disabling = action === "disable";
-    if (disabling && !confirm("Disable Direct on the serving hub? This removes its Tailscale Serve entry and may disconnect remote clients.")) return;
+    if (disabling && !confirm(`Disable Direct on the serving hub? Remote clients may disconnect. ${forwardingHint}`)) return;
     tailnetBusy = action;
     tailnetError = "";
     renderTailnetStatus();
@@ -1548,7 +1549,7 @@
       state.tailnetStatus = status;
       if (action === "refresh") return;
       if (disabling && !status.enabled && !status.serve_configured && !status.error) {
-        toast("Direct disabled", "The serving hub is no longer sharing this dashboard over Tailscale.", "ok");
+        toast("Direct disabled", forwardingHint, "ok");
       } else if (!disabling && status.serving) {
         toast("Direct configured", "Serving this dashboard on your tailnet.", "ok");
       } else {
@@ -1587,6 +1588,7 @@
       hint.textContent = "Refresh to check the hub again.";
     } else if (!status.enabled) {
       line.textContent = "Off";
+      if (state.info?.config?.tailnet?.auto_serve === false) hint.textContent = forwardingHint;
     } else if (missing || !status.running) {
       line.textContent = missing ? "Tailscale not installed" : "Tailscale is not connected";
       hint.textContent = `${missing ? "Install Tailscale and sign in" : "Connect Tailscale"} on the serving hub, then retry setup.`;

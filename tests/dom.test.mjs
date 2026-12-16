@@ -243,6 +243,7 @@ const pageModules = Array.from({ length: 10 }, (_, index) => ({
 
 async function withPage(fn, {
   firstRun = false,
+  manualServe = false,
   dashboards = null,
   dashboardHome = true,
   layouts = {},
@@ -350,6 +351,7 @@ async function withPage(fn, {
     const path = url.pathname;
     if (path === "/api/v1/info") {
       const data = info(origin);
+      if (manualServe) data.config.tailnet = { enabled: true, auto_serve: false };
       if (themeCatalog.includes(generatedTheme)) {
         data.config.theme = generatedTheme.id;
         data.theme_revision = "generated";
@@ -1891,6 +1893,36 @@ async function withSettingsPage(fn, options = {}) {
     await fn(page, errors);
   }, options);
 }
+
+test("Disable Direct warns about manual forwarding before and after confirmation", { skip: domSkip }, async () => {
+  await withSettingsPage(async (page, errors) => {
+    let enabled = true;
+    await page.route("**/api/v1/tailnet", route => route.fulfill({
+      json: { enabled, running: true, serve_configured: enabled },
+    }));
+    await page.route("**/api/v1/tailnet/disable", route => {
+      enabled = false;
+      return route.fulfill({ json: { enabled, serve_configured: false } });
+    });
+    await page.click("[data-view='settings']");
+    const disable = page.getByRole("button", { name: "Disable Direct" });
+    for (const accept of [false, true]) {
+      const response = page.waitForEvent("dialog").then(async dialog => {
+        const message = dialog.message();
+        await (accept ? dialog.accept() : dialog.dismiss());
+        return message;
+      });
+      await disable.click();
+      assert.match(await response, /Manual or shared Serve routes may still expose this hub/);
+      if (!accept) assert.equal(enabled, true);
+    }
+    await page.locator("#tailnetStatusLine", { hasText: "Off" }).waitFor();
+    assert.equal(enabled, false);
+    await page.click("#tailnetRefresh");
+    await page.locator("#tailnetHint", { hasText: "Remove forwarding in Tailscale" }).waitFor();
+    assert.deepEqual(errors, []);
+  }, { manualServe: true });
+});
 
 test("Direct requires a confirmed Serve entry and stays retryable after setup errors", { skip: domSkip }, async () => {
   await withSettingsPage(async (page, errors) => {
