@@ -185,19 +185,20 @@ export async function presentApp(payload, { hub, info, adapter = discoverAdapter
   if (adapter.openApp) {
     let accepted;
     let closed = false;
-    const close = () => {
-      if (closed || signal.aborted) return;
-      closed = true;
-      onReturn?.();
-    };
     try {
       accepted = await clientCall(signal, async child => {
         let verified = !handoff;
+        const close = () => {
+          if (closed || child.aborted || signal.aborted) return;
+          closed = true;
+          onReturn?.();
+        };
         const result = await adapter.openApp({ title, url, handoff }, child, close, handoff ? async () => {
-          if (closed) return false;
+          if (closed || child.aborted || signal.aborted) return false;
           verified = await confirmHandoff(child);
           return verified && !closed;
         } : undefined);
+        if (closed) return false;
         if (result === true && !verified) throw new HubError("handoff_failed");
         return result;
       }, true);
@@ -220,7 +221,10 @@ export async function presentApp(payload, { hub, info, adapter = discoverAdapter
   frame.referrerPolicy = "no-referrer";
   frame.allow = ["fullscreen", "microphone", "camera", "display-capture", "clipboard-read", "clipboard-write"]
     .map(feature => `${feature} ${origin}`).join("; ");
+  let unregister;
   const close = () => {
+    signal.removeEventListener("abort", close);
+    try { unregister?.(); } catch { /* Still retire the browsing context. */ }
     frame.removeAttribute("allow");
     // Retire the browsing context, including its app and login history.
     const parent = frame.parentNode, next = frame.nextSibling;
@@ -246,8 +250,16 @@ export async function presentApp(payload, { hub, info, adapter = discoverAdapter
       finally { pending.remove(); }
     }
     signal.throwIfAborted();
-    const unregister = adapter.registerFrame?.({ frame, origin, kind: "app" });
-    if (unregister) signal.addEventListener("abort", unregister, { once: true });
+    try {
+      unregister = adapter.registerFrame?.({ frame, origin, kind: "app" });
+    } catch {
+      throw new HubError("adapter", "The client could not register this application.");
+    }
+    // Registration can synchronously change views and retire this launch.
+    if (signal.aborted) {
+      try { unregister?.(); } catch { /* The launch is already cancelled. */ }
+      signal.throwIfAborted();
+    }
     await load(frame, url, signal, false);
   } catch (error) {
     if (!signal.aborted) close();
