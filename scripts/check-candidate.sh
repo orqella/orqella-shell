@@ -50,6 +50,9 @@ for client in browser desktop android ios; do
     (if $client == "browser" then .unassessed == [] and .connect_report == $report[0]
      else .simulated and .unassessed == ["connect-shared-origin"] end)' "$tmp/$client.json" >/dev/null
 done
+cat "$tmp"/{browser,desktop,android,ios}.json > "$tmp/results.jsonl"
+node "$kit/conformance/matrix.mjs" "$ORQELLA_TEST_DAEMON" "$archive" "$tmp/results.jsonl" > "$tmp/matrix.json"
+jq -e '.connectEvidenceInArchive and (.runs | length == 4)' "$tmp/matrix.json" >/dev/null
 bash scripts/verify-candidate.sh "shell-v$(jq -er .version package.json)" "$SOURCE_REVISION" "$digest"
 if [[ -n ${GITHUB_OUTPUT:-} ]]; then
   echo "digest=$digest" >> "$GITHUB_OUTPUT"
