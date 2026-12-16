@@ -35,6 +35,9 @@ ORQELLA_CONNECT_REPORT=tests/connect-report.json python3 scripts/package.py
 archive="dist/orqella-shell-$(node -p 'require("./package.json").version').tar.gz"
 "$ORQELLA_TEST_DAEMON" shell verify "$archive" > "$tmp/manifest.json"
 tar -xOzf "$archive" manifest.json | cmp - dist/ORQELLA_SHELL_V2.json
+mkdir "$tmp/static"
+tar -xzf "$archive" -C "$tmp/static" --no-same-owner
+node "$kit/conformance/boundaries.mjs" official "$tmp/static/web"
 digest=$(sha256sum "$archive" | cut -d ' ' -f1)
 profiles=core,modules,overview,settings,remote,apps,workspace,build,administration,fleet
 for client in browser desktop android ios; do
