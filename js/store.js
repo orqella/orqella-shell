@@ -249,7 +249,7 @@
             ...dashboard,
             id: dashboard.id,
             name: typeof dashboard.name === "string" && dashboard.name.trim()
-              ? dashboard.name.trim().slice(0, 60)
+              ? Array.from(dashboard.name.trim()).slice(0, 60).join("")
               : `Dashboard ${index + 1}`,
             defaultVisible: dashboard.id === DEFAULT_DASHBOARD_ID,
             layout: normalizeDashboardLayout(dashboard.layout),
@@ -276,7 +276,7 @@
       .map(({ layout, profiles, protected: retired, defaultVisible, ...dashboard }) => ({
         ...dashboard,
         id: dashboard.id,
-        name: String(dashboard.name || "").trim().slice(0, 60),
+        name: Array.from(String(dashboard.name || "").trim()).slice(0, 60).join(""),
         visible: normalizeDashboardVisible(dashboard.visible),
       }));
   }
@@ -305,7 +305,7 @@
       if (!entry || typeof entry.id !== "string" || !entry.id || seen.has(entry.id)) continue;
       seen.add(entry.id);
       const name = typeof entry.name === "string" && entry.name.trim()
-        ? entry.name.trim().slice(0, 60)
+        ? Array.from(entry.name.trim()).slice(0, 60).join("")
         : `Dashboard ${dashboards.length + 1}`;
       dashboards.push({
         ...entry,

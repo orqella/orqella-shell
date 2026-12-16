@@ -226,36 +226,86 @@ export function watchShell(hub, info, render) {
   return stop;
 }
 
-async function json(response, limit, signal) {
-  if (response.status === 204 || !response.body) return null;
-  const type = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
-  const tooLarge = Number(response.headers.get("content-length")) > limit;
-  if (tooLarge || (response.ok && type !== "application/json" && !type?.endsWith("+json"))) {
-    void response.body.cancel().catch(() => {});
-    if (tooLarge) throw new HubError("size", "Hub response exceeds the limit", response.status);
-    throw new HubError("invalid_response", "Expected JSON from the hub", response.status);
+async function readBytes(response, limit, signal, consume) {
+  if (Number(response.headers.get("content-length")) > limit) {
+    void response.body?.cancel().catch(() => {});
+    throw new HubError("size", "Hub response exceeds the limit", response.status);
   }
+  if (!response.body) return 0;
   const reader = response.body.getReader();
   const cancel = () => { void reader.cancel().catch(() => {}); };
   signal.addEventListener("abort", cancel, { once: true });
-  const decoder = new TextDecoder();
-  let text = "";
   let size = 0;
   try {
     for (;;) {
       const { value, done } = await reader.read();
+      signal.throwIfAborted();
       if (done) break;
       size += value.byteLength;
       if (size > limit) {
-        cancel();
         throw new HubError("size", "Hub response exceeds the limit", response.status);
       }
-      text += decoder.decode(value, { stream: true });
+      const ready = consume(value, signal);
+      if (ready?.then) {
+        // Backpressure belongs to the consumer but it cannot extend the deadline.
+        await new Promise((resolve, reject) => {
+          const abort = () => reject(signal.reason);
+          if (signal.aborted) abort();
+          else signal.addEventListener("abort", abort, { once: true });
+          Promise.resolve(ready).then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+        });
+      }
     }
+    return size;
+  } catch (error) {
+    cancel();
+    throw error;
   } finally {
     signal.removeEventListener("abort", cancel);
     reader.releaseLock();
   }
+}
+
+async function decode(response, limit, signal, stream) {
+  const type = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+  if (stream && response.ok) {
+    const range = response.headers.get("content-range");
+    const interval = /^bytes (\d+)-(\d+)\/(\d+|\*)$/.exec(range);
+    const start = Number(interval?.[1]), end = Number(interval?.[2]);
+    const validRange = stream.range && response.status === 206 && start === stream.range.start &&
+      Number.isSafeInteger(end) && end >= start && (stream.range.end === undefined || end <= stream.range.end) &&
+      (interval[3] === "*" || Number(interval[3]) > end);
+    if ((stream.zip && type !== "application/zip") || !response.body ||
+        (stream.range ? !validRange : response.status !== 200 || range !== null)) {
+      void response.body?.cancel().catch(() => {});
+      throw new HubError("invalid_response", "Unexpected file representation", response.status);
+    }
+    const size = await readBytes(response, limit, signal, async chunk => {
+      try { await stream.onChunk(chunk, signal); }
+      catch { throw new HubError("sink", "File consumer failed"); }
+    });
+    if ((stream.range && size !== end - start + 1) ||
+        (!response.headers.has("content-encoding") && response.headers.has("content-length") &&
+          Number(response.headers.get("content-length")) !== size)) {
+      throw new HubError("invalid_response", "Incomplete file response", response.status);
+    }
+    return Object.freeze({ size, type: type || "application/octet-stream", range, status: response.status });
+  }
+  if (stream) {
+    // File errors may include a private URL. Do not echo or buffer the body.
+    void response.body?.cancel().catch(() => {});
+    return null;
+  }
+  if (response.status === 204 || !response.body) return null;
+  if (response.ok && type !== "application/json" && !type?.endsWith("+json")) {
+    void response.body.cancel().catch(() => {});
+    throw new HubError("invalid_response", "Expected JSON from the hub", response.status);
+  }
+  const decoder = new TextDecoder();
+  let text = "";
+  await readBytes(response, limit, signal, value => {
+    text += decoder.decode(value, { stream: true });
+  });
   text += decoder.decode();
   if (!text) return null;
   try { return JSON.parse(text); } catch {
@@ -265,10 +315,58 @@ async function json(response, limit, signal) {
 }
 
 function segment(value) {
-  if (typeof value !== "string" || !value || value === "." || value === ".." || /[/\\%\0]/.test(value)) {
+  if (typeof value !== "string" || !value || value === "." || value === ".." || /[/\\%\p{Cc}]/u.test(value)) {
     throw new HubError("identifier", "Invalid target identifier");
   }
   return encodeURIComponent(value);
+}
+
+/** One navigation cursor per view. Independent cards never cancel one another. */
+export function createInventory(hub) {
+  let active, generation = 0, closed = false;
+  function invalidate() {
+    active?.abort();
+    active = undefined;
+  }
+  const unsubscribe = hub.subscribe(state => {
+    if (state.phase !== "authorized") invalidate();
+  });
+  return Object.freeze({
+    async select(id, signal) {
+      if (closed) throw new HubError("closed", "Inventory closed");
+      const target = hub.target(id);
+      invalidate();
+      active = new AbortController();
+      const token = ++generation;
+      const current = signal ? AbortSignal.any([signal, active.signal]) : active.signal;
+      const modules = await target.modules(current);
+      if (current.aborted || token !== generation) throw new HubError("stale", "Selection changed");
+      if (!Array.isArray(modules) || modules.some(item => !item?.id || (item.remote_node || "local") !== id) ||
+          new Set(modules.map(item => item.id)).size !== modules.length) {
+        throw new HubError("invalid_response", "Invalid target inventory");
+      }
+      return Object.freeze({ target, modules, generation: token, signal: current });
+    },
+    close() {
+      if (closed) return;
+      closed = true;
+      invalidate();
+      unsubscribe();
+    },
+  });
+}
+
+export function machineLabels(nodes) {
+  const ids = new Set();
+  if (!Array.isArray(nodes)) throw new HubError("invalid_response", "Invalid machine inventory");
+  return nodes.map(node => {
+    if (!node || typeof node.name !== "string" || ids.has(node.id)) {
+      throw new HubError("invalid_response", "Ambiguous machine inventory");
+    }
+    segment(node.id);
+    ids.add(node.id);
+    return Object.freeze({ ...node, label: `${node.name} · ${node.id}` });
+  });
 }
 
 /** A session owns its checks and requests. No proof is retained between calls. */
@@ -315,7 +413,7 @@ export function createSession({ host = globalThis, adapter = discoverAdapter(hos
     }
     return state;
   }
-  async function send(path, { method = "GET", body, signal, headers, limit = 8 * 1024 * 1024, timeoutMs = timeout } = {}) {
+  async function send(path, { method = "GET", body, signal, headers, stream, limit = 8 * 1024 * 1024, timeoutMs = timeout } = {}) {
     if (state.phase === "closed") throw new HubError("closed", "The session has closed");
     if (signal?.aborted) throw new HubError("cancelled", "Request cancelled");
     if (!Number.isSafeInteger(limit) || limit < 1 || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2147483647) {
@@ -327,13 +425,14 @@ export function createSession({ host = globalThis, adapter = discoverAdapter(hos
     signal?.addEventListener("abort", abort, { once: true });
     const timer = setTimeout(abort, timeoutMs);
     try {
-      const zip = path === "/api/v1/modules/import" && method === "POST" && body instanceof Uint8Array;
+      const binary = method === "POST" && body instanceof Uint8Array &&
+        (path === "/api/v1/modules/import" ? "application/zip" : path === "/api/v1/shell/package" && "application/gzip");
       const pending = transport(path, {
         method, cache: "no-store", credentials: "same-origin", redirect: "error", signal: control.signal,
         headers: { "X-Orqella": "1", ...headers,
           ...(revision && path.startsWith("/api/v1/") && { "X-Orqella-Session-Revision": revision }),
-          ...(body === undefined ? {} : { "Content-Type": zip ? "application/zip" : "application/json" }) },
-        body: body === undefined || zip ? body : JSON.stringify(body),
+          ...(body === undefined ? {} : { "Content-Type": binary || "application/json" }) },
+        body: body === undefined || binary ? body : JSON.stringify(body),
       });
       // Custom clients can ignore cancellation or return synthetic streaming
       // responses. A deadline still settles the caller and retires the read.
@@ -348,7 +447,7 @@ export function createSession({ host = globalThis, adapter = discoverAdapter(hos
         }, reject);
       });
       if (control.signal.aborted) throw control.signal.reason;
-      const data = await json(response, limit, control.signal);
+      const data = await decode(response, limit, control.signal, stream);
       if (control.signal.aborted) throw new Error();
       if (!response.ok) {
         const code = data?.code || ({ 401: "unauthorized", 403: "forbidden", 409: "conflict", 404: "unavailable" })[response.status] || "http";
@@ -432,15 +531,15 @@ export function createSession({ host = globalThis, adapter = discoverAdapter(hos
     rechecking ??= verify().finally(() => { rechecking = undefined; });
     return rechecking;
   }
-  async function request(path, { method, body, signal, limit, timeoutMs } = {}) {
+  async function exchange(path, options) {
     if (state.phase !== "authorized") throw new HubError("locked", "Verify the hub session first");
-    if (!path.startsWith("/api/v1/") || /[\\#\0]/.test(path) ||
-        !new URL(path, host.location.origin).pathname.startsWith("/api/v1/")) {
+    if (typeof path !== "string" || !path.startsWith("/api/v1/") || /[\\#\p{Cc}]/u.test(path) ||
+        path.split("?", 1)[0].split("/").some(part => /^(?:\.|%2e){1,2}$|%(?:2f|5c|00)/i.test(part))) {
       throw new HubError("path", "Expected a hub API path");
     }
     const current = generation;
     try {
-      const result = await send(path, { method, body, signal, limit, timeoutMs });
+      const result = await send(path, options);
       if (generation !== current) throw new HubError("stale", "Session changed");
       if (path === "/api/v1/info") {
         checkedNavigation = result?.platform?.features?.includes("modules.navigation.checked") === true;
@@ -451,6 +550,54 @@ export function createSession({ host = globalThis, adapter = discoverAdapter(hos
       if (generation === current && (error.status === 401 || error.code === "network" || error.code === "timeout")) await check();
       throw error;
     }
+  }
+  // Best effort only. This idempotent write may outlive the document, so
+  // require both the original layout revision and the verified session.
+  function flushLayout(id, profile, base, layout) {
+    if (!revision || state.phase !== "authorized" || !["desktop", "mobile"].includes(profile) ||
+        !Number.isSafeInteger(base) || base < 0 || !layout || typeof layout !== "object" || Array.isArray(layout)) return;
+    try {
+      const path = `/api/v1/dashboards/${segment(id)}/layout/${profile}`;
+      const body = JSON.stringify({ revision: base, layout });
+      if (new TextEncoder().encode(body).byteLength > 65536) return;
+      void Promise.resolve(transport(path, {
+        method: "PUT", keepalive: true, credentials: "same-origin", cache: "no-store", redirect: "error",
+        headers: { "Content-Type": "application/json", "X-Orqella": "1", "X-Orqella-Session-Revision": revision },
+        body,
+      })).then(response => response.body?.cancel()).catch(() => {});
+    } catch { /* Keep the draft until a normal save confirms it. */ }
+  }
+  async function request(path, { method, body, signal, limit, timeoutMs, review } = {}) {
+    const headers = {};
+    if (review !== undefined) {
+      const uuid = value => typeof value === "string" && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(value);
+      if (path !== "/api/v1/shell/package" || method !== "POST" || !(body instanceof Uint8Array) ||
+          !uuid(review?.revision) || !/^[a-f0-9]{64}$/.test(review.digest) ||
+          (review.repair !== undefined && !uuid(review.repair))) {
+        throw new HubError("review", "Invalid package review");
+      }
+      headers["X-Orqella-Approve"] = review.digest;
+      headers["X-Orqella-Revision"] = review.revision;
+      if (review.repair) headers["X-Orqella-Repair"] = review.repair;
+    }
+    return exchange(path, { method, body, signal, limit, timeoutMs, headers });
+  }
+  async function stream(path, { onChunk, signal, limit, timeoutMs, range } = {}) {
+    const zip = /^\/api\/v1\/(?:nodes\/[^/?]+\/)?modules\/[^/?]+\/export$/.test(path);
+    const download = /^\/api\/v1\/(?:nodes\/[^/?]+\/)?downloads\/[^/?]+(?:\/[^/?]+)?$/.test(path);
+    if ((!zip && !download) || /%(?:2e|2f|5c)|\/\.{1,2}\//i.test(path) ||
+        typeof onChunk !== "function" || !Number.isSafeInteger(limit)) {
+      throw new HubError("options", "Expected a file operation, byte limit and chunk handler");
+    }
+    const headers = {};
+    if (range !== undefined) {
+      if (!download || !Number.isSafeInteger(range?.start) || range.start < 0 ||
+          (range.end !== undefined && (!Number.isSafeInteger(range.end) || range.end < range.start))) {
+        throw new HubError("options", "Invalid download range");
+      }
+      headers.Range = `bytes=${range.start}-${range.end ?? ""}`;
+    }
+    return exchange(path, { signal, limit, timeoutMs, headers, stream: { zip, range, onChunk } });
   }
   async function describe() {
     const info = await request("/api/v1/info");
@@ -640,7 +787,7 @@ export function createSession({ host = globalThis, adapter = discoverAdapter(hos
     });
   }
   return Object.freeze({
-    adapter, get state() { return state; }, connect, check, describe, request, target,
+    adapter, get state() { return state; }, connect, check, describe, request, stream, flushLayout, target,
     subscribe(listener) {
       if (state.phase !== "closed") listeners.add(listener);
       return () => listeners.delete(listener);

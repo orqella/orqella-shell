@@ -377,7 +377,7 @@ async function withPage(fn, {
       firstRun = false;
       return route.fulfill({ json: { ok: true } });
     }
-    if (path === "/api/v1/ecosystem/pins") {
+    if (path === "/api/v1/ecosystem/pins" || path === "/api/v1/ecosystem/pins/checked") {
       const conflicts = [];
       if (route.request().method() === "PUT") {
         const body = route.request().postDataJSON();
@@ -1170,7 +1170,7 @@ test("search pins a machine-specific app before Home is visited", { skip: domSki
   await withPage(async (page, errors) => {
     await page.click("#searchButton");
     const pin = page.locator('[data-destination="module:local:demo-page"] [aria-pressed]');
-    const saved = page.waitForResponse(r => r.url().endsWith("/ecosystem/pins") && r.request().method() === "PUT");
+    const saved = page.waitForResponse(r => r.url().endsWith("/ecosystem/pins/checked") && r.request().method() === "PUT");
     await pin.click();
     const result = await (await saved).json();
     assert.ok(result.pins["local\u0000demo-page"]);
@@ -1186,7 +1186,7 @@ test("ecosystem pins survive a new origin through the daemon", { skip: domSkip }
     await page.waitForSelector("#ecosystem");
     await page.waitForSelector(".eco-grid .app-tile");
     const saved = page.waitForResponse((response) =>
-      response.url().endsWith("/api/v1/ecosystem/pins")
+      response.url().endsWith("/api/v1/ecosystem/pins/checked")
       && response.request().method() === "PUT"
     );
     await page.locator(".eco-grid .app-pin").first().click();
@@ -1216,7 +1216,7 @@ test("a failed pin save is retried from the local pending state", { skip: domSki
     await page.waitForSelector("#ecosystem");
     await page.waitForSelector(".eco-grid .app-tile");
     let failed = false;
-    await page.route("**/api/v1/ecosystem/pins", async (route) => {
+    await page.route("**/api/v1/ecosystem/pins/checked", async (route) => {
       if (!failed && route.request().method() === "PUT") {
         failed = true;
         return route.fulfill({
@@ -1227,13 +1227,13 @@ test("a failed pin save is retried from the local pending state", { skip: domSki
       return route.fallback();
     });
     const attempted = page.waitForResponse((response) =>
-      response.url().endsWith("/api/v1/ecosystem/pins")
+      response.url().endsWith("/api/v1/ecosystem/pins/checked")
       && response.request().method() === "PUT"
     );
     await page.locator(".eco-grid .app-pin").first().click();
     await attempted;
     await page.waitForSelector(".eco-grid .is-pinned");
-    const retry = page.waitForResponse(r => r.url().endsWith("/ecosystem/pins") && r.request().method() === "PUT");
+    const retry = page.waitForResponse(r => r.url().endsWith("/ecosystem/pins/checked") && r.request().method() === "PUT");
     await page.reload();
     assert.equal(Object.keys((await (await retry).json()).pins).length, 1);
     await page.waitForSelector(".eco-grid .is-pinned");

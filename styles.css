@@ -1235,3 +1235,11 @@ body:has(> #sessionBanner:not([hidden])) > :not(#sessionBanner) { display: none 
 
 .nav-item.page-drop-before { box-shadow: 0 -2px var(--mint); }
 .nav-item.page-drop-after { box-shadow: 0 2px var(--mint); }
+#dashboardSync {
+  max-height: 65vh;
+  max-width: min(90vw, 36rem);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+#dashboardSync details { margin-block: .5rem; }
+#dashboardSync summary { cursor: pointer; }

@@ -55,6 +55,19 @@ export function copyName(name, list) {
   }
 }
 
+// Order is a permutation of surviving IDs, never a replacement definition
+// list. A dashboard created since the move keeps its current slot.
+export function orderDashboards(dashboards, order) {
+  const current = byId(dashboards);
+  if (current.size !== dashboards.length || !Array.isArray(order) ||
+      order.some(id => typeof id !== "string") || new Set(order).size !== order.length) {
+    throw new Error("Invalid dashboard order");
+  }
+  const moved = new Set(order.filter(id => current.has(id)));
+  const ids = moved.values();
+  return dashboards.map(item => moved.has(item.id) ? current.get(ids.next().value) : item);
+}
+
 // Low-level merge for full editors. 'base' is the exact list shown when the
 // edit began, never a read made after a failed write.
 export function mergeDashboards(base, local, remote, changedLayouts = [], pendingLayouts = [], newId = () => crypto.randomUUID()) {
@@ -95,11 +108,11 @@ export function mergeDashboards(base, local, remote, changedLayouts = [], pendin
     }
   }
   const surviving = list => list.map(d => d.id).filter(id => before.has(id) && mine.has(id) && result.has(id));
-  const order = surviving(local);
-  const reordered = !same(order, surviving(base));
-  const dashboards = [...result.values()].map(d =>
-    reordered && before.has(d.id) && mine.has(d.id) ? result.get(order.shift()) : d);
-  return { dashboards, conflicts };
+  const order = surviving(local), original = surviving(base), hub = surviving(remote);
+  const dashboards = [...result.values()];
+  if (same(order, original) || same(order, hub)) return { dashboards, conflicts };
+  if (!same(hub, original)) return { dashboards, conflicts, orderConflict: order };
+  return { dashboards: orderDashboards(dashboards, order), conflicts };
 }
 
 function patchFields(source, edits) {
@@ -508,7 +521,7 @@ export function createActivity(hub) {
         throw new Error("Missing original pin revision");
       }
       if (!patch && !(await readPins(signal)).patch) throw new Error("Update this hub before changing pins.");
-      const result = await hub.request(pinPath, { method: "PUT", body: { changes, expected }, signal });
+      const result = await hub.request(`${pinPath}/checked`, { method: "PUT", body: { changes, expected }, signal });
       const saved = pinSnapshot(result);
       if (!saved.patch || !Array.isArray(result.conflicts) ||
           result.conflicts.some(key => typeof key !== "string" || !Object.hasOwn(changes, key))) {

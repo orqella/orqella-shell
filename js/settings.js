@@ -429,7 +429,7 @@
         toast("Name already used", name, "bad");
         return;
       }
-      dashboard.name = name.slice(0, 60);
+      dashboard.name = Array.from(name).slice(0, 60).join("");
       input.value = input.defaultValue = dashboard.name;
       saveSharedDashboards("Dashboard renamed");
       renderNav();
@@ -513,7 +513,7 @@
       }
       const dashboard = {
         id: newDashboardId(),
-        name: name.slice(0, 60),
+        name: Array.from(name).slice(0, 60).join(""),
         defaultVisible: false,
         layout: defaultDashboardLayout(),
         visible: {},

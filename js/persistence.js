@@ -30,6 +30,8 @@
     let savedMessage = "";
     const dirtyProfiles = new Map();
     let shelf, writer, record, recovered, durable;
+    let orders, applyingOrder;
+    const tabOnlyOrders = new Set();
     const tabKey = "orqella.official.writer";
     const layoutKey = (id, profile) => `${id}\u0000${profile}`;
 
@@ -105,8 +107,9 @@
       const installation = global.OrqellaShell?.installation || "official";
       Store.useHub(createPreferences, hub, installation);
       writer = newDashboardId();
-      shelf = global.OrqellaWorkspace.draftShelf({ hub: hub || writer,
-        product: "io.orqella.shell", installation, target: "local" });
+      const scope = { hub: hub || writer, product: "io.orqella.shell", installation };
+      shelf = global.OrqellaWorkspace.draftShelf({ ...scope, target: "local" });
+      orders = global.OrqellaWorkspace.draftShelf({ ...scope, target: "dashboard-order" });
       state.node = Store.storage().getItem("orqella.node") || "local";
       Object.assign(state, loadViewState(), { pagePrefs: loadPagePrefs(), pageOrder: loadPageOrder() });
       draft = Store.pending();
@@ -179,9 +182,60 @@
       }
     }
 
+    function reviewOrder() {
+      if (!dashboardsLoaded || draft || dirtyProfiles.size) return;
+      const status = $("dashboardSync");
+      syncStatus("");
+      for (const item of orders.list()) {
+        let proposed;
+        try { proposed = global.OrqellaWorkspace.orderDashboards(baseline, item.data); }
+        catch { continue; }
+        if (proposed.every((d, i) => d.id === baseline[i].id)) {
+          orders.clear(item);
+          continue;
+        }
+        const revision = dashboardsRevision;
+        status.hidden = false;
+        status.textContent = "Dashboard order changed on another device. Kept the hub order.";
+        if (tabOnlyOrders.has(item.token)) status.append(" Your order is only in this tab.");
+        const preview = document.createElement("details");
+        const summary = document.createElement("summary");
+        summary.textContent = "Compare orders";
+        preview.append(summary);
+        for (const [label, list] of [["Hub", baseline], ["Mine", proposed]]) {
+          const line = document.createElement("p");
+          line.textContent = `${label}: ${list.map(d => d.name).join(" → ")}`;
+          preview.append(line);
+        }
+        const apply = document.createElement("button");
+        apply.className = "button small-button";
+        apply.textContent = "Apply my order";
+        apply.onclick = () => {
+          if (pendingSaves()) return toast("Save pending", "Finish saving your changes first.", "bad");
+          if (revision !== dashboardsRevision || orders.get(item.id)?.token !== item.token) return reviewOrder();
+          applyingOrder = item;
+          applySharedDashboards(proposed);
+          saveSharedDashboards("Dashboard order updated");
+        };
+        const dismiss = document.createElement("button");
+        dismiss.className = "button ghost small-button";
+        dismiss.textContent = "Dismiss";
+        dismiss.onclick = () => {
+          orders.clear(item);
+          reviewOrder();
+        };
+        status.append(preview, apply, " ", dismiss);
+        break;
+      }
+    }
+
     function confirmSaved() {
       if (draft || layoutPushRunning || pendingLayoutPushes.size || pendingLayoutTargets().length) return;
-      syncStatus("");
+      if (applyingOrder) {
+        orders.clear(applyingOrder);
+        applyingOrder = null;
+      }
+      reviewOrder();
       if (savedMessage) toast(savedMessage, "Saved on this hub", "ok");
       savedMessage = "";
     }
@@ -254,6 +308,14 @@
             dashboardsRevision = latest.revision;
             dashboards = merged.dashboards;
             dashboardsPushAgain = false;
+            if (merged.orderConflict) {
+              if (!applyingOrder) {
+                const savedOrder = orders.save(writer, merged.orderConflict);
+                if (!savedOrder.durable) tabOnlyOrders.add(savedOrder.record.token);
+              }
+              applyingOrder = null;
+              savedMessage = "";
+            }
             for (const conflict of merged.conflicts) {
               if (conflict.deleted) {
                 savedMessage = "";
@@ -421,19 +483,7 @@
       if (!layoutsLoaded || draft || !global.__orqellaSessionReady) return;
       for (const entry of pendingLayoutTargets()) {
         const layout = dashboardLayout(entry.id, entry.profile);
-        if (!layout) continue;
-        try {
-          void fetch(
-            `/api/v1/dashboards/${encodeURIComponent(entry.id)}/layout/${encodeURIComponent(entry.profile)}`,
-            {
-              method: "PUT",
-              keepalive: true,
-              credentials: "same-origin",
-              headers: { "Content-Type": "application/json", "X-Orqella": "1" },
-              body: JSON.stringify({ layout, revision: entry.revision || 0 }),
-            },
-          ).catch(() => {});
-        } catch {}
+        if (layout) global.OrqellaApi.flushLayout(entry.id, entry.profile, entry.revision, layout);
       }
     }
 
@@ -587,6 +637,7 @@
         rerender,
         layouts: applyLayouts ? remote.layouts : null,
       });
+      reviewOrder();
       return true;
     }
 

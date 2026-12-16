@@ -43,6 +43,10 @@ and mobile layouts. **Settings → Dashboards** creates, renames, deletes,
 exports and imports dashboards. **Sync** pushes one dashboard's card selection
 and both layout profiles to every paired or discovered machine best-effort;
 each machine keeps only modules it has installed.
+If another device rearranged your dashboard list while you were offline,
+the hub's order stays in place. **Compare orders** previews the change.
+Choose **Apply my order** to move the surviving dashboards, or **Dismiss**
+to keep the current order. New dashboards keep their positions.
 
 ## Build workspace
 

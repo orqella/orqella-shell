@@ -24,6 +24,7 @@
       return import("./admin.js").then(({ updateAdmin }) => updateAdmin(session, kind, info));
     },
     request: (path, options) => hub.request(path, options),
+    flushLayout: (...args) => hub?.flushLayout(...args),
     workshop(node) {
       if (!workshops.has(node)) {
         const session = hub;
