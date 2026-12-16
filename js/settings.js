@@ -216,7 +216,7 @@
   }
 
   function refreshAccess(module) {
-    if (state.view !== "settings" || !state.settingsFrames.has(module.id)) return;
+    if (state?.view !== "settings" || !state.settingsFrames.has(module.id)) return;
     const panel = $("settingsPanel");
     const count = module.pending_permissions?.length || 0;
     const option = [...($("settingsModuleSelect")?.options || [])].find(item => item.value === module.id);
@@ -532,20 +532,14 @@
     });
   }
 
-  let renderedTheme;
-  async function watchTheme() {
-    if (!state.info?.theme_stamp || !state.info.platform?.features?.includes("config.theme.checked")) return;
-    const { themeAdmin, themeCatalog } = await import("./admin.js");
-    renderedTheme = themeCatalog(state.info);
-    themeAdmin(global.OrqellaApi).watch(() => themeBusy ? null : renderedTheme, async signal => {
-      themeBusy = true;
+  async function refreshHubTheme(signal) {
+    themeBusy = true;
+    updateThemeAgentUi();
+    try { await refreshTheme(signal); }
+    finally {
+      themeBusy = false;
       updateThemeAgentUi();
-      try { await refreshTheme(signal); }
-      finally {
-        themeBusy = false;
-        updateThemeAgentUi();
-      }
-    });
+    }
   }
 
   async function refreshTheme(signal) {
@@ -553,7 +547,7 @@
     const catalog = await themeAdmin(global.OrqellaApi).catalog(signal);
     const selected = catalog.themes.find(theme => theme.id === catalog.selected);
     await reloadTheme($("themeStylesheet"), signal);
-    renderedTheme = catalog;
+    state.renderedTheme = catalog;
     state.info.themes = catalog.themes;
     state.info.theme_revision = catalog.revision;
     state.info.theme_stamp = catalog.stamp;
@@ -1940,7 +1934,8 @@
 
   global.OrqellaSettings = {
     refreshAccess,
-    watchTheme,
+    get themeBusy() { return themeBusy; },
+    refreshHubTheme,
     openModuleIndex,
     saveBuildAgent,
     installOpenCode,

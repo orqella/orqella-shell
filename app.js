@@ -216,7 +216,7 @@
       if (state.app) return;
       if (state.view === "home") Ecosystem.render();
       else if (dashboardIdFromView(state.view)) renderDashboard();
-      else if (state.view === "settings" && state.settingsTab === "dashboards") renderSettingsDashboards();
+      else if (state.view === "settings" && state.settingsTab === "dashboards") Settings?.renderSettingsDashboards();
     },
   });
 
@@ -279,8 +279,8 @@
   const Ecosystem = window.OrqellaEcosystem;
   Ecosystem.install({ $, esc, api, read, openModuleOnNode, state, selectView, wakeAndSelect, openPermissions, moduleIconUrl });
 
-  const Settings = window.OrqellaSettings;
-  Settings.install({
+  let Settings, loadingSettings;
+  const settingsContext = {
     state, $, esc, api, toast, render, renderNav, refresh, selectModule: chooseModule,
     saveViewState, renderDashboard, saveSharedDashboards, saveDashboardLayout, syncDashboard, otherDrafts,
     savePageOrder, dashboardIdFromView, selectDashboard,
@@ -290,11 +290,27 @@
     nativeDisconnect, nativeKeepScreenOn, nativeBackgroundKeepAlive,
     moduleKey, pageVisible, openPermissions,
     moduleFrameSrc, moduleFrameSandbox, moduleUsable,
-  });
-  const {
-    renderSettings,
-    renderSettingsDashboards,
-  } = Settings;
+  };
+
+  function loadSettings() {
+    return loadingSettings ??= Promise.all([
+      import("./js/settings.js"), import("./js/fleet.js"),
+      import("./js/recipes.js"), import("./js/history.js"),
+    ]).then(() => {
+      window.OrqellaSettings.install(settingsContext);
+      Settings = window.OrqellaSettings;
+    });
+  }
+
+  async function watchTheme() {
+    if (!state.info?.theme_stamp || !state.info.platform?.features?.includes("config.theme.checked")) return;
+    const { themeAdmin, themeCatalog } = await import("./js/admin.js");
+    state.renderedTheme = themeCatalog(state.info);
+    themeAdmin(window.OrqellaApi).watch(() => Settings?.themeBusy ? null : state.renderedTheme, async signal => {
+      await loadSettings();
+      if (!signal.aborted && !Settings.themeBusy) await Settings.refreshHubTheme(signal);
+    });
+  }
 
   const Build = window.OrqellaBuild;
   Build.install({ state, $, esc, toast, currentNode, moduleIconUrl, openConversationPayload,
@@ -382,6 +398,10 @@
           return target?.online === false ? wakeAndSelect(target) : switchNode(id);
         } });
       validateViewState();
+      if (state.info?.onboarding?.completed === false) {
+        await Promise.all([loadSettings(), import("./js/onboarding.js")]);
+        if (!window.__orqellaSessionReady) return;
+      }
       // Show navigation only once it can be bound in this same task.
       revealShell();
       if (!requestedModule || !selectModule(requestedModule)) {
@@ -398,7 +418,7 @@
       });
       window.dispatchEvent(new Event("orqella:shell-ready"));
       watchDashboard(state.info, pendingSaves);
-      void Settings.watchTheme().catch(error => toast("Theme refresh unavailable", error.message, "bad"));
+      void watchTheme().catch(error => toast("Theme refresh unavailable", error.message, "bad"));
     } catch (error) {
       showStartupError("Could not open the dashboard", error.message);
     }
@@ -679,7 +699,7 @@
     const core = $("coreView");
     if (state.app || state.view !== "home") Ecosystem.unmount();
     if (state.app || !dashboardIdFromView(state.view)) Dashboard.unmount();
-    if (state.app || state.view !== "settings") Settings.unmount();
+    if (state.app || state.view !== "settings") Settings?.unmount();
     if (state.app || state.view !== "build") Build.unmount();
     // CSS hiding keeps cards and settings iframes polling in the background.
     if ((state.app || state.view.startsWith("module:")) && core.firstChild) core.replaceChildren();
@@ -1279,7 +1299,8 @@
 
   function browseApps(query = "") {
     selectView("settings");
-    Settings.openModuleIndex(query);
+    if (Settings) Settings.openModuleIndex(query);
+    else $("loadingSettings").dataset.browse = query;
   }
 
   $("coreView").addEventListener("click", (event) => {
@@ -1489,7 +1510,22 @@
       return;
     }
     if (view === "build") return renderBuild();
-    if (view === "settings") return renderSettings();
+    if (view === "settings") {
+      if (Settings) return Settings.renderSettings();
+      const pending = document.createElement("p");
+      pending.id = "loadingSettings";
+      pending.setAttribute("role", "status");
+      pending.textContent = "Loading settings…";
+      $("coreView").replaceChildren(pending);
+      loadSettings().then(() => {
+        if (!pending.isConnected || !window.__orqellaSessionReady || state.view !== "settings" || state.app) return;
+        Settings.renderSettings();
+        if (pending.dataset.browse !== undefined) Settings.openModuleIndex(pending.dataset.browse);
+      }, () => {
+        pending.textContent = "Settings couldn’t load. Save your work and reload the dashboard.";
+      });
+      return;
+    }
     if (dashboardIdFromView(view)) return renderDashboard();
     return Ecosystem.render();
   }
@@ -1570,7 +1606,7 @@
         if (review.target === state.node && next?.instance_id === result.module.instance_id) {
           const index = state.modules.findIndex(item => item.instance_id === next.instance_id);
           if (index >= 0) state.modules[index] = next;
-          Settings.refreshAccess(next);
+          Settings?.refreshAccess(next);
         }
         return;
       }

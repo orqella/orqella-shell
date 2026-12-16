@@ -967,6 +967,31 @@ test("a newer Home choice supersedes a slow peer without changing the selected m
   }, { dashboardHome: false, modules: [demoPage], nodes: launchNodes });
 });
 
+test("delayed settings imports cannot displace a later navigation", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.waitForSelector("#ecoMachines");
+    const settings = '[data-view="settings"]';
+    let release;
+    const blocked = new Promise(resolve => { release = resolve; });
+    await page.route("**/js/fleet.js", async route => {
+      await blocked;
+      await route.fallback();
+    });
+    const loading = page.waitForRequest("**/js/fleet.js");
+    await page.click(settings);
+    await loading;
+    await page.waitForSelector("#loadingSettings");
+    await page.click('.brand[data-view="home"]');
+    release();
+    await page.waitForFunction(() => !!window.OrqellaFleet);
+    await page.waitForSelector("#ecoMachines");
+    assert.equal(await page.locator("#settingsPanel").count(), 0);
+    await page.click(settings);
+    await page.waitForSelector("#settingsPanel");
+    assert.deepEqual(errors, []);
+  }, { dashboardHome: false, modules: [demoPage], nodes: launchNodes });
+});
+
 test("restoring a sleeping peer stays passive; direct selection requires a matching wake receipt", { skip: domSkip }, async () => {
   const asleep = { ...launchNodes[1], online: false, wake: true };
   await withPage(async (page, errors) => {
