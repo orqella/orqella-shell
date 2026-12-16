@@ -47,11 +47,11 @@ export function sharedConnect(adapter, host = globalThis) {
 // Absence only counts in a complete machine list from the hub. A failed
 // probe or a 401 from an individual peer is not a withdrawal.
 export function targetWithdrawal(nodes, id) {
-  if (id === "local" || !Array.isArray(nodes) || !nodes.some(n => n?.id === "local") ||
-      nodes.some(n => !n || typeof n.id !== "string" || !n.id)) return;
-  const matches = nodes.filter(n => n.id === id);
-  if (!matches.length) return "removed";
-  if (matches.length === 1 && matches[0].access_denied === true) return "denied";
+  if (id === "local") return;
+  try { checkedMachines(nodes); } catch { return; }
+  const peer = nodes.find(n => n.id === id);
+  if (!peer) return "removed";
+  if (peer.access_denied === true) return "denied";
 }
 
 /** Private presentation state only. The daemon owns shared documents. */
@@ -137,10 +137,11 @@ export function shellChoice(registry, adapter, host = globalThis) {
   const key = (registry.overrides && preferred) || registry.default;
   const item = registry.products.find(p => p.key === key && !p.revoked);
   const shared = adapter.client === "connect" && adapter.sharedOrigin;
-  const supports = product => product.clients.includes(adapter.client) &&
-    (!shared || product.profiles.includes("connect-shared-origin"));
+  const supports = (product, attested) => product.clients.includes(adapter.client) &&
+    (!shared || (attested === true && product.profiles.includes("connect-shared-origin")));
   const release = item?.releases[0];
-  const allowed = key === "embedded" || !!(release?.approved && release.compatible && supports(release.product));
+  const allowed = key === "embedded" || !!(release?.approved && release.compatible &&
+    supports(release.product, release.connect_attested));
   return { preference, raw, preferred, official: official?.key, supports, key, allowed };
 }
 
@@ -401,17 +402,23 @@ export function createInventory(hub) {
   });
 }
 
-export function machineLabels(nodes) {
+function checkedMachines(nodes) {
   const ids = new Set();
   if (!Array.isArray(nodes)) throw new HubError("invalid_response", "Invalid machine inventory");
-  return nodes.map(node => {
-    if (!node || typeof node.name !== "string" || ids.has(node.id)) {
+  for (const node of nodes) {
+    if (!node || typeof node.name !== "string" || typeof node.online !== "boolean" || ids.has(node.id) ||
+        (node.access_denied !== undefined && typeof node.access_denied !== "boolean")) {
       throw new HubError("invalid_response", "Ambiguous machine inventory");
     }
     segment(node.id);
     ids.add(node.id);
-    return Object.freeze({ ...node, label: `${node.name} · ${node.id}` });
-  });
+  }
+  if (!ids.has("local")) throw new HubError("invalid_response", "Incomplete machine inventory");
+  return nodes;
+}
+
+export function machineLabels(nodes) {
+  return checkedMachines(nodes).map(node => Object.freeze({ ...node, label: `${node.name} · ${node.id}` }));
 }
 
 /** A session owns its checks and requests. No proof is retained between calls. */
@@ -623,6 +630,8 @@ export function createSession({ host = globalThis, adapter = discoverAdapter(hos
         ["product", "repository", "key"].every(key => typeof body[key] === "string" && body[key]);
       const archive = path === "/api/v1/shell/package" && body instanceof Uint8Array;
       if (method !== "POST" || typeof review?.digest !== "string" || !/^[a-f0-9]{64}$/.test(review.digest) ||
+          (review.reviewedConnect !== undefined && (!archive || typeof review.reviewedConnect !== "string" ||
+            !/^[a-f0-9]{64}$/.test(review.reviewedConnect))) ||
           !(publisher || archive) || (publisher && (review.revision !== undefined || review.repair !== undefined)) ||
           (archive && (!uuid(review.revision) || (review.repair !== undefined && !uuid(review.repair))))) {
         throw new HubError("review", "Invalid dashboard approval");
@@ -631,6 +640,7 @@ export function createSession({ host = globalThis, adapter = discoverAdapter(hos
       if (archive) {
         headers["X-Orqella-Revision"] = review.revision;
         if (review.repair) headers["X-Orqella-Repair"] = review.repair;
+        if (review.reviewedConnect) headers["X-Orqella-Reviewed-Connect"] = review.reviewedConnect;
       }
     }
     return exchange(path, { method, body, signal, limit, timeoutMs, headers });
@@ -764,7 +774,7 @@ export function createSession({ host = globalThis, adapter = discoverAdapter(hos
         timer = setTimeout(checkAccess, 0);
       }
       async function inspectPeer(signal) {
-        const nodes = await request("/api/v1/nodes", { signal });
+        const nodes = checkedMachines(await request("/api/v1/nodes", { signal }));
         if (signal.aborted) return;
         const reason = targetWithdrawal(nodes, id);
         if (reason) {
@@ -882,7 +892,7 @@ export function createSession({ host = globalThis, adapter = discoverAdapter(hos
       saveConfig: (module, body, signal) => request(`${modules}/${segment(module)}/config/checked`,
         { method: "POST", body, signal, timeoutMs: 300000 }),
       capabilities: signal => request(`${root}/capabilities`, { signal, limit: 65536 }),
-      probe: signal => request(`${root}/probe`, { method: "POST", body: {}, signal }),
+      probe: async signal => checkedMachines(await request(`${root}/probe`, { method: "POST", body: {}, signal })),
       async launchTarget(body, signal) {
         if (checkedNavigation === undefined) await request("/api/v1/info", { signal });
         if (!checkedNavigation) throw new HubError("unsupported", "Update the hub or select the machine manually.");
@@ -925,7 +935,7 @@ export function createSession({ host = globalThis, adapter = discoverAdapter(hos
       if (state.phase !== "closed") listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    nodes: signal => request("/api/v1/nodes", { signal }),
+    nodes: async signal => checkedMachines(await request("/api/v1/nodes", { signal })),
     close() {
       generation++;
       for (const control of inflight) control.abort();

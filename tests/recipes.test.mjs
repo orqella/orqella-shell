@@ -133,10 +133,10 @@ test("JSON download, preview, machine mapping and ordered hub-only saves", {
     };
     window.OrqellaRecipes.mount({
       container: document.querySelector("div"), state,
-      api: async (path, options) => {
-        calls.push([path, options?.method || "GET"]);
+      target: id => ({ modules: async () => {
+        calls.push(["inventory", id]);
         return state.localModules;
-      },
+      } }),
       toast: (title) => calls.push(title),
       saveSharedDashboards: (message, initialId) => {
         calls.push([message, state.dashboards.length, initialId]);
@@ -187,6 +187,6 @@ test("JSON download, preview, machine mapping and ordered hub-only saves", {
     visible: { cpu: true, "target:cpu": true, "target:disk": true },
   });
   assert.deepEqual(calls, [
-    ["/api/v1/nodes/target/modules", "GET"], ["Recipe imported", 2, id], "render",
+    ["inventory", "target"], ["Recipe imported", 2, id], "render",
   ]);
 });

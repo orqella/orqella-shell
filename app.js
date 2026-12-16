@@ -277,7 +277,7 @@
   } = Dashboard;
 
   const Ecosystem = window.OrqellaEcosystem;
-  Ecosystem.install({ $, esc, api, read, openModuleOnNode, state, selectView, wakeAndSelect, openPermissions, moduleIconUrl });
+  Ecosystem.install({ $, esc, openModuleOnNode, state, selectView, wakeAndSelect, openPermissions, moduleIconUrl });
 
   let Settings, loadingSettings;
   const settingsContext = {
@@ -392,7 +392,7 @@
         applyInventory(inventory, inventoryGeneration, true),
       ]);
       if (!window.__orqellaSessionReady) return;
-      window.OrqellaSearch.init({ state, api, read, toast, openModule: openModuleOnNode, selectView,
+      window.OrqellaSearch.init({ state, toast, openModule: openModuleOnNode, selectView,
         selectNode: id => {
           const target = state.nodes.find(node => node.id === id);
           return target?.online === false ? wakeAndSelect(target) : switchNode(id);
@@ -425,15 +425,11 @@
   }
 
   function readInventory() {
-    return Promise.all([read("/api/v1/modules"), read("/api/v1/nodes")]);
+    return Promise.all([fetchModules("local"), window.OrqellaApi.nodes()]);
   }
 
-  async function fetchModules(node, signal) {
-    const modules = await read(node === "local" ? "/api/v1/modules"
-      : `/api/v1/nodes/${encodeURIComponent(node)}/modules`, { signal });
-    if (!Array.isArray(modules) || modules.some(m => !m?.id || (m.remote_node && m.remote_node !== node)) ||
-        new Set(modules.map(m => m.id)).size !== modules.length) throw new Error("Invalid module inventory.");
-    return node === "local" ? modules : modules.map(module => ({ ...module, remote_node: node }));
+  function fetchModules(node, signal) {
+    return window.OrqellaApi.target(node).modules(signal);
   }
 
   let inventoryGeneration = 0;
@@ -550,7 +546,7 @@
     pollingNodes = true;
     const generation = inventoryGeneration;
     try {
-      const nodes = await read("/api/v1/nodes");
+      const nodes = await window.OrqellaApi.nodes();
       if (state.wake || pendingSwitch || generation !== inventoryGeneration) return;
       const previous = state.nodes;
       state.nodes = nodes;
@@ -926,8 +922,6 @@
     try {
       const nodes = await window.OrqellaApi.target(nodeId).probe(signal);
       if (signal?.aborted) return;
-      if (!Array.isArray(nodes) || nodes.some(entry => !entry?.id || typeof entry.online !== "boolean") ||
-          new Set(nodes.map(entry => entry.id)).size !== nodes.length) throw new Error("Invalid machine inventory.");
       state.nodes = nodes;
     } catch (error) {
       if (!signal?.aborted) toast("Could not check machine", error.message, "bad");

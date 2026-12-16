@@ -39,6 +39,8 @@ jobs:
           }
 
       - name: Package bundle
+        env:
+          ORQELLA_CONNECT_REPORT: tests/connect-report.json
         run: |
           export SOURCE_REVISION="$(git rev-parse HEAD)"
           export SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"

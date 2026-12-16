@@ -405,7 +405,7 @@
     otherDrafts(panel.firstElementChild);
     const container = document.createElement("div");
     panel.firstElementChild.append(container);
-    window.OrqellaRecipes.mount({ container, state, api, toast, saveSharedDashboards, saveDashboardLayout, render });
+    window.OrqellaRecipes.mount({ container, state, target: global.OrqellaApi.target, toast, saveSharedDashboards, saveDashboardLayout, render });
     for (const input of panel.querySelectorAll("[data-dashboard-name], #newDashboardName")) {
       const draft = drafts.get(input.dataset.dashboardName);
       if (!draft) continue;
@@ -1419,8 +1419,7 @@
   }
 
   async function reloadMachines() {
-    const nodes = await api("/api/v1/nodes");
-    state.nodes = Array.isArray(nodes) ? nodes : [];
+    state.nodes = await global.OrqellaApi.nodes();
     renderMachineList();
   }
 

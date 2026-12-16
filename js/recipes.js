@@ -138,13 +138,12 @@
       ...nodes.filter((node) => node.id !== "local")];
   }
 
-  async function inventoryFor(node, { state, api }) {
+  async function inventoryFor(node, { state, target }) {
     if (node.id === "local") return state.localModules;
     if (node.online === false) return null;
     if (node.id === state.node && !state.modulesError) return state.modules;
     try {
-      const modules = await api(`/api/v1/nodes/${encodeURIComponent(node.id)}/modules`);
-      return Array.isArray(modules) ? modules : null;
+      return await target(node.id).modules();
     } catch {
       return null;
     }

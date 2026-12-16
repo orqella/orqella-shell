@@ -1,7 +1,7 @@
 (function (global) {
   "use strict";
 
-  global.OrqellaFleet = function ({ state, $, esc, api, toast, refresh, previewChange, machineName, checkedAge, FLEET_TAB }) {
+  global.OrqellaFleet = function ({ state, $, esc, toast, refresh, previewChange, machineName, checkedAge, FLEET_TAB }) {
     let fleetCache = null;
     let fleetLoading = false;
     let fleetIndexLoading = false;
@@ -381,9 +381,9 @@
       fleetIndexLoading = false;
       paintFleetTable();
       try {
-        const rawNodes = await api("/api/v1/nodes");
+        const rawNodes = await global.OrqellaApi.nodes();
         if (request !== fleetRequest) return;
-        const nodes = fleetSortNodes(Array.isArray(rawNodes) ? rawNodes : []);
+        const nodes = fleetSortNodes(rawNodes);
         const { moduleAdmin } = await import("./admin.js");
         const modules = new Map();
         const errors = new Map();

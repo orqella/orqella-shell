@@ -933,7 +933,7 @@ test("Home shares launch inventory and opens a peer with one fresh read", { skip
     });
     await page.reload();
     await page.waitForSelector(peer);
-    assert.deepEqual(reads.sort(), ["dashboards", "ecosystem/pins", "info", "modules", "nodes", "nodes/peer/modules", "recents"]);
+    assert.deepEqual(reads.sort(), ["dashboards", "ecosystem/pins", "info", "nodes", "nodes/local/modules", "nodes/peer/modules", "recents"]);
     reads.length = 0;
     await page.click(peer);
     await page.waitForSelector('#moduleFrame[src*="/n/peer/m/demo-page/"]');
@@ -1021,6 +1021,21 @@ test("restoring a sleeping peer stays passive; direct selection requires a match
   }, { dashboardHome: false, modules: [demoPage], nodes: [launchNodes[0], asleep] });
 });
 
+test("switching refuses a peer snapshot without target identity and keeps the current document", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.click('.eco-grid [data-node="local"].app-open');
+    await page.waitForSelector('#moduleFrame[src^="/m/demo-page/"]');
+    await page.locator("#moduleFrame").evaluate(frame => { frame.dataset.draft = "kept"; });
+    await page.route("**/api/v1/nodes/peer/modules", route => route.fulfill({ json: [demoPage] }));
+    await page.click("#nodeButton");
+    await page.click('[data-node-id="peer"]');
+    await page.getByText("Invalid target inventory").waitFor();
+    assert.equal(await page.textContent("#railNode"), "Here");
+    assert.equal(await page.locator("#moduleFrame").getAttribute("data-draft"), "kept");
+    assert.deepEqual(errors, []);
+  }, { dashboardHome: false, modules: [demoPage], nodes: launchNodes });
+});
+
 test("switching from a page uses the exact enabled ID or Home, never a namesake", { skip: domSkip }, async () => {
   const other = { ...demoPage, id: "different" };
   await withPage(async (page, errors) => {
@@ -1103,11 +1118,11 @@ test("Home shows every app and wraps long names without widening the page", { sk
 test("ecosystem host columns share a width from the longest module name", { skip: domSkip }, async () => {
   const longName = "A much longer module name that sets the shared host column width";
   const nodes = [
-    { id: "host-a", name: "Host A", online: true, local: true, latency_ms: 0 },
+    { id: "local", name: "Host A", online: true, local: true, latency_ms: 0 },
     { id: "host-b", name: "Host B", online: true, latency_ms: 0 },
   ];
   const modulesByNode = {
-    "host-a": [{ ...demoPage, id: "alpha", name: "Alpha" }],
+    local: [{ ...demoPage, id: "alpha", name: "Alpha" }],
     "host-b": [{ ...demoPage, id: "beta", name: longName }],
   };
   await withPage(async (page, errors) => {
@@ -1139,7 +1154,7 @@ test("ecosystem host columns share a width from the longest module name", { skip
 
 test("ecosystem balances host columns across rows", { skip: domSkip }, async () => {
   const nodes = Array.from({ length: 10 }, (_, index) => ({
-    id: `host-${index}`,
+    id: index === 0 ? "local" : `host-${index}`,
     name: `Host ${index + 1}`,
     online: true,
     local: index === 0,
@@ -1170,7 +1185,7 @@ test("ecosystem balances host columns across rows", { skip: domSkip }, async () 
 
 test("ecosystem adds host rows below the fold instead of shrinking past three modules", { skip: domSkip }, async () => {
   const nodes = Array.from({ length: 10 }, (_, index) => ({
-    id: `host-${index}`,
+    id: index === 0 ? "local" : `host-${index}`,
     name: `Host ${index + 1}`,
     online: true,
     local: index === 0,
@@ -1573,7 +1588,7 @@ test("Build keeps review explicit, renders untrusted source as text and refreshe
       manifest:{id:"timer",name:"Timer",version:"1",permissions:["backend"]}, digest:"a".repeat(64),
       comparison:{added:1,modified:0,deleted:0,files:[{path:"index.html",kind:"added",after:"<img src=x onerror=alert(1)>"}]},
     }}));
-    await page.route("**/api/v1/modules", route => route.fulfill({json:job?.installed ?
+    await page.route("**/api/v1/nodes/local/modules", route => route.fulfill({json:job?.installed ?
       [{...demoModule,id:"timer",name:"Focus timer",permissions:["backend"],pending_permissions:["backend"]}] : []}));
     await page.click("[data-view='build']");
     await page.click("[data-example='0']");

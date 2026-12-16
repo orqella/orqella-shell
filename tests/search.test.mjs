@@ -91,6 +91,7 @@ async function setup(t) {
       throw new Error(`Unexpected path: ${path}`);
     };
     window.OrqellaApi.bind({
+      target: id => ({ modules: signal => api(`/api/v1/nodes/${id}/modules`, { signal }) }),
       request: (path, options) => api(path, { ...options, body: JSON.stringify(options.body) }),
     });
     const toast = (...args) => actions.push(["toast", ...args]);

@@ -1,7 +1,6 @@
 (function (global) {
   "use strict";
 
-  const RECENTS = "/api/v1/recents";
   const kinds = { module: "App", dashboard: "Dashboard", build: "Build" };
   const validId = (value) => typeof value === "string" && /^(?!\.{1,2}$)[a-z0-9._-]{1,128}$/i.test(value);
   const validDestination = (kind, id, node) => typeof kind === "string" && Object.hasOwn(kinds, kind)
@@ -68,14 +67,13 @@
   function show({ historyOnly = false } = {}) {
     if (global.__orqellaSessionReady === false || document.querySelector("dialog[open]")) return;
     if ([...document.querySelectorAll('[aria-modal="true"]')].some((el) => el.getClientRects().length)) return;
-    const { state, api } = shell;
+    const { state } = shell;
     const ecosystem = global.OrqellaEcosystem;
     const inventory = new Map((ecosystem?.inventory?.() || []).map((node) => [node.id, node]));
     const nodes = state.nodes.filter((node) => validId(node.id));
     const items = new Map();
     const recent = new Map();
     const controller = new AbortController();
-    const options = { signal: controller.signal, cache: "no-store" };
     let pending = 0;
     let failures = 0;
 
@@ -236,11 +234,10 @@
     };
 
     // Populate independently: one slow peer must not block the other machines.
-    async function load(path, accept) {
+    async function load(read, accept) {
       pending++;
       try {
-        const data = typeof path === "function" ? await path(options.signal)
-          : path === RECENTS ? await readRecent(options.signal) : await api(path, options);
+        const data = await read(controller.signal);
         if (dialog.open) accept(data);
       } catch {
         failures++;
@@ -268,15 +265,14 @@
         addApps(node, snapshot?.modules || []);
         continue;
       }
-      const base = `/api/v1/nodes/${encodeURIComponent(node.id)}`;
       if (snapshot?.live) addApps(node, snapshot.modules);
       else if (node.id === state.node && !state.modulesError && state.modules) addApps(node, state.modules);
       else if (node.id === "local" && state.localModules) addApps(node, state.localModules);
-      else void load(`${base}/modules`, (apps) => addApps(node, apps));
+      else void load(global.OrqellaApi.target(node.id).modules, apps => addApps(node, apps));
       if (!historyOnly) loadBuilds(node);
     }
     ecosystem?.loadPins?.().then(render);
-    void load(RECENTS, data => {
+    void load(readRecent, data => {
       const buildNodes = new Set();
       for (const entry of data) {
         const { kind, id, node, at } = entry;

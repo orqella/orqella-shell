@@ -18,7 +18,7 @@
   }
 
   global.OrqellaApi = Object.freeze({
-    api, read: api, target: id => hub.target(id),
+    api, read: api, target: id => hub.target(id), nodes: signal => hub.nodes(signal),
     updates(kind, info) {
       const session = hub;
       return import("./admin.js").then(({ updateAdmin }) => updateAdmin(session, kind, info));

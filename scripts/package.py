@@ -142,6 +142,15 @@ def main() -> int:
     DIST.mkdir(exist_ok=True)
     files = runtime_files()
     payload = manifest(files)
+    if source := os.environ.get("ORQELLA_CONNECT_REPORT"):
+        report = json.loads(Path(source).read_text())
+        if report != {
+            "suite": 1, "product_id": payload["product"]["id"], "version": payload["version"],
+            "tree_sha256": payload["tree_sha256"], "status": "passed",
+            "checks": ["startup", "tab-binding", "recovery", "reconnect"],
+        } or type(report["suite"]) is not int:
+            raise SystemExit("Run the Connect suite against this exact candidate before signing.")
+        payload["connect_report"] = report
     manifest_bytes = (
         json.dumps(payload, indent=2, sort_keys=False) + "\n"
     ).encode()

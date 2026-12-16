@@ -5,7 +5,6 @@
   const Home = global.OrqellaHome;
   let $;
   let esc;
-  let read;
   let openModuleOnNode;
   let state;
   let selectView;
@@ -51,7 +50,7 @@
   let globalsInstalled = false;
 
   function install(ctx) {
-    ({ $, esc, read, openModuleOnNode, state, selectView, wakeAndSelect, openPermissions, moduleIconUrl } = ctx);
+    ({ $, esc, openModuleOnNode, state, selectView, wakeAndSelect, openPermissions, moduleIconUrl } = ctx);
     if (globalsInstalled) return;
     globalsInstalled = true;
     document.addEventListener("keydown", (event) => {
@@ -897,7 +896,7 @@
     const previous = sheet.inventory.get(node.id);
     if (!force && previous && Date.now() - previous.at < REFRESH_SECONDS * 1000) return;
     try {
-      const modules = await read(`/api/v1/nodes/${encodeURIComponent(node.id)}/modules`, { signal });
+      const modules = await global.OrqellaApi.target(node.id).modules(signal);
       if (signal.aborted || previous !== sheet.inventory.get(node.id)) return;
       seed(node.id, modules);
     } catch (error) {

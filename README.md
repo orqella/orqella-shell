@@ -169,6 +169,15 @@ The same command accepts `--simulate=desktop`, `--simulate=android` or
 Chromium. Record actual native results separately using the kit's
 `conformance/DEVICES.md`.
 
+Before tagging, set `ORQELLA_CONNECT_SITE` to the local `orqella/orqella.io`
+website checkout. Append `,connect-shared-origin` to the profile list in
+the browser command above. After a successful run, save the emitted
+`connect_report` object to `tests/connect-report.json` and run
+`ORQELLA_CONNECT_REPORT=tests/connect-report.json python3 scripts/package.py`.
+Verify the final archive with `orqella shell verify`. The release job checks
+the committed report against the runtime tree, product, suite and version
+before signing. Re-run after changing any of them.
+
 ## License
 
 MIT. See `LICENSE`.
