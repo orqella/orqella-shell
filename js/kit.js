@@ -17,6 +17,17 @@ export class HubError extends Error {
   }
 }
 
+function failure(response, data) {
+  const { status } = response;
+  const wireCode = [response.headers.get("X-Orqella-Error"), data?.code]
+    .find(value => typeof value === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(value));
+  const fallback = { 400: "invalid_request", 401: "unauthorized", 403: "forbidden", 404: "unavailable",
+    405: "unsupported", 408: "request_timeout", 409: "conflict", 413: "size", 422: "invalid_request",
+    428: "review_required", 429: "rate_limited", 502: "target_unavailable", 504: "target_timeout" };
+  const message = typeof data === "string" ? data : typeof data?.error === "string" ? data.error : "";
+  return new HubError(wireCode || fallback[status] || "http", message || `HTTP ${status}`, status, data);
+}
+
 export function discoverAdapter(host = globalThis) {
   const adapter = host.OrqellaClient;
   if (adapter == null) return Object.freeze({ version: 1, client: "browser" });
@@ -350,6 +361,14 @@ function documentSupport(descriptor, adapter, platform, current, profile) {
   return "available";
 }
 
+function checkedInventory(modules, id) {
+  if (!Array.isArray(modules) || modules.some(item => typeof item?.id !== "string" || !item.id ||
+      (item.remote_node ?? "local") !== id) || new Set(modules.map(item => item.id)).size !== modules.length) {
+    throw new HubError("invalid_response", "Invalid target inventory");
+  }
+  return modules;
+}
+
 /** One navigation cursor per view. Independent cards never cancel one another. */
 export function createInventory(hub) {
   let active, generation = 0, closed = false;
@@ -370,10 +389,7 @@ export function createInventory(hub) {
       const current = signal ? AbortSignal.any([signal, active.signal]) : active.signal;
       const modules = await target.modules(current);
       if (current.aborted || token !== generation) throw new HubError("stale", "Selection changed");
-      if (!Array.isArray(modules) || modules.some(item => !item?.id || (item.remote_node || "local") !== id) ||
-          new Set(modules.map(item => item.id)).size !== modules.length) {
-        throw new HubError("invalid_response", "Invalid target inventory");
-      }
+      checkedInventory(modules, id);
       return Object.freeze({ target, modules, generation: token, signal: current });
     },
     close() {
@@ -480,10 +496,7 @@ export function createSession({ host = globalThis, adapter = discoverAdapter(hos
       if (control.signal.aborted) throw control.signal.reason;
       const data = await decode(response, limit, control.signal, stream);
       if (control.signal.aborted) throw new Error();
-      if (!response.ok) {
-        const code = data?.code || ({ 401: "unauthorized", 403: "forbidden", 409: "conflict", 404: "unavailable" })[response.status] || "http";
-        throw new HubError(code, data?.error || (typeof data === "string" && data) || `HTTP ${response.status}`, response.status, data);
-      }
+      if (!response.ok) throw failure(response, data);
       return data;
     } catch (error) {
       if (error instanceof HubError) throw error;
@@ -704,7 +717,8 @@ export function createSession({ host = globalThis, adapter = discoverAdapter(hos
       return original === generation ? result("available", "supported") : result("unavailable", "stale");
     } catch (error) {
       signal?.throwIfAborted();
-      if (error.status === 401 || error.status === 403) return result("unauthorized", stage);
+      if (error.status === 401 || error.status === 403 || error.code === "target_unauthorized") return result("unauthorized", stage);
+      if (error.code === "unsupported") return result("unsupported", stage);
       if (error.code === "invalid_response" || error.code === "invalid_target_response" || error.status === 405 ||
           (error.status === 404 && error.code !== "unknown_target")) return result("unknown", stage);
       return result("unavailable", stage);
@@ -804,7 +818,9 @@ export function createSession({ host = globalThis, adapter = discoverAdapter(hos
           const reviewing = [...items];
           const inventory = await machine.modules(signal);
           if (signal.aborted) return;
-          if (!Array.isArray(inventory)) throw new HubError("invalid_response", "Invalid module inventory");
+          if (inventory.some(entry => typeof entry.enabled !== "boolean")) {
+            throw new HubError("invalid_response", "Incomplete module inventory");
+          }
           // A boot may have changed peer support. Recheck once for this
           // entire batch before accepting continuity across live instances.
           const resuming = id !== "local" && reviewing.some(({ module }) =>
@@ -859,7 +875,7 @@ export function createSession({ host = globalThis, adapter = discoverAdapter(hos
     const root = `/api/v1/nodes/${segment(id)}`;
     const modules = root + "/modules";
     return Object.freeze({
-      id, modules: signal => request(modules, { signal }),
+      id, modules: async signal => checkedInventory(await request(modules, { signal }), id),
       watchPermissions: (module, changed, paused) => watchPermissions(id, module, changed, paused),
       savePermissions: (module, body, signal) => request(`${modules}/${segment(module)}/permissions/reviewed`,
         { method: "POST", body, signal, timeoutMs: 300000 }),
@@ -876,7 +892,7 @@ export function createSession({ host = globalThis, adapter = discoverAdapter(hos
       },
       async detail(module, signal) {
         if (id === "local") return request(`/api/v1/modules/${segment(module)}`, { signal });
-        const inventory = await request(modules, { signal });
+        const inventory = checkedInventory(await request(modules, { signal }), id);
         const entry = inventory.find(item => item.id === module);
         if (!entry) throw new HubError("unavailable", "Module not found on this machine");
         return { enabled: entry.enabled, manifest: entry, instance_id: entry.instance_id,
@@ -884,8 +900,13 @@ export function createSession({ host = globalThis, adapter = discoverAdapter(hos
           pending_permissions: entry.pending_permissions, config: entry.config, config_schema: entry.config_schema,
           config_revision: entry.config_revision, config_changes: entry.config_changes };
       },
-      rpc: (module, method, params = {}, signal, grant_ids, instance_id) => request(`${modules}/${segment(module)}/rpc`,
-        { method: "POST", body: { method, params, grant_ids, instance_id }, signal, timeoutMs: 300000 }),
+      async rpc(module, method, params = {}, signal, grant_ids, instance_id) {
+        const reply = await request(`${modules}/${segment(module)}/rpc`,
+          { method: "POST", body: { method, params, grant_ids, instance_id }, signal, timeoutMs: 300000 });
+        if (reply?.ok === true && Object.hasOwn(reply, "result") ||
+            reply?.ok === false && typeof reply.error === "string") return reply;
+        throw new HubError("invalid_response", "Invalid module reply");
+      },
       async wake(signal) {
         if (id === "local") throw new HubError("scope", "Select a connected machine");
         if (verifiedWake === undefined) await request("/api/v1/info", { signal });

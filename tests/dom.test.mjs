@@ -399,8 +399,9 @@ async function withPage(fn, {
     if (path.endsWith("/wake")) return; // Stalled until the user cancels or the test supplies a receipt.
     if (path.startsWith("/api/v1/nodes/") && path.endsWith("/modules")) {
       const nodeId = decodeURIComponent(path.split("/")[4] || "");
+      const inventory = modulesByNode?.[nodeId] ?? modules;
       return route.fulfill({
-        json: (modulesByNode && modulesByNode[nodeId]) || modules,
+        json: nodeId === "local" ? inventory : inventory.map(item => ({ ...item, remote_node: nodeId })),
       });
     }
     if (path === "/api/v1/peers") return route.fulfill({ json: [] });
