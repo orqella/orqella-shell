@@ -35,7 +35,7 @@
           if (phase === "locked" && window.__orqellaSessionReady) {
             window.__orqellaSessionError = { code };
             showLockedShell();
-            if (!["session_changed", "continuity_unknown"].includes(code)) location.reload();
+            if (!["session_changed", "continuity_unknown", "dashboard_disabled"].includes(code)) location.reload();
           }
         });
         window.addEventListener("pagehide", () => session.close(), { once: true });
@@ -56,11 +56,14 @@
       $("app").hidden = true;
       $("sessionBanner").hidden = false;
       const code = window.__orqellaSessionError?.code;
-      const local = sessionKind === "local" && code !== "network";
+      const local = sessionKind === "local" && !["network", "dashboard_disabled"].includes(code);
       const disconnect = nativeDisconnect();
       let title = "Access denied";
       let detail;
-      if (code === "session_changed" || code === "continuity_unknown") {
+      if (code === "dashboard_disabled") {
+        title = "Dashboard disabled";
+        detail = "This machine is running in node-only mode. Open a dashboard on another hub to manage it.";
+      } else if (code === "session_changed" || code === "continuity_unknown") {
         title = "Session changed";
         detail = "The previous connection could not be verified. Retry to open the dashboard in a fresh session.";
       } else if (code === "network") {

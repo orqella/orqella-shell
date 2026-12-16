@@ -226,7 +226,6 @@
   const pageDragHandle = (key) => state.overviewEditing
     ? `<span class="page-drag-handle" data-page-drag="${esc(key)}" aria-hidden="true" title="Drag to reorder">⠿</span>`
     : "";
-  const moduleNameKey = (module) => String(module?.name ?? "").trim().toLocaleLowerCase();
 
   const Frames = window.OrqellaFrames;
   let surfaceHost;
@@ -256,7 +255,7 @@
   const Dashboard = window.OrqellaDashboard;
   const moduleIconUrl = module => surfaceHost.moduleIconUrl(module);
   Dashboard.install({
-    state, $, esc, selectModule, saveDashboards, saveSharedDashboards,
+    state, $, esc, selectModule: chooseModule, saveDashboards, saveSharedDashboards,
     saveSharedDashboardOrder, savePageOrder, savePagePrefs, toast,
     activeDashboard, moduleKey, clampInt, renderNav, dashboardIdFromView, dashboardPageKey, api, refresh,
     moduleFrameSrc, moduleFrameSandbox, moduleUsable, moduleIconUrl,
@@ -282,7 +281,7 @@
 
   const Settings = window.OrqellaSettings;
   Settings.install({
-    state, $, esc, api, toast, render, renderNav, refresh, selectModule,
+    state, $, esc, api, toast, render, renderNav, refresh, selectModule: chooseModule,
     saveViewState, renderDashboard, saveSharedDashboards, saveDashboardLayout, syncDashboard, otherDrafts,
     savePageOrder, dashboardIdFromView, selectDashboard,
     selectView, setPageVisible, dashboardPageKey, newDashboardId,
@@ -299,7 +298,7 @@
 
   const Build = window.OrqellaBuild;
   Build.install({ state, $, esc, toast, currentNode, moduleIconUrl, openConversationPayload,
-    moduleKey, selectView, selectModule, selectDashboard, dashboardLabel, saveSharedDashboards,
+    moduleKey, selectView, selectModule: chooseModule, selectDashboard, dashboardLabel, saveSharedDashboards,
     openPermissions, reloadModules: reloadBuildModules });
   const { renderBuild } = Build;
 
@@ -412,7 +411,8 @@
   async function fetchModules(node, signal) {
     const modules = await read(node === "local" ? "/api/v1/modules"
       : `/api/v1/nodes/${encodeURIComponent(node)}/modules`, { signal });
-    if (!Array.isArray(modules)) throw new Error("Invalid module inventory.");
+    if (!Array.isArray(modules) || modules.some(m => !m?.id || (m.remote_node && m.remote_node !== node)) ||
+        new Set(modules.map(m => m.id)).size !== modules.length) throw new Error("Invalid module inventory.");
     return node === "local" ? modules : modules.map(module => ({ ...module, remote_node: node }));
   }
 
@@ -669,7 +669,7 @@
       menu.querySelectorAll("[data-mobile-module]").forEach((button) => {
         button.onclick = () => {
           setMobileMenu(false);
-          selectModule(button.dataset.mobileModule);
+          chooseModule(button.dataset.mobileModule);
         };
       });
     }
@@ -783,7 +783,7 @@
         button.addEventListener("click", () => selectDashboard(button.dataset.dashboard));
       });
       nav.querySelectorAll("[data-module]").forEach((button) => {
-        button.addEventListener("click", () => selectModule(button.dataset.module));
+        button.addEventListener("click", () => chooseModule(button.dataset.module));
       });
     }
     document.querySelectorAll("[data-view]").forEach((button) => {
@@ -815,9 +815,10 @@
     const items = state.nodes.map((node) => {
       const selected = node.id === selectedId;
       const checked = node.local ? "" : checkedAge(node.checked_at);
-      const stateLabel = node.online ? "" : `<span class="machine-state">${node.access_denied ? "access denied" : "offline"}${checked ? ` · ${esc(checked)}` : ""}</span>`;
+      const action = node.access_denied ? "access denied" : node.wake ? "offline · select to wake" : "offline · retry";
+      const stateLabel = node.online ? "" : `<span class="machine-state">${action}${checked ? ` · ${esc(checked)}` : ""}</span>`;
       const title = `${node.name}${checked ? ` · checked ${checked}` : ""}`;
-      return `<button type="button" class="machine-menu-item" role="option" aria-selected="${selected}" aria-disabled="${node.online ? "false" : "true"}" data-node-id="${esc(node.id)}" title="${esc(title)}"><span class="status-dot ${node.online ? "online" : ""}"></span><span class="machine-name">${esc(node.name)}</span>${stateLabel}</button>`;
+      return `<button type="button" class="machine-menu-item" role="option" aria-selected="${selected}" data-node-id="${esc(node.id)}" title="${esc(title)}"><span class="status-dot ${node.online ? "online" : ""}"></span><span class="machine-name">${esc(node.name)}</span>${stateLabel}</button>`;
     }).join("");
     const signature = `${items}\u0000${selectedId}\u0000${Boolean(state.wake)}`;
     if (signature !== nodeMenuSignature) {
@@ -863,6 +864,17 @@
     selectView(dashboardView(id));
   }
 
+  // Only use from dashboard controls. Restores and requests from a module
+  // must not silently acquire a user's intent to wake another machine.
+  function chooseModule(id) {
+    const target = state.nodes.find(entry => entry.id === state.node);
+    if (target?.online !== false) return selectModule(id);
+    return openModuleOnNode({ node: target.id, module: id, wake: true }).catch(error => {
+      toast("Could not open module", error.message, "bad");
+      return false;
+    });
+  }
+
   function selectModule(id, path = "") {
     cancelSwitch();
     microphone?.cancelAll();
@@ -894,7 +906,9 @@
     try {
       const nodes = await window.OrqellaApi.target(nodeId).probe(signal);
       if (signal?.aborted) return;
-      if (Array.isArray(nodes)) state.nodes = nodes;
+      if (!Array.isArray(nodes) || nodes.some(entry => !entry?.id || typeof entry.online !== "boolean") ||
+          new Set(nodes.map(entry => entry.id)).size !== nodes.length) throw new Error("Invalid machine inventory.");
+      state.nodes = nodes;
     } catch (error) {
       if (!signal?.aborted) toast("Could not check machine", error.message, "bad");
       return;
@@ -912,10 +926,10 @@
 
   // The current machine remains authoritative until the target's own inventory
   // arrives. Never render an old module or deliver its RPC on the new machine.
-  async function switchNode(nodeId, requiredPage = "", caller) {
+  async function switchNode(nodeId, requiredPage = "", caller, reload = false) {
     caller?.throwIfAborted();
     cancelSwitch();
-    if (state.node === nodeId && !state.modulesError &&
+    if (!reload && state.node === nodeId && !state.modulesError &&
         (!requiredPage || state.modules.some(m => m.id === requiredPage && m.enabled && m.has_page))) return true;
     if (nodeId !== "local" && !state.nodes.some(n => n.id === nodeId && n.online)) return false;
     const controller = new AbortController();
@@ -1111,7 +1125,7 @@
       woke = await wakeAndSelect(target, { signal, deferSelection: true });
       if (!woke) throw new Error("machine did not come online");
     }
-    if (!(await switchNode(node, moduleId, signal))) {
+    if (!(await switchNode(node, moduleId, signal, woke))) {
       throw new Error("machine unavailable");
     }
     signal.throwIfAborted();
@@ -1178,7 +1192,7 @@
           const view = state.view;
           return openApp(result, {
             caller: signal,
-            retry: () => module.has_page ? selectModule(module.id) : selectView(view),
+            retry: () => module.has_page ? chooseModule(module.id) : selectView(view),
           });
         },
         "hook.open": (payload, { signal }) => current() && openConversationPayload(payload, signal, target.frame),
@@ -1274,29 +1288,23 @@
     if (event.target.closest("[data-setup-agent]")) selectView("settings", "agents");
   });
 
-  async function applyNodeSelection(nodeId) {
+  async function applyNodeSelection(nodeId, reload = false) {
     const previousModule = currentModule();
     const preserveBuild = state.view === "build" && !state.app;
     const preserveModule = state.view.startsWith("module:") && !state.app && previousModule;
     try {
-      if (!await switchNode(nodeId)) return false;
+      if (!await switchNode(nodeId, "", undefined, reload)) return false;
     } catch (error) {
       toast("Could not load machine modules", error.message, "bad");
       return false;
     }
     if (preserveModule) {
-      const previousName = moduleNameKey(previousModule);
-      const pages = state.modules.filter(module => module.enabled && module.has_page);
-      const match = pages.find(module => module.id === previousModule.id)
-        || pages.find(module => previousName && moduleNameKey(module) === previousName);
+      const match = state.modules.find(module => module.id === previousModule.id && module.enabled && module.has_page);
       if (match) return selectModule(match.id);
     }
     selectView(preserveBuild ? "build" : "home");
     return true;
   }
-
-  const WAKE_TIMEOUT_MS = 60000;
-  const WAKE_POLL_MS = 2000;
 
   function showWake(visible) {
     $("wakeModal").hidden = !visible;
@@ -1307,6 +1315,10 @@
     if (state.wake) return false;
     if (target.access_denied) {
       toast("Access denied", `Check pairing or Tailscale access for ${target.name}.`, "bad");
+      return false;
+    }
+    if (!target.wake) {
+      toast("Machine offline", `No verified wake route for ${target.name}.`, "bad");
       return false;
     }
     cancelSwitch();
@@ -1326,30 +1338,20 @@
     $("wakeHint").textContent = "Sending a wake request and waiting up to a minute for the machine to come online.";
     showWake(true);
     renderNodeSelect();
-    const deadline = Date.now() + WAKE_TIMEOUT_MS;
     try {
-      await (start || window.OrqellaApi.target(target.id).wake)(attempt.controller.signal);
+      const result = await (start || window.OrqellaApi.target(target.id).wake)(attempt.controller.signal);
+      if (state.wake !== attempt) return false;
+      if (!result?.ok || result.node !== target.id || result.online !== true) {
+        return finishWake(false, `Could not verify ${target.name} came online.`);
+      }
+      const node = await probeNode(target.id, attempt.controller.signal);
+      if (state.wake !== attempt) return false;
+      if (node?.access_denied) return finishWake(false, `Check pairing or Tailscale access for ${target.name}.`, "bad", "Access denied");
+      return finishWake(node?.online === true, `${target.name} did not come online.`);
     } catch (error) {
       if (state.wake !== attempt) return false;
       return await finishWake(false, error.message);
     }
-    let nextProbe = 0;
-    while (state.wake === attempt && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, WAKE_POLL_MS));
-      if (state.wake !== attempt) return;
-      if (Date.now() < nextProbe) continue;
-      nextProbe = Date.now() + 5000;
-      const node = await probeNode(target.id, attempt.controller.signal);
-      if (state.wake !== attempt) return;
-      if (node?.access_denied) return finishWake(false, `Check pairing or Tailscale access for ${target.name}.`, "bad", "Access denied");
-      if (node?.online) {
-        return await finishWake(true);
-      }
-    }
-    if (state.wake === attempt) {
-      return await finishWake(false, `${target.name} did not come online.`);
-    }
-    return false;
   }
 
   async function finishWake(success, detail = "", kind = "bad", title = "Could not wake machine") {
@@ -1358,11 +1360,11 @@
     attempt.controller.abort();
     state.wake = null;
     showWake(false);
+    renderNodeSelect();
     if (success) {
       toast("Machine awake", `${attempt.name} is online.`, "ok");
-      return attempt.deferSelection || applyNodeSelection(attempt.node);
+      return attempt.deferSelection || applyNodeSelection(attempt.node, true);
     }
-    renderNodeSelect();
     const machine = state.nodes.find((node) => node.id === state.node);
     toast(title, detail || `Staying on ${machine?.name || "this machine"}.`, kind);
     return false;
@@ -1481,7 +1483,7 @@
         ${launcher && view === "app-return" ? `<p>${esc(launcher.name)} can open the application again.</p>` : ""}
         ${launcher ? `<button class="button" id="reopenModule">Reopen module</button>` : ""}
         <button class="button" id="appHome">Home</button></div>`;
-      if (launcher) $("reopenModule").onclick = () => selectModule(launcher.id);
+      if (launcher) $("reopenModule").onclick = () => chooseModule(launcher.id);
       $("appHome").onclick = () => selectView("home");
       $("appHome").focus();
       return;

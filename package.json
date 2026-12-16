@@ -1,6 +1,16 @@
 {
   "name": "orqella-shell",
   "version": "0.5.0",
+  "orqella": {
+    "id": "io.orqella.shell",
+    "name": "Orqella",
+    "profiles": ["core", "modules", "overview", "settings", "apps", "remote",
+      "workspace", "build", "administration", "fleet", "connect-shared-origin"],
+    "clients": ["browser", "desktop", "android", "ios", "connect"],
+    "adapter": 1,
+    "sdk": 1,
+    "broker": 1
+  },
   "private": true,
   "description": "The Orqella dashboard shell: static HTML, CSS, and JavaScript served by the daemon on its own origin.",
   "type": "module",

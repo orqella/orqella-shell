@@ -321,6 +321,35 @@ function segment(value) {
   return encodeURIComponent(value);
 }
 
+function apiParts(value) {
+  if (typeof value !== "string" || !/^\d+(\.\d+){0,2}$/.test(value)) return;
+  const parts = value.split(".").map(Number);
+  if (parts.every(Number.isSafeInteger)) return [...parts, 0, 0].slice(0, 3);
+}
+
+function before(a, b) {
+  const first = a.findIndex((part, i) => part !== b[i]);
+  return first !== -1 && a[first] < b[first];
+}
+
+function contains(values, name) {
+  return Array.isArray(values) && values.includes(name);
+}
+
+// A diagnostic, never a reusable authorization. Check the descriptor attached
+// to this HTML response, not the next selection returned by /info.
+function documentSupport(descriptor, adapter, platform, current, profile) {
+  const product = descriptor?.product;
+  const min = apiParts(descriptor?.api_min), max = apiParts(descriptor?.api_max);
+  if (!product || !min || !max) return "unknown";
+  if (before(current, min) || before(max, current) || product.adapter !== adapter.version ||
+      product.adapter !== platform.adapter || product.sdk !== platform.local?.sdk ||
+      product.broker !== platform.local?.broker || !contains(product.clients, adapter.client) ||
+      (adapter.client === "connect" && adapter.sharedOrigin && !contains(product.profiles, "connect-shared-origin")) ||
+      !contains(product.profiles, profile) || !contains(platform.profiles, profile)) return "unsupported";
+  return "available";
+}
+
 /** One navigation cursor per view. Independent cards never cancel one another. */
 export function createInventory(hub) {
   let active, generation = 0, closed = false;
@@ -380,6 +409,7 @@ export function createSession({ host = globalThis, adapter = discoverAdapter(hos
   let revision;
   let generation = 0;
   let checkedNavigation;
+  let verifiedWake;
   let localWatch;
   const watches = new Map();
   const inflight = new Set();
@@ -396,6 +426,7 @@ export function createSession({ host = globalThis, adapter = discoverAdapter(hos
       if (previous === "authorized" && phase !== "authorized") {
         generation++;
         checkedNavigation = undefined;
+        verifiedWake = undefined;
         localWatch = undefined;
         for (const control of inflight) control.abort();
       }
@@ -490,6 +521,7 @@ export function createSession({ host = globalThis, adapter = discoverAdapter(hos
     transition("starting", undefined, kind);
     try {
       const session = await status();
+      if (session.dashboard === false) return transition("locked", "dashboard_disabled");
       if (session.privileged) return authorize(session);
       if (session.reconnect_required) return transition("locked", "reconnect_required");
       if (!native && !proof && !session.tailnet) return transition("locked", "proof_required");
@@ -499,6 +531,7 @@ export function createSession({ host = globalThis, adapter = discoverAdapter(hos
         body: native ? { code: native } : undefined, limit: 65536,
       });
       const verified = await status();
+      if (verified.dashboard === false) return transition("locked", "dashboard_disabled");
       if (!verified.privileged) return transition("locked", "cookie");
       return authorize(verified);
     } catch (error) {
@@ -515,6 +548,7 @@ export function createSession({ host = globalThis, adapter = discoverAdapter(hos
   async function verify() {
     try {
       const session = await status();
+      if (session.dashboard === false) return transition("locked", "dashboard_disabled");
       if (state.phase === "locked" && session.privileged) return state;
       if (session.privileged) return authorize(session);
       return transition("locked", session.reconnect_required ? "reconnect_required" : "expired");
@@ -543,6 +577,7 @@ export function createSession({ host = globalThis, adapter = discoverAdapter(hos
       if (generation !== current) throw new HubError("stale", "Session changed");
       if (path === "/api/v1/info") {
         checkedNavigation = result?.platform?.features?.includes("modules.navigation.checked") === true;
+        verifiedWake = contains(result?.platform?.features, "targets.wake.verified");
         localWatch = result?.platform?.local?.features?.includes("modules.permissions.watch") === true;
       }
       return result;
@@ -571,14 +606,19 @@ export function createSession({ host = globalThis, adapter = discoverAdapter(hos
     const headers = {};
     if (review !== undefined) {
       const uuid = value => typeof value === "string" && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(value);
-      if (path !== "/api/v1/shell/package" || method !== "POST" || !(body instanceof Uint8Array) ||
-          !uuid(review?.revision) || !/^[a-f0-9]{64}$/.test(review.digest) ||
-          (review.repair !== undefined && !uuid(review.repair))) {
-        throw new HubError("review", "Invalid package review");
+      const publisher = path === "/api/v1/shell/publisher" && body &&
+        ["product", "repository", "key"].every(key => typeof body[key] === "string" && body[key]);
+      const archive = path === "/api/v1/shell/package" && body instanceof Uint8Array;
+      if (method !== "POST" || typeof review?.digest !== "string" || !/^[a-f0-9]{64}$/.test(review.digest) ||
+          !(publisher || archive) || (publisher && (review.revision !== undefined || review.repair !== undefined)) ||
+          (archive && (!uuid(review.revision) || (review.repair !== undefined && !uuid(review.repair))))) {
+        throw new HubError("review", "Invalid dashboard approval");
       }
       headers["X-Orqella-Approve"] = review.digest;
-      headers["X-Orqella-Revision"] = review.revision;
-      if (review.repair) headers["X-Orqella-Repair"] = review.repair;
+      if (archive) {
+        headers["X-Orqella-Revision"] = review.revision;
+        if (review.repair) headers["X-Orqella-Repair"] = review.repair;
+      }
     }
     return exchange(path, { method, body, signal, limit, timeoutMs, headers });
   }
@@ -606,6 +646,69 @@ export function createSession({ host = globalThis, adapter = discoverAdapter(hos
       throw new HubError("protocol", "Unsupported hub protocol");
     }
     return info;
+  }
+  async function availability({ profile = "core", feature, node, targetFeature, action, module, grants = [] } = {}, signal) {
+    const result = (state, reason) => Object.freeze({ state, reason });
+    signal?.throwIfAborted();
+    if (state.phase !== "authorized") {
+      return result(state.phase === "locked" ? "unauthorized" : state.phase === "incompatible" ? "unsupported" : "unavailable",
+        state.code || state.phase);
+    }
+    if (((targetFeature || module) && !node) || (grants.length && !module)) throw new HubError("scope", "Specify the target and module");
+    if (node !== undefined) segment(node);
+    if (module !== undefined) segment(module);
+    const original = generation;
+    let stage = "hub";
+    try {
+      const info = await request("/api/v1/info", { signal });
+      const current = apiParts(info?.api?.current);
+      const platform = info?.platform;
+      if (!current || !platform?.local || !Array.isArray(platform.features)) return result("unknown", stage);
+      if (current[0] !== 1 || current[1] !== 1 || info.sdk_protocol !== 1 || info.broker_protocol !== 1) {
+        return result("unsupported", "protocol");
+      }
+      if (info.node?.dashboard === false) return result("unavailable", "dashboard_disabled");
+      const supported = documentSupport(host.OrqellaShell?.descriptor, adapter, platform, current, profile);
+      if (supported !== "available") return result(supported, "document");
+      if (feature && !contains(platform.features, feature)) return result("unsupported", "hub_feature");
+      if (profile === "workspace" && info.dashboard_document?.current !== 3) return result("unsupported", "workspace");
+      if (profile === "apps" && adapter.appUnavailable) return result("unavailable", adapter.appUnavailable);
+      if (feature === "apps.handoff" && adapter.openApp && !adapter.verifiedHandoff) return result("unsupported", "handoff");
+      if (action && (typeof adapter[action] !== "function" || !Object.hasOwn(adapter, action))) return result("unsupported", "adapter");
+      if (node !== undefined) {
+        stage = "target";
+        const machine = target(node);
+        if (node !== "local" && !contains(platform.features, "targets.capabilities")) return result("unknown", stage);
+        const caps = node === "local" ? { node, state: "known", support: platform.local } : await machine.capabilities(signal);
+        const support = caps?.support;
+        const api = apiParts(support?.api);
+        if (caps?.state !== "known" || caps.node !== node || !Array.isArray(support?.features) || !api) return result("unknown", stage);
+        if (api[0] !== 1 || (targetFeature && !contains(support.features, targetFeature))) {
+          return result("unsupported", "target_feature");
+        }
+        if (module !== undefined) {
+          stage = "module";
+          if (support.sdk !== 1 || support.broker !== 1) return result("unsupported", "module_protocol");
+          const inventory = await machine.modules(signal);
+          if (!Array.isArray(inventory)) return result("unknown", stage);
+          const matches = inventory.filter(item => item?.id === module);
+          if (!matches.length) return result("unavailable", "missing_module");
+          const [entry] = matches;
+          if (matches.length !== 1 || (entry.remote_node || "local") !== node || !Array.isArray(entry.granted_permissions)) {
+            return result("unknown", stage);
+          }
+          if (entry.enabled !== true) return result("unavailable", "disabled_module");
+          if (!grants.every(grant => entry.granted_permissions.includes(grant))) return result("unauthorized", "grant");
+        }
+      }
+      return original === generation ? result("available", "supported") : result("unavailable", "stale");
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (error.status === 401 || error.status === 403) return result("unauthorized", stage);
+      if (error.code === "invalid_response" || error.code === "invalid_target_response" || error.status === 405 ||
+          (error.status === 404 && error.code !== "unknown_target")) return result("unknown", stage);
+      return result("unavailable", stage);
+    }
   }
   // One bounded read per active machine, even with duplicate cards. Each
   // subscriber starts from its own inventory cursor (possibly a cached one).
@@ -783,11 +886,20 @@ export function createSession({ host = globalThis, adapter = discoverAdapter(hos
       },
       rpc: (module, method, params = {}, signal, grant_ids, instance_id) => request(`${modules}/${segment(module)}/rpc`,
         { method: "POST", body: { method, params, grant_ids, instance_id }, signal, timeoutMs: 300000 }),
-      wake: signal => request(`${root}/wake`, { method: "POST", body: {}, signal, timeoutMs: 60000 }),
+      async wake(signal) {
+        if (id === "local") throw new HubError("scope", "Select a connected machine");
+        if (verifiedWake === undefined) await request("/api/v1/info", { signal });
+        if (!verifiedWake) throw new HubError("unsupported", "Update the hub before waking a machine.");
+        const outcome = await request(`${root}/wake`, { method: "POST", signal, timeoutMs: 60000 });
+        if (outcome?.ok !== true || outcome.node !== id || typeof outcome.online !== "boolean") {
+          throw new HubError("unconfirmed", "Could not confirm the wake destination.");
+        }
+        return outcome;
+      },
     });
   }
   return Object.freeze({
-    adapter, get state() { return state; }, connect, check, describe, request, stream, flushLayout, target,
+    adapter, get state() { return state; }, connect, check, describe, availability, request, stream, flushLayout, target,
     subscribe(listener) {
       if (state.phase !== "closed") listeners.add(listener);
       return () => listeners.delete(listener);

@@ -99,16 +99,7 @@ def manifest(files: list[Path]) -> dict:
     return {
         "schema": 2,
         "entry": "index.html",
-        "product": {
-            "id": "io.orqella.shell",
-            "name": "Orqella",
-            "profiles": ["core", "modules", "overview", "settings", "apps", "remote",
-                         "workspace", "build", "administration", "fleet", "connect-shared-origin"],
-            "clients": ["browser", "desktop", "android", "ios", "connect"],
-            "adapter": 1,
-            "sdk": 1,
-            "broker": 1,
-        },
+        "product": json.loads((ROOT / "package.json").read_text())["orqella"],
         "assets": [
             {"path": relative(path), "size": path.stat().st_size,
              "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}

@@ -191,7 +191,6 @@ a { color: inherit; }
 .machine-menu-item:hover,
 .machine-menu-item:focus-visible { background: var(--hover); }
 .machine-menu-item[aria-selected="true"] { background: var(--accent-soft); }
-.machine-menu-item[aria-disabled="true"] { color: var(--muted-2); }
 .machine-menu-item .status-dot { flex: 0 0 auto; }
 .machine-menu-item .machine-name {
   flex: 1 1 auto;

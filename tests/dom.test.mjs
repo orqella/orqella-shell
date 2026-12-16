@@ -123,7 +123,7 @@ const info = (origin) => ({
   api_version: "1.1",
   node: { id: "local", name: "test", dashboard: true, origin },
   capabilities: ["system", "modules"],
-  platform: { features: ["dashboards.sync.checked", "dashboards.sync.retry", "dashboards.initial-layouts", "config.agent.checked", "config.theme.checked", "apps.access", "apps.handoff", "updates.reviewed"] },
+  platform: { features: ["dashboards.sync.checked", "dashboards.sync.retry", "dashboards.initial-layouts", "config.agent.checked", "config.theme.checked", "apps.access", "apps.handoff", "updates.reviewed", "targets.wake.verified"] },
   onboarding: { completed: true },
   themes: [{ id: "nocturne", name: "Nocturne", color_scheme: "dark", custom: false, description: "" }],
   theme_revision: "initial",
@@ -395,6 +395,8 @@ async function withPage(fn, {
     }
     if (path === "/api/v1/modules") return route.fulfill({ json: modules });
     if (path === "/api/v1/nodes") return route.fulfill({ json: nodeList });
+    if (path.endsWith("/probe")) return route.fulfill({ json: nodeList });
+    if (path.endsWith("/wake")) return; // Stalled until the user cancels or the test supplies a receipt.
     if (path.startsWith("/api/v1/nodes/") && path.endsWith("/modules")) {
       const nodeId = decodeURIComponent(path.split("/")[4] || "");
       return route.fulfill({
@@ -875,7 +877,7 @@ test("Home still launches apps without history and can cancel an offline machine
     await page.route("**/api/v1/recents", route => route.fulfill({ status: 404 }));
     await page.reload();
     await page.click("#ecoOfflineToggle");
-    const wake = page.waitForResponse(r => r.url().endsWith("/nodes/peer/wake"));
+    const wake = page.waitForRequest(r => r.url().endsWith("/nodes/peer/wake"));
     await page.click('[data-wake="peer"]');
     await wake;
     await page.click("#cancelWake");
@@ -963,6 +965,56 @@ test("a newer Home choice supersedes a slow peer without changing the selected m
     assert.equal(await page.locator("#nodeButton").getAttribute("aria-busy"), null);
     assert.deepEqual(errors, []);
   }, { dashboardHome: false, modules: [demoPage], nodes: launchNodes });
+});
+
+test("restoring a sleeping peer stays passive; direct selection requires a matching wake receipt", { skip: domSkip }, async () => {
+  const asleep = { ...launchNodes[1], online: false, wake: true };
+  await withPage(async (page, errors) => {
+    let wakes = 0;
+    await page.route("**/api/v1/nodes/peer/wake", route => {
+      wakes++;
+      return route.fulfill({ json: { ok: true, node: wakes === 1 ? "wrong" : "peer", online: true } });
+    });
+    await page.route("**/api/v1/nodes/peer/probe", route =>
+      route.fulfill({ json: [launchNodes[0], { ...asleep, online: wakes === 2 }] }));
+    await page.evaluate(() => localStorage.setItem("orqella.preferences.v1:io.orqella.shell:official:fixture::orqella.node", "peer"));
+    await page.reload();
+    await page.waitForSelector("#ecosystem");
+    assert.equal(wakes, 0);
+    const select = async () => {
+      await page.click("#nodeButton");
+      await page.click('[data-node-id="peer"]');
+    };
+    await select();
+    await page.getByText("Could not wake machine", { exact: true }).waitFor();
+    assert.equal(await page.textContent("#railNode"), "Here");
+    await select();
+    await page.locator("#railNode", { hasText: "Peer" }).waitFor();
+    assert.equal(wakes, 2);
+    assert.deepEqual(errors, []);
+  }, { dashboardHome: false, modules: [demoPage], nodes: [launchNodes[0], asleep] });
+});
+
+test("switching from a page uses the exact enabled ID or Home, never a namesake", { skip: domSkip }, async () => {
+  const other = { ...demoPage, id: "different" };
+  await withPage(async (page, errors) => {
+    const select = async id => {
+      await page.click("#nodeButton");
+      await page.click(`[data-node-id="${id}"]`);
+    };
+    await page.click('.eco-grid [data-node="local"].app-open');
+    await page.waitForSelector('#moduleFrame[src^="/m/demo-page/"]');
+    await select("peer");
+    await page.waitForSelector('#moduleFrame[src^="/n/peer/m/demo-page/"]');
+    await select("third");
+    await page.waitForSelector("#ecosystem");
+    assert.equal(await page.textContent("#railNode"), "Third");
+    assert.equal(await page.locator('#moduleFrame[src*="/n/third/m/"]').count(), 0);
+    assert.deepEqual(errors, []);
+  }, {
+    dashboardHome: false, modules: [demoPage], nodes: [...launchNodes, { id: "third", name: "Third", online: true }],
+    modulesByNode: { peer: [other, demoPage], third: [other, { ...demoPage, enabled: false }] },
+  });
 });
 
 test("an offline saved machine cannot replay a private module path on the local machine", { skip: domSkip }, async () => {
