@@ -1,6 +1,6 @@
 {
   "version": "0.1.0",
-  "archive_sha256": "48e30384588c6c2180c00ce8c583e0cec44d91fe76dffb57188ce20afef81569",
+  "archive_sha256": "7aebeb9e6cfa868a1f5b636f1822a92e933f5902db78e6c07367e5519417bc1b",
   "files": {
     "js/admin.js": "abb4ff045cf8fab770506693dd519cd28f4fce91660014bed5ad2c2853cb76ac",
     "js/workspace.js": "45a717a9e0589d5f013c740d6d7d1f5aaf6ac77f23ef5f7709036aa4d1e25271",
