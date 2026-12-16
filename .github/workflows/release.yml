@@ -11,40 +11,39 @@ on:
         required: true
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  candidate:
+    uses: ./.github/workflows/ci.yml
+    with:
+      tag: ${{ inputs.tag || github.ref_name }}
   release:
-    runs-on: ubuntu-latest
+    needs: candidate
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          persist-credentials: false
 
-      - uses: actions/setup-python@v5
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          python-version: "3.12"
+          name: verified-shell
+          path: dist
 
       - name: Install minisign
         run: sudo apt-get update && sudo apt-get install -y minisign expect
 
-      - name: Verify tag matches package.json
+      - name: Match the tested archive, manifest and tag
         env:
-          TAG: ${{ inputs.tag || github.ref_name }}
-        run: |
-          version="$(python3 -c 'import json;print(json.load(open("package.json"))["version"])')"
-          test "shell-v${version}" = "${TAG}" || {
-            echo "tag ${TAG} does not match package.json ${version}" >&2
-            exit 1
-          }
-
-      - name: Package bundle
-        env:
-          ORQELLA_CONNECT_REPORT: tests/connect-report.json
-        run: |
-          export SOURCE_REVISION="$(git rev-parse HEAD)"
-          export SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"
-          python3 scripts/package.py
+          EXPECTED: ${{ needs.candidate.outputs.digest }}
+          COMMIT: ${{ needs.candidate.outputs.commit }}
+        run: bash scripts/verify-candidate.sh "$TAG" "$COMMIT" "$EXPECTED"
 
       - name: Prepare signing key
         env:
@@ -55,6 +54,7 @@ jobs:
             echo "MINISIGN_SECRET_KEY is not configured" >&2
             exit 1
           fi
+          umask 077
           python3 - <<'PY'
           import base64
           import os
@@ -71,20 +71,15 @@ jobs:
                   is_path = False
           if is_path:
               data = pathlib.Path(candidate).read_bytes()
-              shape = "path"
           elif "\\n" in raw and "\n" not in raw:
               data = raw.replace("\\n", "\n").encode()
-              shape = "escaped-newlines"
           elif raw.lstrip().startswith("untrusted comment:"):
               data = raw.encode()
-              shape = "key-file"
           else:
               try:
                   data = base64.b64decode(raw, validate=True)
-                  shape = "base64"
               except Exception:
                   data = raw.encode()
-                  shape = "raw"
           data = data.replace(b"\r\n", b"\n")
           # A secret pasted into a single-line field arrives as
           # "untrusted comment: ... <base64>" with a space instead of a
@@ -102,12 +97,8 @@ jobs:
           out.write_bytes(data)
           out.chmod(0o600)
           head = data.split(b"\n", 1)[0]
-          print(f"key shape={shape} bytes={len(data)} lines={data.count(b'\n')}")
           if head.startswith(b"untrusted comment: minisign public key"):
-              print(
-                  "ERROR: this is a minisign PUBLIC key, not a secret key",
-                  file=os.sys.stderr,
-              )
+              raise SystemExit("Expected a minisign secret key")
           PY
 
       - name: Sign manifest
@@ -116,6 +107,7 @@ jobs:
         run: |
           set -euo pipefail
           key="$RUNNER_TEMP/minisign.key"
+          trap 'rm -f "$key"' EXIT
           manifest="dist/ORQELLA_SHELL_V2.json"
           version="$(python3 -c 'import json;print(json.load(open("dist/ORQELLA_SHELL_V2.json"))["version"])')"
           comment="shell version:${version}"
@@ -139,26 +131,19 @@ jobs:
               exit 1
             fi
           fi
-          test -s "${manifest}.minisig"
-          rm -f "$key"
+          minisign -Vm "$manifest" -p scripts/orqella-update.pub
 
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag="${{ inputs.tag || github.ref_name }}"
+          tag="$TAG"
           files=(
-            dist/orqella-shell-*.tar.gz
-            dist/orqella-shell-*.tar.gz.sha256
+            "dist/orqella-shell-${tag#shell-v}.tar.gz"
+            "dist/orqella-shell-${tag#shell-v}.tar.gz.sha256"
             dist/ORQELLA_SHELL_V2.json
             dist/ORQELLA_SHELL_V2.json.minisig
           )
-          if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" "${files[@]}" --clobber
-            gh release edit "$tag" --title "$tag" --notes "Orqella shell ${tag#shell-v}"
-          else
-            gh release create "$tag" "${files[@]}" \
-              --title "$tag" \
-              --notes "Orqella shell ${tag#shell-v}"
-          fi
+          gh release create "$tag" "${files[@]}" --verify-tag \
+            --title "$tag" --notes "Orqella shell ${tag#shell-v}"

@@ -77,7 +77,7 @@ Orqella update public key, then compare the exact versioned filename and
 archive SHA-256 [before extraction](https://github.com/orqella/orqella/blob/main/shell-kit/README.md#verify-a-release).
 Copy `kit.js`,
 `surfaces.js`, `origins.js`, `broker.js`, `recording.js`, `apps.js`,
-`workspace.js` and `admin.js` into `js/`, then update the lock version and file digests. Packaging checks
+`workspace.js` and `admin.js` into `js/`, then update the lock version, archive SHA-256 and file digests. Packaging checks
 the pin offline. The application signals `orqella:shell-ready` once it has
 rendered navigation.
 
@@ -101,8 +101,8 @@ repository:
 
 The shell tests load `sdk.js` from `ORQELLA_SDK` (or `../orqella/src/assets/sdk.js`
 in a sibling checkout). Run `scripts/fetch-sdk.sh` to download it from the core
-repository; it fetches `main` unless `ORQELLA_CORE_REF` or a local `core.ref`
-file names a specific ref.
+revision in `tests/platform.json`. The script checks the pinned SHA-256 of
+both cached and downloaded copies. Use `--force` to replace a stale copy.
 
 ## Release contract
 
@@ -180,6 +180,33 @@ the browser command above. After a successful run, save the emitted
 Verify the final archive with `orqella shell verify`. The release job checks
 the committed report against the runtime tree, product, suite and version
 before signing. Re-run after changing any of them.
+
+### Rehearse the release offline
+
+Use clean checkouts of the full core and Connect commits in `tests/platform.json`.
+Initialize core's own `web` submodule at its recorded commit. Do not replace
+it with the dashboard under test. Cache the Rust dependencies, the specified
+Playwright version and its Chromium binary. Place the three release files
+for `kit.lock.json` (archive, checksum and checksum signature) in `$DOWNLOADS`.
+On Linux with Node 22, Python 3, GNU tar, jq and minisign, export
+`PLAYWRIGHT_MODULE` and `CHROMIUM_PATH` as above. From a clean shell checkout:
+
+```bash
+cmp scripts/orqella-update.pub "$CORE/release/orqella-update.pub"
+bash scripts/verify-kit.sh "$DOWNLOADS" scripts/orqella-update.pub "$KIT"
+(cd "$CORE" && cargo build --locked --offline --release)
+bash scripts/check-candidate.sh "$CORE" "$SITE" "$KIT"
+```
+
+Use a new directory for `$KIT`. Verification authenticates the exact checksum
+line before extraction and compares all eight vendored modules. The candidate
+check compares the platform contracts, rejects skipped tests, packages once
+and runs the same archive on the browser (including Connect) and three native
+simulations. CI transfers this archive to the signing job, which checks the
+commit, SHA-256 and manifest and verifies its signature against the official
+key. Existing releases cannot be overwritten. Advance core's embedded pin
+after standalone verification. Use `bash tests/release.sh` to exercise
+rejection paths with disposable keys and synthetic inputs.
 
 ## License
 
