@@ -14,15 +14,11 @@
   let moduleIconUrl;
 
   const CACHE_KEY = "orqella.ecosystem.cache.v1";
-  const PINS_KEY = "orqella.ecosystem.pins.v1";
-  const PINS_SYNCED_KEY = "orqella.ecosystem.pins.synced.v1";
-  const PINS_PENDING_KEY = "orqella.ecosystem.pins.pending.v1";
-  const CHANGES_KEY = "orqella.ecosystem.pins.changes.v2";
+  const PINS_KEY = "orqella.ecosystem.pins.snapshot.v1";
   const GROUPED_KEY = "orqella.home.grouped";
-  let pinChanges = {};
-  let patchSupported = false;
-  let pinGeneration = 0;
-  let pinsRequest;
+  let pinQueue;
+  let pinConflicts = [];
+  let pinRevision = null;
   const REFRESH_SECONDS = 30;
   const HOST_GAP = 10;
   const HOST_MIN_WIDTH = 220;
@@ -39,8 +35,6 @@
     errors: [],
     cache: { nodes: {} },
     pins: {},
-    pinsSaving: false,
-    pinsDirty: false,
     loading: false,
     loadedAt: null,
     request: null,
@@ -186,26 +180,6 @@
     return { nodes };
   }
 
-  function normalizePins(value) {
-    if (!value || typeof value !== "object" || Array.isArray(value)) return {};
-    const entries = [];
-    for (const [key, at] of Object.entries(value)) {
-      if (typeof key !== "string" || key.length > 240) continue;
-      const parts = key.split("\u0000");
-      if (parts.length !== 2 || !parts[0] || !parts[1]) continue;
-      if (parts.some((part) => /[\u0000-\u001f\u007f]/.test(part))) continue;
-      const timestamp = Number(at);
-      entries.push([
-        key,
-        Number.isFinite(timestamp) && timestamp > 0 ? timestamp : Date.now(),
-      ]);
-    }
-    entries.sort((a, b) => b[1] - a[1]);
-    const pins = {};
-    for (const [key, at] of entries.slice(0, 512)) pins[key] = at;
-    return pins;
-  }
-
   function pinKey(nodeId, moduleId) {
     return global.OrqellaWorkspace.pinKey(nodeId, moduleId);
   }
@@ -315,128 +289,50 @@
     writeJson(CACHE_KEY, sheet.cache);
   }
 
-  function savePinsLocal() {
-    if (!writeJson(PINS_KEY, sheet.pins)) {
-      setStatus("Could not save pinned modules in this browser", true);
+  function pins() {
+    if (pinQueue) return pinQueue;
+    const storage = global.OrqellaStore.storage();
+    const hub = state.info.config?.machine_id;
+    const { draftShelf, createPinQueue } = global.OrqellaWorkspace;
+    const shelf = draftShelf({ hub: hub || crypto.randomUUID(), product: "io.orqella.shell",
+      installation: global.OrqellaShell?.installation || "official", target: "pins",
+      storage: hub ? undefined : {} });
+    pinQueue = createPinQueue(global.OrqellaApi.activity, shelf, {
+      cached: readJson(PINS_KEY, null),
+      changed({ visible, snapshot, conflicts }) {
+        sheet.pins = visible;
+        pinConflicts = conflicts;
+        if (snapshot) {
+          pinRevision = snapshot.revision;
+          storage.setItem(PINS_KEY, JSON.stringify(snapshot));
+        }
+        requestRender();
+      },
+      failed(error) {
+        setStatus(`Could not sync pinned modules: ${errorText(error)}`, true, 5000);
+      },
+    });
+    storage.subscribe(key => {
+      if ((key === PINS_KEY || key === null) && readJson(PINS_KEY, null)?.revision !== pinRevision) {
+        void pinQueue.refresh();
+      }
+    });
+    // A verified older pending edit has no reliable base. Ask the hub to
+    // compare only; never turn a display cache into an unconditional write.
+    const legacy = "orqella.ecosystem.pins.changes.v2";
+    const changes = readJson(legacy, {});
+    let migrated = true;
+    for (const [key, value] of Object.entries(changes)) {
+      try { if (!pinQueue.change(key, value, null)) migrated = false; }
+      catch { /* Skip invalid migration entries. */ }
     }
+    if (migrated) storage.removeItem(legacy);
+    return pinQueue;
   }
 
-  function pinsMigrationDone() {
-    try {
-      return global.OrqellaStore.storage().getItem(PINS_SYNCED_KEY) === "1";
-    } catch {
-      return false;
-    }
-  }
-
-  function markPinsMigrationDone() {
-    try {
-      global.OrqellaStore.storage().setItem(PINS_SYNCED_KEY, "1");
-    } catch {}
-  }
-
-  function pinsPending() {
-    try {
-      return global.OrqellaStore.storage().getItem(PINS_PENDING_KEY) === "1";
-    } catch {
-      return false;
-    }
-  }
-
-  function markPinsPending() {
-    try {
-      global.OrqellaStore.storage().setItem(PINS_PENDING_KEY, "1");
-    } catch {}
-  }
-
-  function clearPinsPending() {
-    try {
-      global.OrqellaStore.storage().removeItem(PINS_PENDING_KEY);
-    } catch {}
-  }
-
-  /// Load the daemon's shared pin list. The local cache is a fast path and a
-  /// fallback; on the first run after this feature, its pins are merged into
-  /// the daemon list so pins made with older clients are not lost.
   function loadPins() {
-    if (!pinsRequest) pinsRequest = readPins().finally(() => { pinsRequest = null; });
-    return pinsRequest;
-  }
-
-  async function readPins() {
-    const generation = pinGeneration;
     sheet.cache = normalizeCache(readJson(CACHE_KEY, { nodes: {} }));
-    const local = normalizePins(readJson(PINS_KEY, {}));
-    sheet.pins = local;
-    pinChanges = { ...readJson(CHANGES_KEY, {}), ...pinChanges };
-    requestRender();
-    try {
-      const result = await global.OrqellaApi.activity.readPins();
-      const remote = normalizePins(result?.pins || {});
-      patchSupported = result?.patch === true;
-      if (!pinsMigrationDone() || (pinsPending() && !Object.keys(pinChanges).length)) {
-        for (const [key, at] of Object.entries(local)) {
-          if (!Object.hasOwn(pinChanges, key) && !remote[key]) pinChanges[key] = at;
-        }
-      }
-      if (!sheet.pinsSaving && generation === pinGeneration) {
-        sheet.pins = normalizePins(Object.fromEntries(
-          Object.entries({ ...remote, ...pinChanges }).filter(([, value]) => value !== null),
-        ));
-        if (JSON.stringify(sheet.pins) !== JSON.stringify(local)) {
-          savePinsLocal();
-          requestRender();
-        }
-        if (Object.keys(pinChanges).length) await syncPins();
-        else clearPinsPending();
-      }
-      markPinsMigrationDone();
-    } catch {
-      // The local cache remains usable when the daemon is unreachable.
-    }
-  }
-
-  /// Serialize pin saves so a rapid toggle cannot let an older request land
-  /// after a newer one. The daemon list is the cross-client source of truth.
-  async function syncPins() {
-    const durable = writeJson(CHANGES_KEY, pinChanges);
-    markPinsPending();
-    if (!patchSupported) {
-      setStatus(`${durable ? "Pins saved on this device." : "Pins only in this tab."} Reconnect or update the daemon to sync.`, true, 5000);
-      return;
-    }
-    if (sheet.pinsSaving) {
-      sheet.pinsDirty = true;
-      return;
-    }
-    sheet.pinsSaving = true;
-    pinGeneration++;
-    try {
-      do {
-        sheet.pinsDirty = false;
-        const changes = { ...pinChanges };
-        try {
-          const saved = await global.OrqellaApi.activity.updatePins(changes);
-          for (const [key, value] of Object.entries(changes)) {
-            if (pinChanges[key] === value) delete pinChanges[key];
-          }
-          writeJson(CHANGES_KEY, pinChanges);
-          if (!Object.keys(pinChanges).length) clearPinsPending();
-          if (!sheet.pinsDirty) {
-            const normalized = normalizePins(saved);
-            sheet.pins = normalized;
-            writeJson(PINS_KEY, normalized);
-            render();
-          }
-        } catch (error) {
-          markPinsPending();
-          setStatus(`Could not sync pinned modules: ${errorText(error)}`, true, 5000);
-        }
-      } while (sheet.pinsDirty);
-    } finally {
-      sheet.pinsSaving = false;
-      if (sheet.pinsDirty) void syncPins();
-    }
+    return pins().refresh();
   }
 
   // ---------------------------------------------------------------------------
@@ -863,6 +759,31 @@
     els.status.hidden = !text;
     els.status.textContent = text;
     els.status.classList.toggle("bad", sheet.status?.bad || problems.length > 0);
+    if (mounted.pinConflicts !== pinConflicts) {
+      mounted.pinConflicts = pinConflicts;
+      els.pinConflicts.replaceChildren();
+      for (const { key, value } of pinConflicts) {
+        const [node, id] = key.split("\0");
+        const label = sheet.inventory.get(node)?.modules.find(m => m.id === id)?.name || id;
+        const row = document.createElement("p");
+        row.className = "row wrap";
+        row.append(`Kept the hub’s pin choice for ${label} on ${node}. `);
+        const apply = document.createElement("button");
+        apply.type = "button";
+        apply.className = "button small-button";
+        apply.textContent = value === null ? "Unpin instead" : "Pin instead";
+        const reviewed = pinRevision;
+        apply.onclick = () => changePin(key, value === null ? null : Date.now(), reviewed);
+        const dismiss = document.createElement("button");
+        dismiss.type = "button";
+        dismiss.className = "button ghost small-button";
+        dismiss.textContent = "Dismiss";
+        dismiss.onclick = () => pins().dismiss(key);
+        row.append(apply, dismiss);
+        els.pinConflicts.append(row);
+      }
+      els.pinConflicts.hidden = !pinConflicts.length;
+    }
   }
 
   function renderOverlay(nodes) {
@@ -1110,14 +1031,14 @@
 
   function togglePin(node, module) {
     const key = pinKey(node.id, module.id);
-    const next = { ...sheet.pins };
-    if (Object.prototype.hasOwnProperty.call(next, key)) delete next[key];
-    else next[key] = Date.now();
-    sheet.pins = next;
-    pinChanges[key] = next[key] ?? null;
+    changePin(key, Object.hasOwn(sheet.pins, key) ? null : Date.now());
+  }
+
+  function changePin(key, value, revision) {
+    if (!pins().change(key, value, revision)) {
+      setStatus("Pin change only in this tab until the hub confirms it.", true, 5000);
+    }
     render();
-    savePinsLocal();
-    void syncPins();
   }
 
   function closeOverlay() {
@@ -1226,6 +1147,7 @@
         </div>
       </header>
       <p class="eco-status" id="ecoStatus" role="status" hidden></p>
+      <div id="ecoPinConflicts" aria-live="polite" hidden></div>
       <button class="eco-search" type="button" id="ecoSearch" data-home-action="search" aria-haspopup="dialog" aria-keyshortcuts="Control+k Meta+k">
         ${Home.icon("search")}Search apps, dashboards and builds<kbd>Ctrl / ⌘ K</kbd>
       </button>
@@ -1299,6 +1221,7 @@
       offlineCount: document.getElementById("ecoOfflineCount"),
       offlineBody: document.getElementById("ecoOfflineBody"),
       status: document.getElementById("ecoStatus"),
+      pinConflicts: $("ecoPinConflicts"),
       overlay: document.getElementById("ecoOverlay"),
       overlayTitle: document.getElementById("ecoOverlayTitle"),
       overlayBody: document.getElementById("ecoOverlayBody"),
@@ -1363,5 +1286,6 @@
     mount();
   }
 
-  global.OrqellaEcosystem = { install, seed, nodesChanged, unmount, render: renderView, inventory: buildNodes, loadPins, isPinned, togglePin, clearRecent };
+  global.OrqellaEcosystem = { install, seed, nodesChanged, unmount, render: renderView, inventory: buildNodes,
+    loadPins, resumePins: () => pinQueue?.refresh(), isPinned, togglePin, clearRecent };
 })(typeof window !== "undefined" ? window : globalThis);

@@ -333,6 +333,7 @@ async function withPage(fn, {
   }
   let linkConnected = false;
   let pinsStore = {};
+  let pinRevision = crypto.randomUUID();
   const nodeList = nodes ?? [
     { id: "local", name: "test", online: true, local: true, latency_ms: 0 },
   ];
@@ -377,14 +378,20 @@ async function withPage(fn, {
       return route.fulfill({ json: { ok: true } });
     }
     if (path === "/api/v1/ecosystem/pins") {
+      const conflicts = [];
       if (route.request().method() === "PUT") {
         const body = route.request().postDataJSON();
         for (const [key, value] of Object.entries(body.changes)) {
+          if (body.expected[key] !== pinRevision) {
+            if ((value !== null) !== Object.hasOwn(pinsStore, key)) conflicts.push(key);
+            continue;
+          }
           if (value === null) delete pinsStore[key];
           else pinsStore[key] = value;
         }
+        if (!conflicts.length) pinRevision = crypto.randomUUID();
       }
-      return route.fulfill({ json: { pins: pinsStore, patch: true } });
+      return route.fulfill({ json: { pins: pinsStore, patch: true, revision: pinRevision, conflicts } });
     }
     if (path === "/api/v1/modules") return route.fulfill({ json: modules });
     if (path === "/api/v1/nodes") return route.fulfill({ json: nodeList });
@@ -1189,8 +1196,7 @@ test("ecosystem pins survive a new origin through the daemon", { skip: domSkip }
 
     // A new origin has no local cache; the daemon list must restore the pin.
     await page.evaluate(() => {
-      OrqellaStore.storage().removeItem("orqella.ecosystem.pins.v1");
-      OrqellaStore.storage().removeItem("orqella.ecosystem.pins.synced.v1");
+      OrqellaStore.storage().removeItem("orqella.ecosystem.pins.snapshot.v1");
     });
     await page.reload();
     await page.waitForSelector(".eco-grid .is-pinned");
@@ -1227,16 +1233,11 @@ test("a failed pin save is retried from the local pending state", { skip: domSki
     await page.locator(".eco-grid .app-pin").first().click();
     await attempted;
     await page.waitForSelector(".eco-grid .is-pinned");
-    assert.equal(
-      await page.evaluate(() => OrqellaStore.storage().getItem("orqella.ecosystem.pins.pending.v1")),
-      "1",
-    );
-
+    const retry = page.waitForResponse(r => r.url().endsWith("/ecosystem/pins") && r.request().method() === "PUT");
     await page.reload();
+    assert.equal(Object.keys((await (await retry).json()).pins).length, 1);
     await page.waitForSelector(".eco-grid .is-pinned");
-    await page.waitForFunction(() =>
-      OrqellaStore.storage().getItem("orqella.ecosystem.pins.pending.v1") === null
-    );
+    await page.waitForFunction(() => !Object.keys(localStorage).some(key => key.includes(":pins:")));
     assert.deepEqual(errors, []);
   }, {
     dashboardHome: false,

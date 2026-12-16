@@ -23,8 +23,12 @@
           return false;
         }
         global.OrqellaApi.bind(session);
+        let reconnecting = false;
         session.subscribe(({ phase, code }) => {
+          if (phase === "authorized" && reconnecting) global.OrqellaEcosystem?.resumePins();
+          reconnecting = phase === "reconnecting";
           if (["locked", "closed", "incompatible"].includes(phase)) {
+            global.OrqellaEcosystem?.unmount();
             global.OrqellaFrames?.retireSession();
             global.OrqellaStore?.close();
           }

@@ -23,6 +23,10 @@ switch to **By machine** for separate lists. Home remembers the layout on
 this device. Expand **Offline machines** for cached apps and wake options.
 **Add app** opens the catalog for the machine selected in the sidebar.
 
+Offline pin changes sync when you reconnect. If the same app’s pin changed
+on the hub, Home keeps the hub choice. Choose **Pin instead** or **Unpin
+instead** to apply your edit, or **Dismiss** to keep the hub choice.
+
 During a temporary outage, open modules keep edits visible while access is
 paused. If the hub confirms a machine was removed or denied access, its
 views close. Choose **Open this hub** to continue. A returning machine

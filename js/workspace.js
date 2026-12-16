@@ -336,6 +336,127 @@ function pins(value, patch = false) {
   return { ...value };
 }
 
+const pinRevision = value => typeof value === "string" &&
+  /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(value);
+
+function pinSnapshot(result) {
+  const patch = result?.patch === true && pinRevision(result.revision);
+  return { pins: pins(result?.pins), revision: patch ? result.revision : null, patch };
+}
+
+// One immutable shelf entry per edit. Acknowledging a request can only
+// retire the entries it sent, never a sibling tab's later edits.
+export function createPinQueue(activity, shelf, { cached, changed, failed }) {
+  const pending = new Map(), conflicts = new Map();
+  let snapshot = { pins: {}, revision: null, patch: false };
+  let running, refresh = false, dirty = false;
+  try { snapshot = pinSnapshot(cached); } catch { /* No verified cache. */ }
+  for (const record of shelf.list().sort((a, b) => a.at - b.at || a.id.localeCompare(b.id))) {
+    try {
+      const { key, value, revision } = record.data;
+      pins({ [key]: value }, true);
+      if (revision !== null && !pinRevision(revision)) continue;
+      // A closed tab may have left a superseded edit for this same pin.
+      // Only the last local intent may be retried, including on later reloads.
+      if (pending.has(key)) shelf.clear(pending.get(key));
+      pending.set(key, record);
+    } catch { /* Skip malformed recovery records. */ }
+  }
+  function notify(confirmed = false) {
+    const visible = { ...snapshot.pins };
+    for (const [key, { data }] of pending) {
+      if (data.value === null) delete visible[key];
+      else visible[key] = data.value;
+    }
+    changed({ visible, pending: pending.size, conflicts: [...conflicts.values()].map(({ data }) => data),
+      snapshot: confirmed ? snapshot : null });
+  }
+  function save(key, value, revision) {
+    const previous = pending.get(key) || conflicts.get(key);
+    const { record, durable } = shelf.save(crypto.randomUUID(), { key, value, revision });
+    pending.set(key, record);
+    conflicts.delete(key);
+    if (previous) shelf.clear(previous);
+    return durable;
+  }
+  function reconcile() {
+    for (const [key, record] of pending) {
+      if (shelf.get(record.id)?.token !== record.token) pending.delete(key);
+    }
+    for (const [key, record] of conflicts) {
+      if (shelf.get(record.id)?.token !== record.token ||
+          Object.hasOwn(snapshot.pins, key) === (record.data.value !== null)) {
+        shelf.clear(record);
+        conflicts.delete(key);
+      }
+    }
+  }
+  async function flush() {
+    do {
+      dirty = false;
+      try {
+        if (refresh || !snapshot.patch) {
+          refresh = false;
+          snapshot = await activity.readPins();
+          reconcile();
+          notify(true);
+        }
+        if (!pending.size) continue;
+        if (!snapshot.patch) throw new Error("Update this hub before changing pins.");
+        const batch = new Map([...pending].slice(0, 1024));
+        const changes = {}, expected = {};
+        for (const [key, { data }] of batch) {
+          changes[key] = data.value;
+          expected[key] = data.revision;
+        }
+        const reply = await activity.updatePins(changes, expected);
+        snapshot = pinSnapshot(reply);
+        for (const [key, record] of batch) {
+          const next = pending.get(key);
+          if (next !== record) {
+            // A second toggle in this tab followed our own confirmed write.
+            if (next && !reply.conflicts.includes(key) && (reply.pins[key] ?? null) === changes[key]) {
+              save(key, next.data.value, reply.revision);
+            }
+            continue;
+          }
+          pending.delete(key);
+          if (reply.conflicts.includes(key)) conflicts.set(key, record);
+          else shelf.clear(record);
+        }
+        reconcile();
+        if (pending.size) dirty = true;
+        notify(true);
+      } catch (error) { failed(error); }
+    } while (dirty || refresh);
+  }
+  function schedule() {
+    running ??= Promise.resolve().then(flush).finally(() => {
+      running = null;
+      if (refresh || dirty) schedule();
+    });
+    return running;
+  }
+  notify();
+  return Object.freeze({
+    refresh() { refresh = true; return schedule(); },
+    change(key, value, revision = snapshot.revision) {
+      pins({ [key]: value }, true);
+      const durable = save(key, value, revision);
+      dirty = true;
+      notify();
+      schedule();
+      return durable;
+    },
+    dismiss(key) {
+      const record = conflicts.get(key);
+      if (record) shelf.clear(record);
+      conflicts.delete(key);
+      notify();
+    },
+  });
+}
+
 function destination({ kind, node, id } = {}) {
   const identifier = value => typeof value === "string" && /^(?!\.{1,2}$)[\w.-]{1,128}$/.test(value);
   if (!identifier(node) || !identifier(id) || !(
@@ -373,22 +494,33 @@ export function createActivity(hub) {
     return request;
   }
   async function readPins(signal) {
-    const result = await hub.request(pinPath, { signal });
-    const list = pins(result?.pins);
-    patch = result.patch === true;
-    return { pins: list, patch };
+    const snapshot = pinSnapshot(await hub.request(pinPath, { signal }));
+    patch = snapshot.patch;
+    return snapshot;
   }
   return Object.freeze({
     readPins,
-    async updatePins(input, signal) {
+    async updatePins(input, bases, signal) {
       const changes = pins(input, true);
-      if (!patch && !(await readPins(signal)).patch) throw new Error("Update this hub before changing pins.");
-      const result = await hub.request(pinPath, { method: "PUT", body: { changes }, signal });
-      const saved = pins(result?.pins);
-      for (const [key, value] of Object.entries(changes)) {
-        if ((saved[key] ?? null) !== value) throw new Error("Hub did not confirm pin changes");
+      const expected = { ...bases };
+      if (Object.keys(changes).length > 1024 || Object.keys(changes).length !== Object.keys(expected).length ||
+          Object.keys(changes).some(key => expected[key] !== null && !pinRevision(expected[key]))) {
+        throw new Error("Missing original pin revision");
       }
-      return saved;
+      if (!patch && !(await readPins(signal)).patch) throw new Error("Update this hub before changing pins.");
+      const result = await hub.request(pinPath, { method: "PUT", body: { changes, expected }, signal });
+      const saved = pinSnapshot(result);
+      if (!saved.patch || !Array.isArray(result.conflicts) ||
+          result.conflicts.some(key => typeof key !== "string" || !Object.hasOwn(changes, key))) {
+        throw new Error("Invalid pin confirmation");
+      }
+      const conflicts = new Set(result.conflicts);
+      for (const [key, value] of Object.entries(changes)) {
+        if (conflicts.has(key) !== (Object.hasOwn(saved.pins, key) !== (value !== null))) {
+          throw new Error("Hub did not confirm pin changes");
+        }
+      }
+      return { ...saved, conflicts: [...conflicts] };
     },
     async recent(signal) {
       await pending;
