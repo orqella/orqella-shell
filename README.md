@@ -161,7 +161,7 @@ to the Chromium executable. From this checkout after packaging:
 ```sh
 node "$KIT/conformance/run.mjs" "$ORQELLA_TEST_DAEMON" \
   "dist/orqella-shell-$(node -p 'require("./package.json").version').tar.gz" \
-  core,modules,overview,settings,remote tests/navigation.json
+  core,modules,overview,settings,remote,apps,workspace,build,administration,fleet tests/navigation.json
 ```
 
 The same command accepts `--simulate=desktop`, `--simulate=android` or

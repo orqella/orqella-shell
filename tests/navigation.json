@@ -2,5 +2,22 @@
   "recovery": [{ "click": "[data-view=settings]" }, { "click": "a[href*='/__orqella/recovery']:visible" }],
   "overview": [{ "click": "#moduleNav [data-dashboard]" }],
   "settings": [{ "click": "[data-view=settings]" }, { "click": "[data-settings-tab=modules]" }],
-  "remote": [{ "click": "#moduleNav [data-view=home]" }, { "click": "#ecoMachines [data-open-module=sample][data-node=peer]" }]
+  "remote": [{ "click": "#moduleNav [data-view=home]" }, { "click": "#ecoMachines [data-open-module=sample][data-node=peer]" }],
+  "appsReturn": [{ "button": "Reopen module" }],
+  "workspace": [{ "click": "[data-view=settings]" }, { "click": "[data-settings-tab=dashboards]" },
+    { "fill": "#newDashboardName", "value": "Fixture board" }, { "click": "#createDashboard" }],
+  "workspaceCard": [{ "click": "#overviewEditToggle" }, { "check": "[data-overview-toggle=sample]" }],
+  "workspaceSync": [{ "click": "[data-view=settings]" }, { "click": "[data-settings-tab=dashboards]" },
+    { "click": "[data-dashboard-row]:has(input[value='Fixture board']) [data-dashboard-sync]" }],
+  "administration": [{ "click": "[data-view=settings]" }, { "click": "[data-settings-tab=modules]" },
+    { "fill": "[data-config-field=caption]", "value": "Fixture caption" }, { "click": "[data-config-form] [type=submit]" }],
+  "administrationGrant": [{ "click": "[data-review=sample]" }, { "check": "[data-permission='app.open']" },
+    { "click": "#grantPermissions" }],
+  "administrationDisable": [{ "click": "[data-toggle=sample]" }],
+  "build": [{ "click": "[data-view=build]" }, { "fill": "#buildPrompt", "value": "Create the fixture" },
+    { "check": "#buildReview" }, { "click": "#startBuild" }],
+  "buildReview": [{ "button": "Review changes" }],
+  "buildApply": [{ "button": "Install module" }],
+  "fleet": [{ "click": "[data-view=settings]" }, { "click": "[data-settings-tab=fleet]" },
+    { "click": ".fleet-table [data-fleet-row-update=widget]" }]
 }
