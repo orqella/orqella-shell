@@ -153,6 +153,22 @@ two-browser integration test. It runs with a temporary portable home, a
 loopback port and this checkout as the shell. Set `ORQELLA_TEST_EMBEDDED=1`
 to check the daemon's embedded copy instead.
 
+Use the public conformance runner from a verified Shell Kit extraction
+with this repository's navigation file. Set `KIT` to the extracted directory,
+`PLAYWRIGHT_MODULE` to the local Playwright `index.mjs` and `CHROMIUM_PATH`
+to the Chromium executable. From this checkout after packaging:
+
+```sh
+node "$KIT/conformance/run.mjs" "$ORQELLA_TEST_DAEMON" \
+  "dist/orqella-shell-$(node -p 'require("./package.json").version').tar.gz" \
+  core,modules,overview,settings,remote tests/navigation.json
+```
+
+The same command accepts `--simulate=desktop`, `--simulate=android` or
+`--simulate=ios` as its final argument. These exercise the adapter in
+Chromium. Record actual native results separately using the kit's
+`conformance/DEVICES.md`.
+
 ## License
 
 MIT. See `LICENSE`.
