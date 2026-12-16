@@ -43,7 +43,7 @@
     return el;
   }
 
-  function mount({ container, state, api, toast, render, defer = false }) {
+  function mount({ container, state, toast, render, defer = false }) {
     const current = state.info?.api?.current || state.info?.api_version;
     if (!container || String(current).split(".")[0] !== "1") return;
     const hub = state.info?.node?.name || state.nodes?.find((node) => node.local)?.name || "this machine";
@@ -138,7 +138,7 @@
       status.hidden = false;
       status.textContent = "Reading local history…";
       try {
-        const feed = await api("/api/v1/history");
+        const feed = await global.OrqellaApi.activity.history();
         if (!card.isConnected) return;
         if (!Array.isArray(feed?.events)) throw new Error();
         const events = feed.events.filter((event) => Object.hasOwn(titles, event?.action));

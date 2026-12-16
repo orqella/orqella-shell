@@ -4,20 +4,14 @@
   global.OrqellaPersistence = function ({ state, $, api, toast, activateDashboard, ensureDashboardPageOrder,
     saveDashboards, savePageOrder, saveViewState, onChange }) {
     const Store = window.OrqellaStore;
-    const Sync = window.OrqellaSync;
     const {
       loadPagePrefs,
       loadPageOrder,
       normalizeDesktopLayout,
       normalizeMobileLayout,
-      markPendingLayout,
-      clearPendingLayout,
-      pendingLayoutEntries,
       loadViewState,
       loadDashboards,
       sharedDashboards,
-      sharedDashboardsMigrated,
-      markSharedDashboardsMigrated,
       mergeSharedDashboards,
       dashboardIdFromView,
       newDashboardId,
@@ -34,41 +28,135 @@
     let layoutRevisions;
     let syncGeneration = 0;
     let savedMessage = "";
-    function restoreHubState() {
-      Store.useHub(state.info.config?.machine_id);
+    const dirtyProfiles = new Map();
+    let shelf, writer, record, recovered, durable;
+    const tabKey = "orqella.official.writer";
+    const layoutKey = (id, profile) => `${id}\u0000${profile}`;
+
+    function checkpoint() {
+      if (!draft && !dirtyProfiles.size) {
+        if (record) shelf.clear(record);
+        if (recovered) shelf.clear(recovered);
+        recovered = null;
+        record = null;
+        return true;
+      }
+      // The shared display cache may already have been refreshed by another
+      // tab. Always persist the actual unsent geometry with its original base.
+      const data = { draft, dirty: [...dirtyProfiles.values()], dashboards: state.dashboards,
+        baseline, revision: dashboardsRevision, revisions: layoutRevisions };
+      ({ record, durable } = shelf.save(writer, data));
+      if (recovered && durable) {
+        shelf.clear(recovered);
+        recovered = null;
+      }
+      Store.tab().setItem(tabKey, writer);
+      return durable;
+    }
+
+    function recover(item) {
+      const data = item.data;
+      draft = data.draft;
+      baseline = data.baseline;
+      dashboardsRevision = data.revision;
+      layoutRevisions = data.revisions;
+      state.dashboards = data.dashboards;
+      dirtyProfiles.clear();
+      for (const entry of data.dirty) dirtyProfiles.set(layoutKey(entry.id, entry.profile), entry);
+      // A duplicated tab can inherit sessionStorage. Keep this document's
+      // own writer key; acknowledge only the snapshot it actually adopted.
+      recovered = record = item;
+      durable = true;
+    }
+
+    function otherDrafts(container) {
+      for (const item of shelf.list()) {
+        if (item.id === writer || item.token === recovered?.token) continue;
+        const row = document.createElement("article");
+        row.className = "card";
+        row.textContent = `Unconfirmed dashboard edits from another tab · ${new Date(item.at).toLocaleString()} `;
+        const download = document.createElement("button");
+        download.className = "button ghost small-button";
+        download.textContent = "Download private draft";
+        download.onclick = () => global.OrqellaWorkspace.downloadDraft(item);
+        const retry = document.createElement("button");
+        retry.className = "button small-button";
+        retry.textContent = "Recover edits";
+        retry.onclick = async () => {
+          if (draft || dirtyProfiles.size || dashboardsPushInFlight || layoutPushRunning) {
+            return toast("Save pending", "Finish the edits in this tab first.", "bad");
+          }
+          if (!confirm("Recover this draft on the current hub? Close its original tab first.")) return;
+          if (shelf.get(item.id)?.token !== item.token) return onChange();
+          recover(item);
+          activateDashboard(state.dashboardId);
+          syncGeneration++;
+          row.remove();
+          await loadSharedDashboards({ quiet: false });
+          onChange();
+        };
+        row.append(download, " ", retry);
+        container.append(row);
+      }
+    }
+
+    function restoreHubState(createPreferences) {
+      const hub = state.info.config?.machine_id;
+      const installation = global.OrqellaShell?.installation || "official";
+      Store.useHub(createPreferences, hub, installation);
+      writer = newDashboardId();
+      shelf = global.OrqellaWorkspace.draftShelf({ hub: hub || writer,
+        product: "io.orqella.shell", installation, target: "local" });
       state.node = Store.storage().getItem("orqella.node") || "local";
-      const { view, module, modulePath } = loadViewState();
-      Object.assign(state, { view, module, modulePath, pagePrefs: loadPagePrefs(), pageOrder: loadPageOrder() });
-      draft = Sync.pending();
+      Object.assign(state, loadViewState(), { pagePrefs: loadPagePrefs(), pageOrder: loadPageOrder() });
+      draft = Store.pending();
       const cached = loadDashboards();
       baseline = draft?.base || sharedDashboards(cached);
       layoutRevisions = draft?.layouts || {};
       dashboardsRevision = draft?.revision ?? null;
       state.dashboards = draft ? mergeSharedDashboards(cached, draft.dashboards) : cached;
-      const selected = state.dashboards.find(d => d.id === dashboardIdFromView(view)) || state.dashboards[0];
+      const migrated = Store.pendingLayoutEntries();
+      for (const entry of migrated) dirtyProfiles.set(layoutKey(entry.id, entry.profile), entry);
+      if (draft || migrated.length) {
+        if (checkpoint()) {
+          Store.persist(null);
+          for (const entry of migrated) Store.clearPendingLayout(entry.id, entry.profile);
+        }
+      } else {
+        try {
+          const last = Store.tab().getItem(tabKey);
+          if (last && performance.getEntriesByType("navigation")[0]?.type === "reload") {
+            const item = shelf.get(last);
+            if (item) recover(item);
+          }
+        } catch {}
+      }
+      const selected = state.dashboards.find(d => d.id === dashboardIdFromView(state.view)) || state.dashboards[0];
       if (selected) activateDashboard(selected.id);
     }
     let dashboardsLoaded = false;
     let dashboardsPushInFlight = false;
     let dashboardsPushAgain = false;
     let layoutsRevision = 0;
-    let layoutsInitialized = false;
     let layoutsLoaded = false;
-    let layoutSeedPending = false;
     let layoutPushRunning = false;
     const pendingLayoutPushes = new Map();
 
     function stageDefinitions(dashboards) {
       draft = { revision: dashboardsRevision, base: baseline, dashboards, layouts: layoutRevisions };
       syncGeneration++;
-      return Sync.persist(draft);
+      return checkpoint();
     }
 
-    function saveSharedDashboards(message = "") {
+    function saveSharedDashboards(message = "", initialId) {
       saveDashboards();
       savedMessage = message;
       stageDefinitions(sharedDashboards(state.dashboards));
-      void pushSharedDashboards();
+      if (initialId) {
+        for (const profile of ["desktop", "mobile"]) queueDashboardLayoutPush(initialId, profile);
+      }
+      if (layoutPushRunning) dashboardsPushAgain = true;
+      else void pushSharedDashboards();
     }
 
     function syncStatus(text, retry) {
@@ -81,6 +169,13 @@
         button.textContent = "Retry";
         button.onclick = retry;
         status.append(" ", button);
+        if (record) {
+          const download = document.createElement("button");
+          download.className = "button ghost small-button";
+          download.textContent = "Download private draft";
+          download.onclick = () => global.OrqellaWorkspace.downloadDraft(record);
+          status.append(" ", download);
+        }
       }
     }
 
@@ -94,11 +189,11 @@
     function forgetLayouts(id) {
       for (const profile of ["desktop", "mobile"]) {
         pendingLayoutPushes.delete(`${id}\u0000${profile}`);
-        clearPendingLayout(id, profile);
+        dirtyProfiles.delete(layoutKey(id, profile));
       }
     }
 
-    async function putSharedDashboards(dashboards, { quiet = false, migrate = false } = {}) {
+    async function putSharedDashboards(dashboards, { quiet = false } = {}) {
       if (dashboardsPushInFlight) {
         dashboardsPushAgain = true;
         return false;
@@ -111,22 +206,50 @@
         for (let attempt = 0; ; attempt++) {
           try {
             // Revision zero is a real document, not a fallback for a failed GET.
-            if (dashboardsRevision === null) throw Object.assign(new Error("Refresh required"), { status: 409 });
+            if (dashboardsRevision === null || (!attempt && dashboards.length > 50)) {
+              throw Object.assign(new Error("Refresh required"), { status: 409 });
+            }
+            if (dashboards.length > 50) throw new Error("The hub has 50 dashboards. Free space and retry.");
+            const initialLayouts = {};
+            for (const { id, profile } of pendingLayoutTargets()) {
+              if (!baseline.some(d => d.id === id) && dashboards.some(d => d.id === id)) {
+                if (!state.info.platform?.features?.includes("dashboards.initial-layouts")) {
+                  throw new Error("Update this hub to save a new dashboard with layouts.");
+                }
+                initialLayouts[id] = { ...initialLayouts[id], [profile]: structuredClone(dashboardLayout(id, profile)) };
+              }
+            }
             saved = await api("/api/v1/dashboards", {
               method: "PUT",
-              body: JSON.stringify({ dashboards, revision: dashboardsRevision }),
+              body: JSON.stringify({ dashboards, revision: dashboardsRevision,
+                ...(Object.keys(initialLayouts).length ? { initialLayouts } : {}) }),
             });
-            if (!Array.isArray(saved?.dashboards) || !Number.isSafeInteger(saved.revision)) {
+            if (!validDocument(saved)) {
               throw new Error("The hub did not confirm the dashboard save.");
+            }
+            for (const [id, profiles] of Object.entries(initialLayouts)) {
+              for (const [profile, layout] of Object.entries(profiles)) {
+                const key = layoutKey(id, profile);
+                const next = saved.layoutRevisions?.[id]?.[profile];
+                if (!Number.isSafeInteger(next) || next <= 0) throw new Error("The hub did not confirm initial layouts.");
+                if (!dirtyProfiles.has(key)) continue;
+                layoutRevisions[id] = { ...layoutRevisions[id], [profile]: next };
+                if (stableJson(layout) === stableJson(dashboardLayout(id, profile))) {
+                  dirtyProfiles.delete(key);
+                  pendingLayoutPushes.delete(key);
+                } else dirtyProfiles.set(key, { id, profile, revision: next });
+              }
             }
             break;
           } catch (error) {
-            if (error.status !== 409 || attempt >= 3) throw error;
+            if (![409, 428].includes(error.status) || attempt >= 3) throw error;
             const latest = await api("/api/v1/dashboards", { cache: "no-store" });
+            if (!validDocument(latest)) throw new Error("Refresh before saving dashboards.");
             const changed = baseline.filter(({ id }) =>
               stableJson(layoutRevisions[id]) !== stableJson(latest.layoutRevisions?.[id])).map(d => d.id);
             const pending = pendingLayoutTargets();
-            const merged = Sync.merge(baseline, draft.dashboards, latest.dashboards, changed, pending.map(d => d.id));
+            const merged = global.OrqellaWorkspace.mergeDashboards(
+              baseline, draft.dashboards, latest.dashboards, changed, pending.map(d => d.id), newDashboardId);
             baseline = latest.dashboards;
             dashboardsRevision = latest.revision;
             dashboards = merged.dashboards;
@@ -138,7 +261,7 @@
               } else {
                 duplicateLayout(conflict.id, conflict.copy);
                 forgetLayouts(conflict.id);
-                toast("Both edits kept", `${conflict.name || "Remote deletion"} · local changes in ${conflict.copy.name}`);
+                savedMessage = `Local changes in ${conflict.copy.name}`;
               }
             }
             // Adopt the new geometry and its revision together. Keep every
@@ -150,8 +273,8 @@
               revisions[id] = { ...revisions[id], [profile]: revision || 0 };
             }
             layoutRevisions = revisions;
-            stageDefinitions(dashboards);
             applySharedDashboards(dashboards, { layouts });
+            stageDefinitions(dashboards);
             if (stableJson(dashboards) === stableJson(latest.dashboards)) {
               saved = latest;
               break;
@@ -167,14 +290,13 @@
         if (dashboardsPushAgain) stageDefinitions(sharedDashboards(state.dashboards));
         else {
           draft = null;
-          Sync.persist(null);
+          checkpoint();
           confirmSaved();
         }
-        if (migrate) markSharedDashboardsMigrated();
         return true;
       } catch (error) {
-        const persisted = Sync.persist(draft);
-        syncStatus(`${persisted && draft ? "Saved on this device only" : "Not saved on the hub"}. ${error.message}`, () => pushSharedDashboards());
+        const persisted = checkpoint();
+        syncStatus(`${persisted && draft ? "Saved on this device only" : "Only in this tab. Download before leaving"}. ${error.message}`, () => pushSharedDashboards());
         if (!quiet) toast("Could not sync dashboards", error.message, "bad");
         return false;
       } finally {
@@ -210,8 +332,11 @@
     function queueDashboardLayoutPush(id, profile, { quiet = false, pending = true } = {}) {
       if (profile !== "desktop" && profile !== "mobile") return;
       if (!dashboardLayout(id, profile)) return;
-      if (pending) markPendingLayout(id, profile, layoutRevisions[id]?.[profile] || 0);
-      const key = `${id}\u0000${profile}`;
+      const key = layoutKey(id, profile);
+      if (pending) {
+        dirtyProfiles.set(key, { id, profile, revision: layoutRevisions[id]?.[profile] || 0 });
+        checkpoint();
+      }
       const previous = pendingLayoutPushes.get(key);
       pendingLayoutPushes.set(key, {
         id,
@@ -237,45 +362,45 @@
               `/api/v1/dashboards/${encodeURIComponent(entry.id)}/layout/${encodeURIComponent(entry.profile)}`,
               { method: "PUT", body: JSON.stringify({ layout, revision }) },
             );
-            const next = saved.layoutRevisions?.[entry.id]?.[entry.profile] || 0;
+            const next = saved?.layoutRevisions?.[entry.id]?.[entry.profile];
+            if (!Number.isSafeInteger(next) || next <= 0) throw new Error("The hub did not confirm the layout save.");
             layoutRevisions = { ...layoutRevisions, [entry.id]: { ...layoutRevisions[entry.id], [entry.profile]: next } };
             if (!pendingLayoutPushes.has(key)) {
-              clearPendingLayout(entry.id, entry.profile);
-            } else markPendingLayout(entry.id, entry.profile, next);
-            layoutsInitialized = true;
+              dirtyProfiles.delete(key);
+            } else dirtyProfiles.set(key, { id: entry.id, profile: entry.profile, revision: next });
+            checkpoint();
           } catch (error) {
-            if (!layoutsInitialized) layoutSeedPending = false;
             if ([404, 409].includes(error.status)) {
               const source = state.dashboards.find(d => d.id === entry.id);
               if (source) {
-                const copy = { ...source, id: newDashboardId(), name: Sync.copyName(source.name, state.dashboards) };
+                const copy = { ...source, id: newDashboardId(), name: global.OrqellaWorkspace.copyName(source.name, state.dashboards) };
                 duplicateLayout(entry.id, copy);
                 forgetLayouts(entry.id);
-                saveSharedDashboards();
-                toast("Layout conflict", `Kept your layout in ${copy.name}.`);
+                saveSharedDashboards(`Layout conflict · your layout is in ${copy.name}`);
                 onChange();
               }
-              pendingLayoutPushes.delete(key);
-              clearPendingLayout(entry.id, entry.profile);
+              forgetLayouts(entry.id);
             } else {
-              if (!draft) syncStatus(`Layout not synced. ${error.message}`, () => queuePendingLayoutTargets(pendingLayoutTargets()));
+              if (!draft) syncStatus(`Layout not synced. ${durable ? "Saved on this device only." : "Only in this tab. Download before leaving."} ${error.message}`, () => queuePendingLayoutTargets(pendingLayoutTargets()));
               if (!entry.quiet) toast("Layout not synced", `${error.message}. Retrying automatically.`, "bad");
             }
           }
         }
       } finally {
         layoutPushRunning = false;
-        if (!draft && pendingLayoutPushes.size) void flushDashboardLayoutPushes();
-        else layoutSeedPending = false;
+        if (dashboardsPushAgain) {
+          dashboardsPushAgain = false;
+          void pushSharedDashboards();
+        } else if (!draft && pendingLayoutPushes.size) void flushDashboardLayoutPushes();
         confirmSaved();
       }
     }
 
     function pendingLayoutTargets() {
       const targets = [];
-      for (const entry of pendingLayoutEntries()) {
+      for (const entry of dirtyProfiles.values()) {
         if (!dashboardLayout(entry.id, entry.profile)) {
-          clearPendingLayout(entry.id, entry.profile);
+          dirtyProfiles.delete(layoutKey(entry.id, entry.profile));
           continue;
         }
         targets.push(entry);
@@ -293,7 +418,7 @@
     /// acknowledges. The local pending marker is the durable fallback: the next
     /// boot resumes any write that this keepalive request does not complete.
     function flushPendingLayoutsKeepalive() {
-      if (!layoutsLoaded) return;
+      if (!layoutsLoaded || draft || !global.__orqellaSessionReady) return;
       for (const entry of pendingLayoutTargets()) {
         const layout = dashboardLayout(entry.id, entry.profile);
         if (!layout) continue;
@@ -342,16 +467,15 @@
       if (!layouts || typeof layouts !== "object" || Array.isArray(layouts)) return false;
       let changed = false;
       for (const dashboard of state.dashboards) {
-        const entry = layouts[dashboard.id];
-        if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
-        if (entry.desktop) {
+        const entry = layouts[dashboard.id] || {};
+        if (!dirtyProfiles.has(layoutKey(dashboard.id, "desktop"))) {
           const next = normalizeDesktopLayout(entry.desktop);
           if (stableJson(next) !== stableJson(dashboard.layout.profiles.desktop)) {
             dashboard.layout.profiles.desktop = next;
             changed = true;
           }
         }
-        if (entry.mobile) {
+        if (!dirtyProfiles.has(layoutKey(dashboard.id, "mobile"))) {
           const next = normalizeMobileLayout(entry.mobile, dashboard.layout.profiles.desktop.order);
           if (stableJson(next) !== stableJson(dashboard.layout.profiles.mobile)) {
             dashboard.layout.profiles.mobile = next;
@@ -377,14 +501,35 @@
       return stableJson(sharedDashboards(state.dashboards)) !== stableJson(server);
     }
 
-    function seedDashboardState(remote) {
-      if (!remote.layoutsInitialized && !layoutSeedPending) {
-        layoutSeedPending = true;
-        for (const dashboard of state.dashboards) {
-          queueDashboardLayoutPush(dashboard.id, "desktop", { quiet: true });
-          queueDashboardLayoutPush(dashboard.id, "mobile", { quiet: true });
-        }
+    function validDocument(doc) {
+      return doc?.version === 3 && Number.isSafeInteger(doc.revision) && doc.revision >= 0 &&
+        Array.isArray(doc.dashboards) && doc.layouts && typeof doc.layouts === "object";
+    }
+
+    function pendingSaves() {
+      return !!(draft || dashboardsPushInFlight || layoutPushRunning || pendingLayoutPushes.size || dirtyProfiles.size);
+    }
+
+    async function syncDashboard(id, previous) {
+      if (!state.info.platform?.features?.includes("dashboards.sync.checked")) {
+        throw new Error("Update this hub before syncing dashboards.");
       }
+      const busy = () => !dashboardsLoaded || pendingSaves();
+      if (busy()) throw new Error("Finish saving your changes before syncing.");
+      const latest = await api("/api/v1/dashboards");
+      const current = baseline.find(item => item.id === id);
+      if (previous && previous.revision !== latest?.revision) {
+        throw Object.assign(new Error("Dashboards changed. Review the changes and start a new Sync."), { status: 409 });
+      }
+      if (!validDocument(latest) || busy() || !current ||
+          stableJson(latest.dashboards.find(item => item.id === id)) !== stableJson(current) ||
+          stableJson(latest.layoutRevisions?.[id]) !== stableJson(layoutRevisions[id])) {
+        throw new Error("Dashboard changed. Refresh and review before syncing.");
+      }
+      const hub = { describe: () => state.info, request: global.OrqellaApi.request };
+      return previous
+        ? global.OrqellaWorkspace.retryDashboardSync(hub, id, previous)
+        : global.OrqellaWorkspace.syncDashboard(hub, latest, id);
     }
 
     async function loadSharedDashboards({ rerender = true, quiet = true, initial } = {}) {
@@ -405,7 +550,7 @@
         if (!quiet) toast("Could not load dashboards", error.message, "bad");
         return false;
       }
-      if (!remote || typeof remote !== "object" || generation !== syncGeneration || draft || layoutPushRunning) return false;
+      if (!validDocument(remote) || generation !== syncGeneration || draft || layoutPushRunning) return false;
       layoutsLoaded = true;
       if (state.overviewEditing) return false;
       const revision = Number(remote.revision) || 0;
@@ -423,58 +568,16 @@
         return false;
       }
       baseline = sharedDashboards(remote.dashboards);
-      const migrate = !sharedDashboardsMigrated();
-      if (!remote.initialized) {
-        dashboardsLoaded = true;
-        dashboardsRevision = 0;
-        layoutsRevision = 0;
-        layoutsInitialized = false;
-        const local = sharedDashboards(state.dashboards);
-        if (local.length) {
-          const saved = await putSharedDashboards(local, { quiet, migrate: true });
-          if (saved) {
-            seedDashboardState(remote);
-            return true;
-          }
-          return false;
-        }
-        markSharedDashboardsMigrated();
-        seedDashboardState(remote);
-        return false;
-      }
-      const server = Array.isArray(remote.dashboards) ? remote.dashboards : [];
-      if (migrate) {
-        dashboardsRevision = revision;
-        // One-time upgrade path: keep dashboards that only exist in this client's
-        // pre-sync local storage. Server entries win when an id or name collides.
-        const local = sharedDashboards(state.dashboards);
-        const additions = Sync.migrateV1(local, server);
-        if (additions.length) {
-          const merged = [...server, ...additions];
-          const saved = await putSharedDashboards(merged, { quiet, migrate: true });
-          if (!saved) return false;
-          layoutsInitialized = remote.layoutsInitialized === true;
-          applySharedDashboards(baseline, {
-            rerender,
-            layouts: remote.layouts,
-          });
-          layoutsRevision = dashboardsRevision;
-          seedDashboardState(remote);
-          return true;
-        }
-        markSharedDashboardsMigrated();
-      }
-      layoutsInitialized = remote.layoutsInitialized === true;
+      const server = remote.dashboards;
       // A layout write bumps the shared revision, so our own push can hide a
       // profile another device saved just before it. Compare the actual payloads
       // as well as the revision instead of trusting the counter alone.
       const remoteLayoutsChanged = dashboardLayoutsChanged(remote.layouts);
-      const applyLayouts = revision !== layoutsRevision || remoteLayoutsChanged;
+      const applyLayouts = !dashboardsLoaded || revision !== layoutsRevision || remoteLayoutsChanged;
       const refreshDefinitions = !dashboardsLoaded
         || revision !== dashboardsRevision
         || sharedDashboardsChanged(server);
       if (!applyLayouts && !refreshDefinitions) {
-        seedDashboardState(remote);
         return false;
       }
       dashboardsRevision = revision;
@@ -484,7 +587,6 @@
         rerender,
         layouts: applyLayouts ? remote.layouts : null,
       });
-      seedDashboardState(remote);
       return true;
     }
 
@@ -555,6 +657,6 @@
     }
 
     return { restoreHubState, saveSharedDashboards, saveDashboardLayout, loadSharedDashboards,
-      saveSharedDashboardOrder };
+      saveSharedDashboardOrder, syncDashboard, otherDrafts, pendingSaves };
   };
 })(window);

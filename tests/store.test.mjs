@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
+import { createPreferences } from "../js/kit.js";
 
 const source = readFileSync(new URL("../js/store.js", import.meta.url), "utf8");
 
@@ -14,20 +15,22 @@ function load() {
   };
   const window = { localStorage };
   vm.runInNewContext(source, { window, console });
+  window.OrqellaStore.useHub(createPreferences, "fixture");
   return { Store: window.OrqellaStore, values };
 }
 
 const entries = (Store) => JSON.parse(JSON.stringify(Store.pendingLayoutEntries()));
 
 test("switching hubs on a reused origin never replays another hub's edits", () => {
-  const { Store } = load();
-  Store.markPendingLayout("legacy", "mobile");
-  Store.useHub("first");
+  const { Store, values } = load();
+  values.set("orqella.layout.pending.v1", JSON.stringify({ "legacy\0mobile": { revision: 0 } }));
+  values.set("orqella.storage.owner.v1", "first");
+  Store.useHub(createPreferences, "first");
   Store.markPendingLayout("studio", "desktop", 13);
-  Store.useHub("second");
+  Store.useHub(createPreferences, "second");
   assert.deepEqual(entries(Store), []);
   Store.markPendingLayout("studio", "desktop", 2);
-  Store.useHub("first");
+  Store.useHub(createPreferences, "first");
   assert.deepEqual(entries(Store), [
     { id: "legacy", profile: "mobile" }, { id: "studio", profile: "desktop", revision: 13 },
   ]);
@@ -53,12 +56,12 @@ test("a pending layout is durable until it is acknowledged", () => {
   Store.clearPendingLayout("overview", "mobile");
   Store.clearPendingLayout("studio", "desktop");
   assert.deepEqual(entries(Store), []);
-  assert.equal(values.get("orqella.layout.pending.v1"), "{}");
+  assert.equal(Store.storage().getItem("orqella.layout.pending.v1"), "{}");
 });
 
 test("invalid pending entries are ignored", () => {
   const { Store, values } = load();
-  values.set("orqella.layout.pending.v1", JSON.stringify({
+  Store.storage().setItem("orqella.layout.pending.v1", JSON.stringify({
     "broken": 1,
     "overview\u0000bogus": 2,
     "overview\u0000desktop": 3,
@@ -66,7 +69,7 @@ test("invalid pending entries are ignored", () => {
   assert.deepEqual(entries(Store), [
     { id: "overview", profile: "desktop" },
   ]);
-  values.set("orqella.layout.pending.v1", "not json");
+  Store.storage().setItem("orqella.layout.pending.v1", "not json");
   assert.deepEqual(entries(Store), []);
 });
 
@@ -86,7 +89,7 @@ test("home is the ecosystem, not a dashboard view", () => {
 
 test("the seeded default dashboard auto-shows overview cards", () => {
   const { Store, values } = load();
-  values.set("orqella.dashboards.v1", JSON.stringify({
+  Store.storage().setItem("orqella.dashboards.v1", JSON.stringify({
     version: 1,
     dashboards: [
       { id: "dashboard-default", name: "Dashboard", visible: {} },

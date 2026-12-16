@@ -5,13 +5,13 @@
   const Home = global.OrqellaHome;
   let $;
   let esc;
-  let api;
   let read;
   let openModuleOnNode;
   let state;
   let selectView;
   let wakeAndSelect;
   let openPermissions;
+  let moduleIconUrl;
 
   const CACHE_KEY = "orqella.ecosystem.cache.v1";
   const PINS_KEY = "orqella.ecosystem.pins.v1";
@@ -24,7 +24,6 @@
   let pinGeneration = 0;
   let pinsRequest;
   const REFRESH_SECONDS = 30;
-  const MODULE_ICON_EXTENSIONS = /\.(svg|png|jpe?g|gif|webp|ico)$/i;
   const HOST_GAP = 10;
   const HOST_MIN_WIDTH = 220;
   const HOST_MAX_WIDTH = 320;
@@ -58,7 +57,7 @@
   let globalsInstalled = false;
 
   function install(ctx) {
-    ({ $, esc, api, read, openModuleOnNode, state, selectView, wakeAndSelect, openPermissions } = ctx);
+    ({ $, esc, read, openModuleOnNode, state, selectView, wakeAndSelect, openPermissions, moduleIconUrl } = ctx);
     if (globalsInstalled) return;
     globalsInstalled = true;
     document.addEventListener("keydown", (event) => {
@@ -126,8 +125,7 @@
 
   function writeJson(key, value) {
     try {
-      global.OrqellaStore.storage().setItem(key, JSON.stringify(value));
-      return true;
+      return global.OrqellaStore.storage().setItem(key, JSON.stringify(value));
     } catch {
       return false;
     }
@@ -209,7 +207,7 @@
   }
 
   function pinKey(nodeId, moduleId) {
-    return `${nodeId}\u0000${moduleId}`;
+    return global.OrqellaWorkspace.pinKey(nodeId, moduleId);
   }
 
   function isPinned(nodeId, moduleId) {
@@ -269,7 +267,8 @@
         id: node.id,
         name: String(node.name || cached?.name || node.id),
         local: node.local === true || node.id === "local",
-        wake: Boolean(node.wake),
+        denied: Boolean(node.access_denied),
+        wake: Boolean(node.wake && !node.access_denied),
         online: node.online !== false,
         live,
         cachedAt: live ? "" : (cached?.saved_at || ""),
@@ -372,7 +371,7 @@
     pinChanges = { ...readJson(CHANGES_KEY, {}), ...pinChanges };
     requestRender();
     try {
-      const result = await read("/api/v1/ecosystem/pins", { cache: "no-store" });
+      const result = await global.OrqellaApi.activity.readPins();
       const remote = normalizePins(result?.pins || {});
       patchSupported = result?.patch === true;
       if (!pinsMigrationDone() || (pinsPending() && !Object.keys(pinChanges).length)) {
@@ -400,10 +399,10 @@
   /// Serialize pin saves so a rapid toggle cannot let an older request land
   /// after a newer one. The daemon list is the cross-client source of truth.
   async function syncPins() {
-    writeJson(CHANGES_KEY, pinChanges);
+    const durable = writeJson(CHANGES_KEY, pinChanges);
     markPinsPending();
     if (!patchSupported) {
-      setStatus("Pins saved on this device. Reconnect or update the daemon to sync.", true, 5000);
+      setStatus(`${durable ? "Pins saved on this device." : "Pins only in this tab."} Reconnect or update the daemon to sync.`, true, 5000);
       return;
     }
     if (sheet.pinsSaving) {
@@ -417,17 +416,14 @@
         sheet.pinsDirty = false;
         const changes = { ...pinChanges };
         try {
-          const result = await api("/api/v1/ecosystem/pins", {
-            method: "PUT",
-            body: JSON.stringify({ changes }),
-          });
+          const saved = await global.OrqellaApi.activity.updatePins(changes);
           for (const [key, value] of Object.entries(changes)) {
             if (pinChanges[key] === value) delete pinChanges[key];
           }
           writeJson(CHANGES_KEY, pinChanges);
           if (!Object.keys(pinChanges).length) clearPinsPending();
-          if (!sheet.pinsDirty && result?.pins && typeof result.pins === "object") {
-            const normalized = normalizePins(result.pins);
+          if (!sheet.pinsDirty) {
+            const normalized = normalizePins(saved);
             sheet.pins = normalized;
             writeJson(PINS_KEY, normalized);
             render();
@@ -447,32 +443,12 @@
   // Icons
   // ---------------------------------------------------------------------------
 
-  function iconPath(value) {
-    const icon = String(value || "").trim();
-    if (!icon || icon.startsWith("/") || icon.includes("\\")) return "";
-    const parts = icon.split("/");
-    if (parts.some((part) => !part || part === "." || part === "..")) return "";
-    if (!/^[A-Za-z0-9._ /-]+$/.test(icon) || !MODULE_ICON_EXTENSIONS.test(icon)) {
-      return "";
-    }
-    return parts.map(encodeURIComponent).join("/");
-  }
-
-  function iconUrl(node, module) {
-    const path = iconPath(module.icon);
-    if (!path) return "";
-    const base = node.id === "local"
-      ? `/m/${encodeURIComponent(module.id)}`
-      : `/n/${encodeURIComponent(node.id)}/m/${encodeURIComponent(module.id)}`;
-    return `${global.location.origin}${base}/${path}`;
-  }
-
   function initial(name) {
     return String(name || "?").trim().slice(0, 1).toUpperCase() || "?";
   }
 
   function renderMark(node, module) {
-    const icon = node.online ? iconUrl(node, module) : "";
+    const icon = node.online ? moduleIconUrl({ ...module, remote_node: node.id }) : "";
     // Tint the outline glyphs shipped by these modules. Preserve the original
     // artwork of full-color SVGs and third-party icons.
     const outline = module.icon === "ui/icon.svg" &&
@@ -666,7 +642,7 @@
         const { node, at } = item;
         if (requested.has(node) || mounted.builds.get(node)?.at >= at) continue;
         requested.add(node);
-        void read(global.OrqellaSettings.buildApi(node), { signal }).then(jobs => {
+        void global.OrqellaApi.workshop(node).then(builds => builds.list(signal)).then(jobs => {
           if (signal.aborted) return;
           const names = new Map(jobs.map(job => [job.id, job.module_id]));
           mounted.builds.set(node, { at, names });
@@ -873,7 +849,8 @@
         ${node.modules.length
           ? renderApps(node)
           : `<span class="app-empty" title="${esc(node.error || "")}">${node.cachedAt ? "No cached app pages" : "No cached apps yet"}</span>`}
-        ${node.modules.length ? '<span class="offline-hint">Opening starts the standard wake-up flow.</span>' : ""}
+        ${node.denied ? '<span class="offline-hint">Access denied. Check pairing or Tailscale access.</span>'
+          : node.modules.length && node.wake ? '<span class="offline-hint">Opening starts the standard wake-up flow.</span>' : ""}
       </article>`;
     }).join("");
     bindAppIcons(els.offlineBody);
@@ -1067,7 +1044,7 @@
     const changed = previous.length !== state.nodes.length || state.nodes.some(n => {
       const old = before.get(n.id);
       return !old || old.online !== n.online || old.name !== n.name || old.error !== n.error
-        || Boolean(old.wake) !== Boolean(n.wake);
+        || Boolean(old.wake) !== Boolean(n.wake) || Boolean(old.access_denied) !== Boolean(n.access_denied);
     });
     if (!changed) return;
     for (const node of state.nodes) {
@@ -1118,7 +1095,6 @@
       await openModuleOnNode({
         module: module.id,
         node: node.id,
-        node_name: node.name,
         path: "/",
         wake,
       });

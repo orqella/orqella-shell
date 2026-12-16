@@ -10,6 +10,7 @@
     let fleetSearch = "";
     let fleetRequest = 0;
     const fleetUpdating = new Set();
+    const fleetResults = new Map();
 
     // ---------------------------------------------------------------------------
     // Fleet: versions and updates across every machine
@@ -160,11 +161,21 @@
       };
     }
 
+    function paintFleetResults() {
+      const panel = $("fleetResults");
+      if (!panel) return;
+      panel.hidden = !fleetResults.size;
+      panel.innerHTML = [...fleetResults.values()].map(({ target, message, tone }) =>
+        `<div class="small ${tone}"><b>${esc(machineName(target.nodeId))} (${esc(target.nodeId)}) · ${esc(target.moduleId)}</b> — ${esc(message)}</div>`
+      ).join("");
+    }
+
     function paintFleetTable() {
       if (state.settingsTab !== FLEET_TAB) return;
       const table = $("fleetTable");
       const status = $("fleetStatus");
       if (!table || !status) return;
+      paintFleetResults();
       if (fleetError) {
         table.innerHTML = `<div class="empty"><h3>Fleet unavailable</h3><p>${esc(fleetError)}</p></div>`;
         status.textContent = "";
@@ -187,6 +198,7 @@
       ];
       if (fleetLoading) parts.unshift("reading…");
       else if (fleetIndexLoading) parts.unshift("checking index…");
+      if (fleetCache.indexErrors.size) parts.push(`Index unavailable: ${[...fleetCache.indexErrors].join(", ")}`);
       status.textContent = parts.join(" · ");
 
       if (!nodes.length) {
@@ -337,8 +349,9 @@
             <label class="config-check fleet-only-updates"><input id="fleetOnlyUpdates" type="checkbox" ${fleetOnlyUpdates ? "checked" : ""}><span><b>Only updates</b></span></label>
             <span class="small muted" id="fleetStatus"></span>
           </div>
+          <div id="fleetResults" class="stack-sm" role="status" hidden></div>
           <div id="fleetTable"></div>
-          <p class="small muted fleet-help">Review changes before applying. Bulk updates skip customizations and source switches. Review those individually in General.</p>
+          <p class="small muted fleet-help">Bulk updates skip customized code, source or signer changes, and releases needing individual approval. Review these in General or Modules.</p>
         </article>
       </div>`;
     }
@@ -371,6 +384,7 @@
         const rawNodes = await api("/api/v1/nodes");
         if (request !== fleetRequest) return;
         const nodes = fleetSortNodes(Array.isArray(rawNodes) ? rawNodes : []);
+        const { moduleAdmin } = await import("./admin.js");
         const modules = new Map();
         const errors = new Map();
         await Promise.all(
@@ -378,15 +392,16 @@
             .filter((node) => node.id === "local" || node.online !== false)
             .map(async (node) => {
               try {
-                const list = await api(`/api/v1/nodes/${encodeURIComponent(node.id)}/modules`);
-                modules.set(node.id, Array.isArray(list) ? list : []);
+                const list = await moduleAdmin(global.OrqellaApi, node.id).inventory();
+                if (!Array.isArray(list)) throw new Error("Invalid module inventory.");
+                modules.set(node.id, list);
               } catch (error) {
                 errors.set(node.id, error.message);
               }
             }),
         );
         if (request !== fleetRequest) return;
-        fleetCache = { nodes, modules, index: new Map(), errors, loadedAt: Date.now() };
+        fleetCache = { nodes, modules, index: new Map(), indexErrors: new Set(), errors, loadedAt: Date.now() };
         fleetLoading = false;
         paintFleetTable();
 
@@ -397,7 +412,7 @@
             .filter((node) => node.id === "local" || node.online !== false)
             .map(async (node) => {
               try {
-                const catalog = await api(`/api/v1/nodes/${encodeURIComponent(node.id)}/module-index`);
+                const catalog = await moduleAdmin(global.OrqellaApi, node.id).catalog();
                 if (request !== fleetRequest || !fleetCache) return;
                 const index = new Map(
                   (Array.isArray(catalog?.modules) ? catalog.modules : [])
@@ -405,7 +420,7 @@
                 );
                 fleetCache.index.set(node.id, index);
               } catch {
-                // The module index is optional for Fleet. Git updates still work.
+                if (request === fleetRequest) fleetCache.indexErrors.add(node.id);
               }
             }),
         );
@@ -450,46 +465,64 @@
         queue.push(target);
       }
       if (!queue.length) return;
-      let updated = 0;
-      const failures = [];
+      if (!fleetUpdating.size) fleetResults.clear();
+      const report = (target, message, tone = "muted") => {
+        fleetResults.set(fleetKey(target.nodeId, target.moduleId), { target, message, tone });
+      };
+      let installed = 0;
+      let attention = 0;
+      let uncertain = false;
       const ready = [];
-      for (const target of queue) fleetUpdating.add(fleetKey(target.nodeId, target.moduleId));
-      paintFleetTable();
       for (const target of queue) {
-        try {
-          const change = await previewChange(target.nodeId, { action: "update", id: target.moduleId, index_version: target.latest }, bulk);
-          if (change) ready.push({ target, change });
-          else if (bulk) toast("Skipped — review individually", `${target.name} · ${machineName(target.nodeId)}`);
-        } catch (error) {
-          failures.push(`${machineName(target.nodeId)} · ${target.name}: ${error.message}`);
-        }
+        fleetUpdating.add(fleetKey(target.nodeId, target.moduleId));
+        report(target, "Checking release…");
       }
-      if (ready.length && window.confirm(`${ready.map(({ change }) => change.text).join("\n\n")}\n\nApply ${ready.length} update(s)?`)) {
-        for (const { target, change } of ready) {
+      paintFleetTable();
+      try {
+        for (const target of queue) {
           try {
-            const result = await change.apply();
-            patchFleetModule(target.nodeId, result.module);
-            if (result.sidecar_error) throw new Error(`Installed · needs attention: ${result.sidecar_error}`);
-            updated += 1;
+            const change = await previewChange(target.nodeId, { action: "update", id: target.moduleId, index_version: target.latest }, bulk);
+            if (change) ready.push({ target, change });
+            else report(target, "Skipped — review individually.", "warn");
           } catch (error) {
-            failures.push(`${machineName(target.nodeId)} · ${target.name}: ${error.message}`);
+            attention++;
+            report(target, `Could not preview: ${error.message}`, "bad");
           }
         }
+        const confirmed = ready.length && state.view === "settings" && state.settingsTab === FLEET_TAB &&
+          window.confirm(`${ready.map(({ change }) => change.text).join("\n\n")}\n\nApply ${ready.length} update(s)?`);
+        for (const { target, change } of ready) {
+          if (!confirmed) {
+            report(target, "Cancelled.");
+            continue;
+          }
+          report(target, "Installing…");
+          paintFleetResults();
+          try {
+            const result = await change.apply();
+            installed++;
+            patchFleetModule(target.nodeId, result.module);
+            const version = `Installed v${result.module.version}`;
+            if (result.sidecar_error) {
+              attention++;
+              report(target, `${version} · backend failed to start: ${result.sidecar_error}`, "bad");
+            } else report(target, version, "ok");
+          } catch (error) {
+            attention++;
+            uncertain ||= error.code === "unconfirmed";
+            report(target, error.message, "bad");
+          }
+        }
+      } finally {
+        for (const target of queue) fleetUpdating.delete(fleetKey(target.nodeId, target.moduleId));
+        paintFleetTable();
       }
-      for (const target of queue) fleetUpdating.delete(fleetKey(target.nodeId, target.moduleId));
-      paintFleetTable();
-      if (updated) {
+      if (installed || uncertain) {
         try { await refresh(); } catch {}
         await loadFleet({ force: true });
-        if (!failures.length) toast("Fleet updated", `${updated} module${updated === 1 ? "" : "s"} updated.`, "ok");
       }
-      if (failures.length) {
-        toast(
-          `${updated} updated · ${failures.length} need attention`,
-          failures[0] + (failures.length > 1 ? ` (+${failures.length - 1} more)` : ""),
-          "bad",
-        );
-      }
+      if (attention) toast(`${installed} installed · ${attention} need attention`, "See each result in Fleet.", "bad");
+      else if (installed) toast("Fleet updated", `${installed} module${installed === 1 ? "" : "s"} updated.`, "ok");
     }
 
     function renderSettingsFleet() {
@@ -508,7 +541,8 @@
     // Shell installs are acknowledged per machine. Keep the last outcome separate
     // from live version checks: a status refresh cannot confirm a failed install.
     const shellResults = new Map();
-    let shellStorageKey;
+    const shellStorageKey = "orqella.shell.results.v1";
+    let shellStorage;
     let shellBusy = "";
     let shellCheckError = "";
     let shellStatusRequest = 0;
@@ -516,15 +550,15 @@
     let shellReloadPending = false;
 
     function bindShellSettings() {
-      const key = `orqella.shell.results.v1:${state.info?.config?.machine_id || state.info?.node?.name || "local"}`;
-      if (shellStorageKey !== key) {
-        shellStorageKey = key;
+      const tab = global.OrqellaStore.tab();
+      if (shellStorage !== tab) {
+        shellStorage = tab;
         shellResults.clear();
         shellCheckError = "";
         shellPeers = [];
         shellReloadPending = false;
         try {
-          for (const row of JSON.parse(sessionStorage.getItem(key) || "[]")) {
+          for (const row of JSON.parse(tab.getItem(shellStorageKey) || "[]")) {
             if (row?.id && typeof row.id === "string" && typeof row.ok === "boolean") shellResults.set(row.id, row);
           }
         } catch { /* Storage may be unavailable; keep results in memory. */ }
@@ -533,16 +567,43 @@
       $("shellUpdate").onclick = () => applyShell("local");
       $("shellUpdateFleet").onclick = () => applyShell("fleet");
       $("shellRetry").onclick = () => applyShell("retry");
-      $("shellReload").onclick = () => location.reload();
+      $("shellReload").onclick = () => {
+        if (confirm("Reload the dashboard? Unsaved work in this tab may be lost.")) location.reload();
+      };
       renderShellResults();
       loadShellStatus();
     }
 
     function shellUpdateText(update) {
       if (update?.error) return `Last check failed: ${update.error}`;
+      if (update?.update_available && update.below_previous_high) return `Manual only: v${update.latest} is below previously installed v${update.below_previous_high}`;
       if (update?.update_available) return `Update available${update.latest ? `: v${update.latest}` : ""}`;
       if (update?.latest && update.update_available === false) return `Up to date (latest v${update.latest})`;
       return update?.checked_at ? `Checked ${update.checked_at}` : "Not checked yet";
+    }
+
+    const skipReasons = new Map([
+      ["unsigned_local", "Unsigned local installation"],
+      ["publisher_unavailable", "Publisher unavailable"],
+      ["pinned", "Version pinned"],
+      ["unsupported_peer", "Update policy unknown on this machine"],
+      ["up_to_date", "Already up to date"],
+      ["review_changed", "Selection or release changed. Check again."],
+      ["unknown_machine", "Machine no longer configured"],
+    ]);
+
+    function shellPolicy(status) {
+      const policy = status.config;
+      if (!policy) return shellUpdateText(status.update);
+      if (policy.blocked) return skipReasons.get(policy.blocked) || "Updates unavailable";
+      return [policy.repository, policy.auto_apply ? "Automatic updates" : "Manual updates",
+        shellUpdateText(status.update)].filter(Boolean).join(" · ");
+    }
+
+    function shellName(status) {
+      const name = status.product?.name;
+      if (!name) return "";
+      return status.active.source === "bundle" ? `${name} · ` : `Default: ${name} · Serving: `;
     }
 
     function loadShellStatus() {
@@ -551,7 +612,8 @@
       const detail = $("shellDetail");
       const fleet = $("shellFleet");
       const request = ++shellStatusRequest;
-      api("/api/v1/shell/status").then((status) => {
+      const client = global.OrqellaApi.updates("shell", state.info);
+      client.then(admin => admin.status()).then((status) => {
         if (request !== shellStatusRequest) return;
         const active = status?.active;
         if (!active?.version) throw new Error("No active version reported");
@@ -559,21 +621,21 @@
         const bits = [`v${active.version} (${source || "unknown"})`];
         if (active.bundled_version && active.bundled_version !== active.version) bits.push(`hub ships v${active.bundled_version}`);
         if (active.api_min || active.api_max) bits.push(`API ${active.api_min || "?"}–${active.api_max || "?"}`);
-        line.textContent = `Active ${bits.join(" · ")}`;
-        detail.textContent = shellUpdateText(status.update);
+        line.textContent = `Active ${shellName(status)}${bits.join(" · ")}`;
+        detail.textContent = shellPolicy(status);
       }).catch((error) => {
         if (request !== shellStatusRequest) return;
         line.textContent = `Shell status unavailable: ${error.message}`;
         detail.textContent = "";
       });
-      api("/api/v1/shell/peer-status").then((peers) => {
+      client.then(admin => admin.peers()).then((peers) => {
         if (request !== shellStatusRequest) return;
         if (!Array.isArray(peers)) throw new Error("No machine list returned");
         shellPeers = peers;
         fleet.innerHTML = peers.map((peer) => {
           const status = peer.result;
           const marker = peer.ok && status?.active?.version
-            ? `v${status.active.version} · ${shellUpdateText(status.update)}`
+            ? `${shellName(status)}v${status.active.version} · ${shellPolicy(status)}`
             : peer.error || status?.error || "Status unavailable";
           return `<div class="row wrap spread small" style="overflow-wrap:anywhere"><span>${esc(peer.name || peer.id)}</span><span class="muted">${esc(marker)}</span></div>`;
         }).join("") || `<p class="small muted" style="margin:0">No other machines.</p>`;
@@ -588,8 +650,8 @@
       shellCheckError = "";
       renderShellResults();
       try {
-        const result = await api("/api/v1/shell/check", { method: "POST", body: "{}" });
-        if (result?.ok !== true || result.update?.error) throw new Error(result?.error || result?.update?.error || "No confirmation from hub");
+        const client = await global.OrqellaApi.updates("shell", state.info);
+        await client.check("local");
         loadShellStatus();
       } catch (error) {
         shellCheckError = `Could not check for shell updates: ${error.message}`;
@@ -614,8 +676,8 @@
       $("shellReload").hidden = !shellReloadPending;
       list.hidden = !rows.length;
       list.innerHTML = `<b class="small">Last shell update${failed ? ` · ${failed} failed or unconfirmed` : ""}</b>` + rows.map((row) => {
-        const label = row.ok == null ? "Updating…" : row.ok ? "Installed" : "Failed";
-        return `<div class="peer-card" data-shell-result="${esc(row.id)}"><div class="peer-main"><b>${esc(row.name)}</b><small>${esc(row.detail)}</small></div><span class="chip ${row.ok == null ? "warn" : row.ok ? "ok" : "bad"}">${label}</span></div>`;
+        const label = row.skipped ? "Skipped" : row.ok == null ? "Updating…" : row.ok ? "Installed" : row.uncertain ? "Unconfirmed" : "Failed";
+        return `<div class="peer-card" data-shell-result="${esc(row.id)}"><div class="peer-main"><b>${esc(row.name)}</b><small>${esc(row.detail)}</small></div><span class="chip ${row.skipped ? "" : row.ok == null ? "warn" : row.ok ? "ok" : "bad"}">${label}</span></div>`;
       }).join("");
     }
 
@@ -624,24 +686,36 @@
       // or assume that the interrupted request succeeded.
       try {
         const rows = [...shellResults.values()].map((row) => row.ok == null
-          ? { ...row, ok: false, detail: "Install not confirmed. Check the active version before retrying." }
+          ? { ...row, ok: false, uncertain: true, detail: "Install not confirmed. Check the active version before retrying." }
           : row);
-        sessionStorage.setItem(shellStorageKey, JSON.stringify(rows));
+        shellStorage.setItem(shellStorageKey, JSON.stringify(rows));
       } catch { /* Navigation within the shell still preserves the results. */ }
       renderShellResults();
     }
 
-    function recordShellResult(id, entry) {
-      const result = entry?.result || entry;
-      const error = entry?.error || result?.error;
-      const version = result?.shell?.version;
-      const action = entry?.action || result?.action;
-      const ok = entry?.ok === true && result?.ok !== false && !error
-        && (action ? action === "installed" : Boolean(version));
-      const name = entry?.name || shellResults.get(id)?.name || machineName(id);
-      const detail = ok ? (version ? `v${version}` : "Install confirmed") : (error || "Install not confirmed by this machine.");
-      shellResults.set(id, { id, name, ok, detail });
-      if (id === "local" && ok) shellReloadPending = true;
+    function reviewShellUpdates(checks, names) {
+      const dialog = document.createElement("dialog");
+      dialog.className = "modal-box";
+      dialog.setAttribute("aria-labelledby", "shellReviewTitle");
+      dialog.innerHTML = `<form method="dialog" class="stack-sm" style="color:var(--ink);overflow-wrap:anywhere">
+        <h2 id="shellReviewTitle">Review shell updates</h2>
+        <p class="small muted">Each machine will install only the signed release shown for its default shell. A changed release or selection will be skipped.</p>
+        ${checks.map(item => `<div class="peer-card"><div class="peer-main">
+          <b>${esc(names.get(item.node))} · ${esc(item.node)}</b>
+          ${item.available ? `<small>${esc(item.product)} · v${esc(item.current)} → v${esc(item.latest)}</small>
+            ${item.belowPreviousHigh ? `<strong>Manual only: below previously installed v${esc(item.belowPreviousHigh)}</strong>` : ""}
+            <details class="small"><summary>Release details</summary>Machine: ${esc(item.machine)}<br>
+            Installation: ${esc(item.installation)}<br>Signed manifest: ${esc(item.manifest)}</details>`
+            : `<small>Skipped: ${esc(item.error || skipReasons.get(item.reason) || item.reason)}</small>`}
+        </div></div>`).join("")}
+        <div class="row wrap"><button class="button ghost" value="cancel" autofocus>Cancel</button>
+          <button class="button" id="confirmShellUpdates" value="apply">Install reviewed releases</button></div>
+        </form>`;
+      document.body.append(dialog);
+      return new Promise(resolve => {
+        dialog.onclose = () => { dialog.remove(); resolve(dialog.returnValue === "apply"); };
+        dialog.showModal();
+      });
     }
 
     async function applyShell(scope) {
@@ -652,41 +726,47 @@
         ? [...shellResults.values()].filter((row) => !row.ok)
         : [{ id: "local", name: machineName("local") }];
       if (!targets.length) return;
-      if (!retry && !confirm(`Install the latest shell bundle on the serving hub${fleet ? " and all fleet machines" : ""}?`)) return;
       if (fleet) {
-        shellResults.clear();
         for (const peer of [...(state.nodes || []), ...shellPeers]) {
           if (peer?.id && !peer.local && peer.id !== "local") targets.push(peer);
         }
       }
-      shellBusy = "apply";
-      for (const { id, name } of targets) shellResults.set(id, { id, name: name || machineName(id), ok: null, detail: "" });
-      saveShellResults();
-      const post = (suffix) => api(`/api/v1/shell/apply${suffix}`, { method: "POST", body: "{}" });
+      const names = new Map(targets.map(({id, name}) => [id, name || machineName(id)]));
+      const owner = $("shellResults");
+      shellBusy = "check";
+      shellCheckError = "";
+      renderShellResults();
       try {
-        if (fleet) {
-          const response = await post("");
-          if (!response?.local && !Array.isArray(response?.peers)) throw new Error(response?.error || "Incomplete fleet response");
-          recordShellResult("local", response.local);
-          for (const peer of Array.isArray(response.peers) ? response.peers : []) {
-            const id = peer?.id || peer?.node;
-            if (typeof id === "string" && id && id !== "local") recordShellResult(id, peer);
-          }
-          for (const row of shellResults.values()) {
-            if (row.ok == null) recordShellResult(row.id, { error: "Machine missing from fleet response." });
-          }
-        } else {
-          for (const { id } of targets) {
-            try {
-              recordShellResult(id, await post(`/${encodeURIComponent(id)}`));
-            } catch (error) {
-              recordShellResult(id, { error: error.message });
-            }
-            saveShellResults();
+        const client = await global.OrqellaApi.updates("shell", state.info);
+        const checks = await client.checkFleet([...names.keys()]);
+        const ready = checks.filter(item => item.available);
+        if (!owner.isConnected) return;
+        if (ready.length && !await reviewShellUpdates(checks, names)) return;
+        if (!owner.isConnected) return;
+        if (fleet) shellResults.clear();
+        shellBusy = "apply";
+        for (const { node: id, available, reason, error } of checks) {
+          shellResults.set(id, { id, name: names.get(id), ok: available ? null : !error, skipped: !available && !error,
+            detail: available ? "" : error || skipReasons.get(reason) || reason });
+        }
+        saveShellResults();
+        if (!ready.length) return;
+        const outcomes = fleet || ready.length > 1 ? await client.applyFleet(ready) : [await client.apply(ready[0])];
+        for (const { node: id, action, version, ok, error, reason } of outcomes) {
+          const skipped = action === "skipped";
+          const detail = skipped ? skipReasons.get(reason) || reason : ok ? `v${version}` : error;
+          shellResults.set(id, { id, name: names.get(id), ok, skipped, uncertain: action === "unconfirmed", detail });
+          if (id === "local" && action === "installed") {
+            if (global.OrqellaShell && state.info?.platform?.features?.includes("shell.products")) {
+              global.dispatchEvent(new Event("orqella:shell-changed"));
+            } else shellReloadPending = true;
           }
         }
       } catch (error) {
-        for (const { id } of targets) recordShellResult(id, { error: `Install not confirmed: ${error.message}` });
+        shellCheckError = error.message;
+        for (const row of shellResults.values()) {
+          if (row.ok == null) Object.assign(row, { ok: false, uncertain: true, detail: error.message });
+        }
       } finally {
         shellBusy = "";
         saveShellResults();

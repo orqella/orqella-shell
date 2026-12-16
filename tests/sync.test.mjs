@@ -1,9 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import "../js/store.js";
-import "../js/sync.js";
-
-const { merge } = globalThis.OrqellaSync;
+import { mergeDashboards as merge } from "../js/workspace.js";
 const home = { id: "home", name: "Home", visible: {} };
 const studio = { id: "studio", name: "Studio", visible: { cpu: true } };
 const lab = { id: "lab", name: "Lab", visible: { disk: true } };

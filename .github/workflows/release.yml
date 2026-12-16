@@ -39,9 +39,10 @@ jobs:
           }
 
       - name: Package bundle
-        env:
-          SOURCE_DATE_EPOCH: "0"
-        run: python3 scripts/package.py
+        run: |
+          export SOURCE_REVISION="$(git rev-parse HEAD)"
+          export SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"
+          python3 scripts/package.py
 
       - name: Prepare signing key
         env:
@@ -113,8 +114,8 @@ jobs:
         run: |
           set -euo pipefail
           key="$RUNNER_TEMP/minisign.key"
-          manifest="dist/ORQELLA_SHELL_UPDATE.json"
-          version="$(python3 -c 'import json;print(json.load(open("dist/ORQELLA_SHELL_UPDATE.json"))["version"])')"
+          manifest="dist/ORQELLA_SHELL_V2.json"
+          version="$(python3 -c 'import json;print(json.load(open("dist/ORQELLA_SHELL_V2.json"))["version"])')"
           comment="shell version:${version}"
           if [[ -n "${MINISIGN_PASSWORD:-}" ]]; then
             KEY="$key" MANIFEST="$manifest" COMMENT="$comment" PASS="$MINISIGN_PASSWORD" expect <<'EOF'
@@ -148,8 +149,8 @@ jobs:
           files=(
             dist/orqella-shell-*.tar.gz
             dist/orqella-shell-*.tar.gz.sha256
-            dist/ORQELLA_SHELL_UPDATE.json
-            dist/ORQELLA_SHELL_UPDATE.json.minisig
+            dist/ORQELLA_SHELL_V2.json
+            dist/ORQELLA_SHELL_V2.json.minisig
           )
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" "${files[@]}" --clobber

@@ -8,22 +8,12 @@
     && validId(id) && validId(node);
   const key = ({ kind, id, node }) => `${kind}:${node}:${id}`;
   let shell;
-  let writes = Promise.resolve();
   let lastRecord;
-
-  // Serialize navigation and clear so a slow POST can't restore cleared history.
-  // History is optional on older hubs; it must never delay navigation.
-  function write(options) {
-    const request = writes.then(() => shell.api(RECENTS, options));
-    writes = request.catch(() => {});
-    return request;
-  }
 
   function record(kind, id, node) {
     if (!shell || !validDestination(kind, id, node)) return;
     lastRecord = { kind, id, node };
-    write({ method: "POST", body: JSON.stringify(lastRecord) });
-    return writes;
+    return global.OrqellaApi.activity.record(lastRecord).catch(() => {});
   }
 
   function ago(at) {
@@ -34,19 +24,8 @@
     return `${Math.floor(minutes / 1440)}d ago`;
   }
 
-  function recentEntries(data) {
-    const entries = new Map();
-    for (const entry of Array.isArray(data?.recent) ? data.recent : []) {
-      if (!entry || !validDestination(entry.kind, entry.id, entry.node) || !Number.isFinite(entry.at)) continue;
-      const token = key(entry);
-      if (!entries.has(token) || entries.get(token).at < entry.at) entries.set(token, entry);
-    }
-    return [...entries.values()].sort((a, b) => b.at - a.at);
-  }
-
   async function readRecent(signal) {
-    await writes;
-    return recentEntries(await shell.read(RECENTS, { signal, cache: "no-store" }));
+    return global.OrqellaApi.activity.recent(signal);
   }
 
   async function focusBuild(item) {
@@ -239,7 +218,7 @@
     clear.onclick = async () => {
       clear.disabled = true;
       try {
-        await write({ method: "DELETE" });
+        await global.OrqellaApi.activity.clearRecent();
         lastRecord = null;
         for (const id of recent.keys()) {
           if (items.get(id)?.recentOnly) items.delete(id);
@@ -260,8 +239,8 @@
     async function load(path, accept) {
       pending++;
       try {
-        if (path === RECENTS) await writes;
-        const data = await api(path, options);
+        const data = typeof path === "function" ? await path(options.signal)
+          : path === RECENTS ? await readRecent(options.signal) : await api(path, options);
         if (dialog.open) accept(data);
       } catch {
         failures++;
@@ -272,8 +251,7 @@
     }
 
     function loadBuilds(node) {
-      const path = global.OrqellaSettings?.buildApi?.(node.id) || `/api/v1/nodes/${encodeURIComponent(node.id)}/build`;
-      void load(path, jobs => {
+      void load(async signal => (await global.OrqellaApi.workshop(node.id)).list(signal), jobs => {
         for (const job of jobs) {
           if (!validId(job.id)) continue;
           const module = validId(job.module_id) ? job.module_id : "New module";
@@ -300,7 +278,7 @@
     ecosystem?.loadPins?.().then(render);
     void load(RECENTS, data => {
       const buildNodes = new Set();
-      for (const entry of recentEntries(data)) {
+      for (const entry of data) {
         const { kind, id, node, at } = entry;
         const token = key(entry);
         recent.set(token, at);

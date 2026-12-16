@@ -1,9 +1,6 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import vm from "node:vm";
-
-const source = readFileSync(new URL("../js/frames.js", import.meta.url), "utf8");
+import { createDownload } from "../js/surfaces.js";
 
 function harness() {
   const appended = [];
@@ -54,17 +51,11 @@ function harness() {
       protocol: "http:",
     },
   };
-  const context = vm.createContext({
-    window,
-    document,
-    console,
-    URL,
-    setTimeout: () => 0,
-    clearTimeout: () => {},
-    location: window.location,
-  });
-  vm.runInContext(source, context);
-  return { frames: window.OrqellaFrames, appended, removed, clicks, window };
+  Object.assign(window, { document, crypto, setTimeout: () => 0 });
+  const frames = { triggerDownload(file, target = "local") {
+    return createDownload(window)(file, { target, signal: new AbortController().signal });
+  } };
+  return { frames, appended, removed, clicks, window };
 }
 
 test("triggerDownload starts a hidden-frame download without navigating the shell", () => {
@@ -95,7 +86,7 @@ test("triggerDownload starts a hidden-frame download without navigating the shel
 
 test("triggerDownload uses a top-level link in the desktop shell", () => {
   const { frames, appended, removed, clicks, window } = harness();
-  window.__ORQELLA_NATIVE_TOKEN = "test-token";
+  window.OrqellaClient = { version: 1, client: "desktop" };
   assert.equal(
     frames.triggerDownload({
       url: "/api/v1/downloads/0123456789abcdef0123456789abcdef/report.pdf",
@@ -115,7 +106,7 @@ test("triggerDownload accepts a peer download and rejects other routes", () => {
   assert.equal(
     frames.triggerDownload({
       url: "/api/v1/nodes/link-abc/downloads/0123456789abcdef0123456789abcdef/report.pdf",
-    }),
+    }, "link-abc"),
     true,
   );
   assert.equal(

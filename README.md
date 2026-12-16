@@ -23,6 +23,15 @@ switch to **By machine** for separate lists. Home remembers the layout on
 this device. Expand **Offline machines** for cached apps and wake options.
 **Add app** opens the catalog for the machine selected in the sidebar.
 
+During a temporary outage, open modules keep edits visible while access is
+paused. If the hub confirms a machine was removed or denied access, its
+views close. Choose **Open this hub** to continue. A returning machine
+won't launch a module automatically.
+
+The shell remembers a module's start page, but doesn't save private links
+to conversations, files or other pages inside it. After a reload choose
+**Reopen module** to start at the module's main page or **Home** to leave.
+
 ## Dashboards
 
 Edit a dashboard from the dashboard toolbar to choose cards and arrange desktop
@@ -53,11 +62,18 @@ Orqella core pins this repository as a git submodule at `web/` (the embedded
 fallback) and can additionally install signed shell bundles at runtime, so UI
 changes ship without rebuilding the daemon.
 
+Session bootstrap, JSON requests, module context, private channels and the module broker use
+Shell Kit 0.1.0. `kit.lock.json` pins its bytes. To upgrade, verify the
+downloaded kit archive against the release checksum, copy `kit.js`,
+`surfaces.js`, `origins.js`, `broker.js`, `recording.js`, `apps.js`,
+`workspace.js` and `admin.js` into `js/`, then update the lock version and file digests. Packaging checks
+the pin offline. The application signals `orqella:shell-ready` once it has
+rendered navigation.
+
 ## What lives here
 
 - `index.html`, `app.js`, `js/*.js` — the dashboard application.
-- `styles.css`, `ecosystem.css`, `module.css`, `theme.css`, `themes/*.css`.
-- `logo.png`.
+- `styles.css`, `ecosystem.css` — dashboard layout and chrome.
 - `tests/` — Node and Playwright tests for the shell.
 
 ## What does not live here
@@ -66,6 +82,9 @@ These are daemon-owned compatibility anchors and stay in the `orqella` core
 repository:
 
 - `sdk.js` — injected into every module document by the daemon.
+- `module.css`, `theme.css`, `themes/*.css` and the shared `logo.png` —
+  served by core from `src/assets/platform/`. The local copies are test
+  fixtures and are excluded from the release bundle.
 - `module-bootstrap.html`, `module-bootstrap.js`, `module-sw.js`,
   `module-bridge.js` — the isolated module-origin transport.
 
@@ -84,38 +103,22 @@ web/index.html
 web/app.js
 web/js/*.js
 web/*.css
-web/themes/*.css
-web/logo.png
 ```
 
-`manifest.json`:
-
-```json
-{
-  "schema": 1,
-  "version": "0.3.0",
-  "api_min": "1.1",
-  "api_max": "1.1",
-  "built_at": "2026-01-01T00:00:00Z",
-  "tree_sha256": "<sha256 over web/>"
-}
-```
-
-The daemon verifies `tree_sha256` against the extracted `web/` tree using the
-same algorithm as module packages, then activates the bundle atomically. It
-refuses a bundle whose `[api_min, api_max]` does not cover its `api_version`
-and falls back to the embedded shell.
+The schema 2 manifest names `io.orqella.shell`, its API range, profiles,
+clients and protocols. It includes a sorted inventory of every public asset,
+with byte length and SHA-256, plus a normalized tree digest. Review the file
+list printed during packaging. Check the archive with `orqella shell verify`.
 
 Tags use `shell-v<version>`. The release assets are:
 
 - `orqella-shell-<version>.tar.gz`
 - `orqella-shell-<version>.tar.gz.sha256`
-- `ORQELLA_SHELL_UPDATE.json` (the manifest, byte-identical to the archive)
-- `ORQELLA_SHELL_UPDATE.json.minisig`
+- `ORQELLA_SHELL_V2.json` (the manifest, byte-identical to the archive entry)
+- `ORQELLA_SHELL_V2.json.minisig`
 
-`ORQELLA_SHELL_UPDATE.json` must be signed with minisign. The trusted public
-key is configured in the daemon as `[shell] public_key` (or
-`[update] public_key`).
+`ORQELLA_SHELL_V2.json` must be signed with minisign. Approval binds a
+product ID, public key and release source. Forks need their own approval.
 
 ## Build
 
@@ -123,8 +126,11 @@ key is configured in the daemon as `[shell] public_key` (or
 python3 scripts/package.py
 ```
 
-Outputs to `dist/`. The build is deterministic; set `SOURCE_DATE_EPOCH` for
-reproducible `built_at` values.
+Outputs to `dist/`. The release workflow sets `SOURCE_DATE_EPOCH` and
+`SOURCE_REVISION` to the timestamp and full commit hash of the checked-out
+tag. Use the same inputs to reproduce `built_at` and `build.revision`.
+The signed manifest also names the builder and pinned Shell Kit version.
+Local builds default to epoch zero and omit the revision.
 
 ## Test
 

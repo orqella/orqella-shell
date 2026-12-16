@@ -35,7 +35,10 @@
 
   function unmount() {
     clearTimeout(state.buildPollTimer);
-    if (view) clearInterval(view.clock);
+    if (view) {
+      clearInterval(view.clock);
+      view.controller.abort();
+    }
     view = null;
   }
 
@@ -116,7 +119,8 @@
       </div>
     </div>`;
     const v = view = { node, root: root.firstElementChild, model: model(node), jobs: [], generation: 0,
-      ready: false, options: null, pendingOpen: null, inventoryDirty: true };
+      ready: false, options: null, pendingOpen: null, inventoryDirty: true, controller: new AbortController() };
+    v.workshop = global.OrqellaApi.workshop(node);
     viewer = null;
     updateReturnLink();
     $("buildNew").onclick = () => choose(v, null);
@@ -146,7 +150,10 @@
     $("buildReview").onchange = () => { draft(v).review = $("buildReview").checked; controls(v); };
     try { $("buildFollow").checked = global.OrqellaStore.storage().getItem("orqella.build.follow") === "1"; } catch {}
     $("buildFollow").onchange = () => {
-      if (!$("buildFollow").checked) v.pendingOpen = null;
+      if (!$("buildFollow").checked) {
+        v.pendingOpen = null;
+        v.automaticViewer?.abort();
+      }
       try { global.OrqellaStore.storage().setItem("orqella.build.follow", $("buildFollow").checked ? "1" : "0"); } catch {}
     };
     $("startBuild").onclick = () => start(v);
@@ -230,15 +237,16 @@
 
   async function options(v) {
     const request = v.optionsRequest = {};
-    let info;
+    let info, problem;
     try {
-      const result = await shell.read(shell.buildApi(v.node, "/workshop"), { cache: "no-store" });
-      if (result?.protocol === 1) info = result;
-    } catch { /* Pre-workshop API 1.1 hubs still support automatic builds. */ }
+      info = await (await v.workshop).options(v.controller.signal);
+    } catch (error) { problem = error.message; }
     if (!current(v) || request !== v.optionsRequest) return;
     v.options = info;
-    v.ready = true;
+    v.problem = problem;
+    v.ready = !problem;
     controls(v);
+    sessions(v);
     result(v);
   }
 
@@ -256,11 +264,12 @@
     if (!setup.hidden && !setup.childElementCount) setup.innerHTML = `<p>${local ? "Choose an available coding agent to build modules." : `Configure a build agent in Settings → Agents on ${esc(shell.currentNode().name)}.`}</p>
       <div class="row wrap">${local ? '<button class="button" data-setup-agent>Choose agent</button>' : ""}<button class="button ghost" data-browse-apps>Browse apps</button></div>`;
     $("buildReview").checked = d.review;
-    $("buildReview").disabled = target === "" || (!v.options && !d.review);
+    $("buildReview").disabled = target === "" || !!repair?.progress?.review || (!v.options && !d.review);
     $("buildFollowLabel").hidden = v.options?.viewer === false;
     const policy = d.review ? "Review the proposed files before installing." : target === null
       ? "Valid modules install automatically." : "Valid edits replace installed code only if the original is unchanged.";
-    $("buildPolicy").textContent = `${policy} Sensitive permissions require approval.${v.ready && !v.options ? " Update the hub and target for source review and workshop fixes." : ""}`;
+    $("buildPolicy").textContent = v.problem ? `Could not check Build support: ${v.problem} Refresh sessions to retry.`
+      : `${policy} Sensitive permissions require approval.${v.ready && !v.options ? " Update the hub and target for source review and workshop fixes." : ""}`;
     const button = $("startBuild");
     button.textContent = busy ? "Starting…" : repair ? "Start fix" : target === null ? "Start build" : "Start edit";
     button.disabled = !v.ready || busy || missing || unavailable || !d.text.trim() || (!v.options && (d.review || repair))
@@ -271,21 +280,20 @@
     const d = draft(v);
     const { target, repair } = v.model;
     const prompt = d.text.trim() + (d.layout ? `\n\nRequested layout: ${d.layout}.` : "");
-    const body = { prompt, module_id: target };
-    if (v.options) Object.assign(body, { action: "start", review: d.review, from_job: repair?.id });
-    else if (d.review || repair) return;
+    if (!v.ready || (!v.options && (d.review || repair))) return;
+    const request = { prompt, moduleId: target, review: d.review, repair, automaticOnly: !v.options };
     const original = { ...d };
     v.model.busy = true;
     controls(v);
     $("buildFeedback").textContent = "Preparing workshop…";
     try {
-      const response = await shell.api(shell.buildApi(v.node, v.options ? "/workshop" : ""), { method: "POST", body: JSON.stringify(body) });
-      if (!response?.job?.id) throw new Error("Start not confirmed. Refresh sessions before retrying.");
+      const job = await (await v.workshop).start(request);
       if (d.text === original.text && d.layout === original.layout && d.review === original.review) {
         Object.assign(d, { text: "", layout: "", review: false });
       }
-      v.model.selected = response.job.id;
-      global.OrqellaSearch.record("build", response.job.id, v.node);
+      v.viewer?.abort();
+      v.model.selected = job.id;
+      global.OrqellaSearch.record("build", job.id, v.node);
       if (!current(v)) {
         if (current(view) && view.model === v.model) {
           if (draft(view) === d) compose(view);
@@ -299,11 +307,11 @@
       }
       $("buildFeedback").textContent = "";
       $("jobSearch").value = "";
-      v.pendingOpen = $("buildFollow").checked && v.options?.viewer !== false ? response.job.id : null;
-      v.jobs = [response.job, ...v.jobs.filter(j => j.id !== response.job.id)];
+      v.pendingOpen = $("buildFollow").checked && v.options?.viewer !== false ? job.id : null;
+      v.jobs = [job, ...v.jobs.filter(j => j.id !== job.id)];
       renderJobs(v);
       $("buildResult").scrollIntoView({ block: "nearest" });
-      v.inventoryDirty ||= installed(response.job);
+      v.inventoryDirty ||= installed(job);
       void poll(v);
     } catch (error) {
       if (current(v)) {
@@ -317,7 +325,7 @@
   }
 
   const active = j => ["queued", "running"].includes(j.status);
-  const finished = j => ["succeeded", "failed", "interrupted"].includes(j.status);
+  const finished = j => ["succeeded", "failed"].includes(j.status);
   const installed = j => j.installed || j.status === "succeeded";
   const moduleFor = j => state.modules.find(m => m.id === j.module_id);
   const title = j => (j.kind === "edit" ? "Edit " : "") + (j.progress?.name || moduleFor(j)?.name || j.module_id
@@ -382,7 +390,7 @@
       if (focused) row(focused)?.focus({ preventScroll: true });
     }
     const count = v.jobs.filter(finished).length;
-    $("clearFinished").hidden = !count;
+    $("clearFinished").hidden = !count || v.options?.clear_finished !== true;
     $("clearFinished").textContent = `Clear finished (${count})`;
     const attention = v.jobs.filter(j => group(j) === 1).length;
     $("buildJump").textContent = `${v.jobs.filter(active).length} running · ${attention} ${attention === 1 ? "needs" : "need"} attention · Sessions ↓`;
@@ -393,6 +401,7 @@
   }
 
   function selectJob(v, id) {
+    if (v.model.selected !== id) v.viewer?.abort();
     v.model.selected = id;
     if (id !== v.pendingOpen) v.pendingOpen = null;
     renderJobs(v);
@@ -412,6 +421,7 @@
 
   function renderJobs(v) {
     if (!v.jobs.some(j => j.id === v.model.selected)) {
+      v.viewer?.abort();
       v.model.selected = (v.jobs.find(active) || v.jobs[0])?.id;
     }
     sessions(v);
@@ -427,9 +437,8 @@
     $("refreshJobs").disabled = true;
     let retry = false;
     try {
-      const jobs = await shell.read(shell.buildApi(v.node));
+      const jobs = await (await v.workshop).list(v.controller.signal);
       if (!valid()) return;
-      if (!Array.isArray(jobs)) throw new Error("Invalid build history.");
       if (force || jobs.some(j => installed(j) && !v.jobs.some(old => old.id === j.id && installed(old)))) v.inventoryDirty = true;
       v.jobs = state.jobs = jobs;
       state.jobsUpdatedAt = new Date();
@@ -452,7 +461,7 @@
         const j = jobs.find(job => job.id === v.pendingOpen);
         if (j?.session_id) {
           v.pendingOpen = null;
-          void conversation(v, j);
+          void conversation(v, j, true);
         } else if (j && !active(j)) v.pendingOpen = null;
       }
     } catch (error) {
@@ -470,33 +479,37 @@
   }
 
   // Result actions are scoped to the selected job and machine, not list positions.
-  function jobPath(v, j, suffix) {
-    return shell.buildApi(v.node, `/${encodeURIComponent(j.id)}${suffix}`);
-  }
-
-  async function conversation(v, j) {
+  async function conversation(v, j, automatic = false) {
+    v.viewer?.abort();
+    v.viewer = new AbortController();
+    v.automaticViewer = automatic ? v.viewer : null;
+    const signal = AbortSignal.any([v.viewer.signal, v.controller.signal]);
     try {
-      const payload = await shell.read(jobPath(v, j, "/open"));
-      if (!current(v) || v.model.selected !== j.id) return;
-      const open = payload.open;
-      if (!open) throw new Error(payload.open_error || "No conversation viewer configured.");
+      const open = await (await v.workshop).conversation(j, signal);
+      if (signal.aborted || !current(v) || v.model.selected !== j.id) return;
       viewer = { node: v.node, module: open.module, path: open.path || "", mount: open.app?.mount };
-      if (!await shell.openConversationPayload(open)) throw new Error("Could not open the configured viewer.");
+      if (!await shell.openConversationPayload(open, signal)) throw new Error("Could not open the configured viewer.");
       updateReturnLink();
       global.OrqellaSearch.record("build", j.id, v.node);
     } catch (error) {
+      if (signal.aborted || !current(v) || v.model.selected !== j.id) return;
       viewer = null;
       shell.toast("Could not open conversation", error.message, "bad");
     }
   }
 
   async function remove(v, j) {
-    const label = j ? `“${title(j)}”` : `${v.jobs.filter(finished).length} finished sessions, including failed and interrupted builds`;
-    if (!confirm(`Remove ${label} on ${shell.currentNode().name}? This deletes workshop copies, not installed modules.`)) return;
+    const jobs = v.jobs;
+    const label = j ? `“${title(j)}”` : `${jobs.filter(finished).length} completed or failed sessions`;
+    const caution = j?.status === "interrupted" ? " Check that the external agent has stopped before discarding its work." :
+      j ? "" : " Running, interrupted and review sessions are kept.";
+    if (!confirm(`Remove ${label} on ${shell.currentNode().name}? This deletes workshop copies, not installed modules.${caution}`)) return;
     try {
-      await shell.api(j ? jobPath(v, j, "") : shell.buildApi(v.node), { method: "DELETE" });
+      const workshop = await v.workshop;
+      if (j) await workshop.discard(j);
+      else await workshop.clearFinished(jobs);
       if (!current(v)) return;
-      if (v.model.repair && (j ? j.id === v.model.repair.id : finished(v.model.repair))) choose(v, null);
+      if (v.model.repair && (j ? j.id === v.model.repair.id : jobs.some(job => job.id === v.model.repair.id && finished(job)))) choose(v, null);
       await poll(v);
     } catch (error) { shell.toast("Could not remove sessions", error.message, "bad"); }
   }
@@ -675,11 +688,12 @@
 
   async function log(v, m) {
     const extra = $("buildExtra");
-    const data = await shell.read(`/api/v1/nodes/${encodeURIComponent(v.node)}/modules/${encodeURIComponent(m.id)}/log`);
+    const { moduleAdmin } = await import("./admin.js");
+    const text = await moduleAdmin(global.OrqellaApi, v.node).log(m.id, v.controller.signal);
     if (!extra.isConnected) return;
     const pre = document.createElement("pre");
     pre.className = "build-log";
-    pre.textContent = data.text || "No backend log yet.";
+    pre.textContent = text || "No backend log yet.";
     extra.replaceChildren(pre);
     extra.hidden = false;
     pre.scrollTop = pre.scrollHeight;
@@ -689,18 +703,14 @@
     const action = j.progress?.review ? "Validate for review" : "Validate and install";
     if (!confirm(`${action} on ${shell.currentNode().name}? Check that the agent has finished and inspect the workshop files first. Edits require unchanged source; new modules require an unused ID.`)) return;
     try {
-      if (j.progress?.review) {
-        await shell.api(shell.buildApi(v.node,"/workshop"), {
-          method: "POST", body: JSON.stringify({ action: "validate", id: j.id }),
-        });
-      } else await shell.api(jobPath(v,j,"/recover"), { method: "POST" });
+      await (await v.workshop).recover(j);
     }
     finally { await poll(v,true); }
   }
 
   async function changes(v, j) {
     const extra = $("buildExtra");
-    const data = await shell.read(jobPath(v,j,"/changes"), { cache: "no-store" });
+    const { data, apply } = await (await v.workshop).compare(j, v.controller.signal);
     if (!current(v) || !extra.isConnected) return;
     const { manifest: m, comparison, previous_permissions: previous = [] } = data;
     const permissions = m?.permissions || [];
@@ -721,7 +731,7 @@
         ${f.before != null ? `<small>Installed</small><pre class="build-log">${esc(f.before)}</pre>` : ""}
         ${f.after != null ? `<small>Proposed</small><pre class="build-log">${esc(f.after)}</pre>` : ""}</details>`).join("")}`;
     $("hideChanges").onclick = () => { extra.replaceChildren(); extra.hidden = true; };
-    if (j.status === "review" && m && data.digest) {
+    if (apply) {
       const button = document.createElement("button");
       button.className = "button";
       button.textContent = j.kind === "edit" ? "Apply edit" : "Install module";
@@ -730,12 +740,11 @@
         if (!confirm(`${button.textContent} on ${shell.currentNode().name}? Previously granted permissions may already be active. New sensitive permissions require separate approval.`)) return;
         button.disabled = true;
         try {
-          await shell.api(shell.buildApi(v.node,"/workshop"), { method:"POST", body: JSON.stringify({ action:"apply", id:j.id, digest:data.digest }) });
+          await apply();
         } catch (error) {
           shell.toast("Could not confirm installation", error.message, "bad");
         } finally {
           await poll(v,true);
-          button.disabled = false;
         }
       };
       extra.append(button);

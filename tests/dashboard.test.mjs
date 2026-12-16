@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
+import { moduleIconUrl } from "../js/surfaces.js";
 
 const source = readFileSync(new URL("../js/dashboard.js", import.meta.url), "utf8");
 
@@ -10,6 +11,17 @@ function load() {
   vm.runInNewContext(source, { window, console });
   return window.OrqellaDashboard;
 }
+
+test("module icons stay inside their own local or peer asset tree", () => {
+  const local = { id: "sample", icon: "ui/App Icon.svg" };
+  const peer = { ...local, remote_node: "away" };
+  assert.equal(moduleIconUrl(local), "/m/sample/ui/App%20Icon.svg");
+  assert.equal(moduleIconUrl(peer), "/n/away/m/sample/ui/App%20Icon.svg");
+  for (const icon of ["/icon.png", "../icon.png", "ui/../../x.png", "ui\\icon.jpg",
+    "https://other.invalid/icon.png", "x.html", "x%2Ficon.svg", 'icon" onerror="x.png']) {
+    assert.equal(moduleIconUrl({ ...peer, icon }), "", icon);
+  }
+});
 
 const placements = () => [
   { id: "ah", x: 0, y: 0, width: 3, height: 3 },

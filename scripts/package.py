@@ -8,12 +8,9 @@ Layout of `dist/orqella-shell-<version>.tar.gz`:
     web/app.js
     web/js/*.js
     web/*.css
-    web/themes/*.css
-    web/logo.png
 
-`tree_sha256` covers `web/` using the same algorithm as the daemon's
-`orqella::modules::signing::digest_tree`, so the daemon can verify a bundle
-without trusting the archive metadata.
+`tree_sha256` covers the sorted static files with normalized modes, as in
+`orqella::shells::package::digest`.
 """
 
 from __future__ import annotations
@@ -21,7 +18,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import stat
 import struct
 import sys
 import tarfile
@@ -37,12 +33,9 @@ RUNTIME_FILES = [
     "index.html",
     "app.js",
     "ecosystem.css",
-    "module.css",
-    "logo.png",
     "styles.css",
-    "theme.css",
 ]
-RUNTIME_DIRS = ["js", "themes"]
+RUNTIME_DIRS = ["js"]
 
 API_MIN = "1.1"
 API_MAX = "1.1"
@@ -54,6 +47,10 @@ def version() -> str:
 
 
 def runtime_files() -> list[Path]:
+    kit = json.loads((ROOT / "kit.lock.json").read_text())
+    for name, expected in kit["files"].items():
+        if hashlib.sha256((ROOT / name).read_bytes()).hexdigest() != expected:
+            raise SystemExit(f"Shell Kit {kit['version']} checksum mismatch: {name}")
     files: list[Path] = []
     for name in RUNTIME_FILES:
         path = ROOT / name
@@ -63,9 +60,13 @@ def runtime_files() -> list[Path]:
     for name in RUNTIME_DIRS:
         base = ROOT / name
         for path in sorted(base.rglob("*")):
-            if path.is_symlink() or path.is_file():
+            if path.is_symlink():
+                raise SystemExit(f"symlink in runtime: {path}")
+            if path.is_file():
                 files.append(path)
-    return files
+    if any(path.is_symlink() for path in files):
+        raise SystemExit("static files must not be symlinks")
+    return sorted(files, key=relative)
 
 
 def relative(path: Path) -> str:
@@ -73,37 +74,48 @@ def relative(path: Path) -> str:
 
 
 def tree_digest(files: list[Path]) -> str:
-    """Mirror `orqella::modules::signing::digest_tree` over the web tree."""
+    """Match the schema 2 static tree, including non-executable mode."""
     entries = sorted((relative(path), path) for path in files)
     digest = hashlib.sha256()
     for rel, path in entries:
         rel_bytes = rel.encode()
         digest.update(struct.pack("<Q", len(rel_bytes)))
         digest.update(rel_bytes)
-        meta = os.lstat(path)
-        if stat.S_ISLNK(meta.st_mode):
-            target = os.readlink(path).encode()
-            digest.update(b"L")
-            digest.update(struct.pack("<Q", len(target)))
-            digest.update(target)
-            continue
         data = path.read_bytes()
-        digest.update(b"F")
-        digest.update(bytes([1 if meta.st_mode & 0o111 else 0]))
+        digest.update(b"F\0")
         digest.update(struct.pack("<Q", len(data)))
         digest.update(data)
     return digest.hexdigest()
 
 
 def manifest(files: list[Path]) -> dict:
-    built = os.environ.get("SOURCE_DATE_EPOCH")
-    if built:
-        stamp = datetime.fromtimestamp(int(built), tz=timezone.utc)
-    else:
-        stamp = datetime.now(tz=timezone.utc)
+    stamp = datetime.fromtimestamp(int(os.environ.get("SOURCE_DATE_EPOCH", "0")), tz=timezone.utc)
+    build = {"builder": "orqella-shell/scripts/package.py",
+             "kit": json.loads((ROOT / "kit.lock.json").read_text())["version"]}
+    if revision := os.environ.get("SOURCE_REVISION"):
+        if len(revision) not in (40, 64) or any(c not in "0123456789abcdef" for c in revision):
+            raise SystemExit("SOURCE_REVISION must be a full lowercase commit hash")
+        build["revision"] = revision
     return {
-        "schema": 1,
+        "schema": 2,
+        "entry": "index.html",
+        "product": {
+            "id": "io.orqella.shell",
+            "name": "Orqella",
+            "profiles": ["core", "modules", "overview", "settings", "apps", "remote",
+                         "workspace", "build", "administration", "fleet", "connect-shared-origin"],
+            "clients": ["browser", "desktop", "android", "ios", "connect"],
+            "adapter": 1,
+            "sdk": 1,
+            "broker": 1,
+        },
+        "assets": [
+            {"path": relative(path), "size": path.stat().st_size,
+             "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+            for path in files
+        ],
         "version": version(),
+        "build": build,
         "api_min": API_MIN,
         "api_max": API_MAX,
         "built_at": stamp.strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -129,8 +141,7 @@ def write_archive(path: Path, files: list[Path], manifest_bytes: bytes) -> None:
         add_bytes(archive, "manifest.json", manifest_bytes)
         for file in files:
             data = file.read_bytes()
-            mode = 0o755 if os.stat(file).st_mode & 0o111 else 0o644
-            add_bytes(archive, f"web/{relative(file)}", data, mode)
+            add_bytes(archive, f"web/{relative(file)}", data)
     with path.open("wb") as raw:
         with gzip.GzipFile(fileobj=raw, mode="wb", mtime=0) as compressed:
             compressed.write(buffer.getvalue())
@@ -152,7 +163,9 @@ def main() -> int:
     (DIST / f"{archive.name}.sha256").write_text(
         f"{checksum}  {archive.name}\n"
     )
-    (DIST / "ORQELLA_SHELL_UPDATE.json").write_bytes(manifest_bytes)
+    (DIST / "ORQELLA_SHELL_V2.json").write_bytes(manifest_bytes)
+    for asset in payload["assets"]:
+        print(f"{asset['sha256']}  {asset['size']:>8}  {asset['path']}")
 
     print(f"version     {version_tag}")
     print(f"tree        {payload['tree_sha256']}")

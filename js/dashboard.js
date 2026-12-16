@@ -14,16 +14,14 @@
   let activeDashboard;
   let moduleKey;
   let clampInt;
-  let frameHash;
+  let moduleIconUrl;
   let moduleFrameSrc;
   let moduleFrameSandbox;
   let moduleUsable;
-  let moduleOriginFor;
   let renderNav;
   let dashboardIdFromView;
   let dashboardPageKey;
   let defaultDesktopLayout;
-  let defaultMobileLayout;
   let overviewProfile;
   let resolveOverviewColumns;
   let projectOverviewSpan;
@@ -42,9 +40,9 @@
     ({
       state, $, esc, selectModule, saveDashboards, saveSharedDashboards,
       saveSharedDashboardOrder, savePageOrder, savePagePrefs, toast,
-      activeDashboard, moduleKey, clampInt, frameHash, renderNav, dashboardIdFromView, dashboardPageKey, api, refresh,
-      moduleFrameSrc, moduleFrameSandbox, moduleUsable, moduleOriginFor,
-      defaultDesktopLayout, defaultMobileLayout, overviewProfile,
+      activeDashboard, moduleKey, clampInt, renderNav, dashboardIdFromView, dashboardPageKey, api, refresh,
+      moduleFrameSrc, moduleFrameSandbox, moduleUsable, moduleIconUrl,
+      defaultDesktopLayout, overviewProfile,
       resolveOverviewColumns, projectOverviewSpan, saveDashboardLayout,
       loadSharedDashboards,
       OVERVIEW_DEFAULT_COLUMNS, OVERVIEW_MOBILE_QUERY,
@@ -96,11 +94,17 @@
     saveDashboardLayout(dashboard.id, overviewCompact() ? "mobile" : "desktop");
   }
 
+  // DOM and gesture IDs are relative to the current inventory. Only persisted
+  // keys cross machine boundaries, including for synthetic drag placements.
+  function layoutKey(id) {
+    return global.OrqellaWorkspace.cardKey(state.node, id);
+  }
+
   function orderedOverviewModules(modules, profile = activeOverviewProfile()) {
     const order = Array.isArray(profile?.order) ? profile.order : [];
     const rank = new Map(order.map((id, index) => [id, index]));
     return modules
-      .map((module, index) => ({ module, index, rank: rank.has(module.id) ? rank.get(module.id) : Number.POSITIVE_INFINITY }))
+      .map((module, index) => ({ module, index, rank: rank.get(layoutKey(module.id)) ?? Infinity }))
       .sort((a, b) => a.rank - b.rank || a.index - b.index)
       .map((entry) => entry.module);
   }
@@ -108,7 +112,7 @@
   function overviewCardSize(module, profile = activeOverviewProfile(), compact = overviewCompact()) {
     const fallbackHeight = clampInt(module.overview_height, 1, OVERVIEW_MAX_ROWS, 3);
     if (compact) {
-      const stored = profile?.sizes?.[module.id] || {};
+      const stored = profile?.sizes?.[layoutKey(module.id)] || {};
       return {
         full: true,
         width: 1,
@@ -116,7 +120,7 @@
       };
     }
     const columns = profile?.columns || OVERVIEW_DEFAULT_COLUMNS;
-    const stored = profile?.sizes?.[module.id] || {};
+    const stored = profile?.sizes?.[layoutKey(module.id)] || {};
     const storedWidth = stored.width ?? module.overview_width;
     const storedHeight = Object.prototype.hasOwnProperty.call(stored, "height") ? stored.height : module.overview_height;
     const full = storedWidth === 0 || storedWidth === "full";
@@ -136,7 +140,7 @@
 
   function overviewCardPosition(module, profile = activeOverviewProfile(), compact = overviewCompact()) {
     if (compact) return { x: 0, y: 0 };
-    const stored = profile?.positions?.[module.id];
+    const stored = profile?.positions?.[layoutKey(module.id)];
     if (stored && Number.isInteger(stored.x) && Number.isInteger(stored.y) && stored.x >= 0 && stored.y >= 0) {
       return { x: stored.x, y: stored.y };
     }
@@ -169,7 +173,7 @@
       : modules;
     ordered.forEach((module) => {
       const size = overviewCardSize(module, profile, false);
-      const stored = positions[module.id];
+      const stored = positions[layoutKey(module.id)];
       const candidate = stored
         && Number.isInteger(stored.x)
         && Number.isInteger(stored.y)
@@ -183,7 +187,7 @@
         return;
       }
       const slot = findOverviewSlot(placed, size.width, size.height, columns);
-      positions[module.id] = slot;
+      positions[layoutKey(module.id)] = { ...stored, ...slot };
       placed.push({ id: module.id, ...slot, width: size.width, height: size.height });
       changed = true;
     });
@@ -218,10 +222,11 @@
 
   function commitOverviewCardSize(self, width, height, renderedColumns) {
     const { id } = self;
+    const key = layoutKey(id);
     const compact = overviewCompact();
     const profile = activeOverviewProfile();
     if (compact) {
-      profile.sizes[id] = { height: clampInt(height, 1, OVERVIEW_MAX_ROWS, 3) };
+      profile.sizes[key] = { ...profile.sizes[key], height: clampInt(height, 1, OVERVIEW_MAX_ROWS, 3) };
       saveOverviewLayout();
       return;
     }
@@ -230,7 +235,8 @@
     const authoredWidth = width === self.width && renderedColumns !== columns
       ? overviewCardSize(state.modules.find((module) => module.id === id), profile, false).width
       : projectOverviewSpan(width, renderedColumns, columns, 1);
-    profile.sizes[id] = {
+    profile.sizes[key] = {
+      ...profile.sizes[key],
       width: authoredWidth >= columns ? 0 : authoredWidth,
       height: clampInt(height, 1, OVERVIEW_MAX_ROWS, 3),
     };
@@ -245,7 +251,7 @@
     if (input) input.value = columns;
     if (columns === profile.columns) return;
     profile.columns = columns;
-    profile.positions = {};
+    for (const module of visibleOverviewModules(profile)) delete profile.positions[layoutKey(module.id)];
     reflowOverview();
   }
 
@@ -262,10 +268,15 @@
   function resetOverviewLayout() {
     const dashboard = activeDashboard();
     if (!dashboard) return;
-    if (overviewCompact()) {
-      state.overviewLayout.profiles.mobile = defaultMobileLayout();
-    } else {
-      state.overviewLayout.profiles.desktop = defaultDesktopLayout();
+    const profile = activeOverviewProfile();
+    const keys = new Set(visibleOverviewModules(profile).map(module => layoutKey(module.id)));
+    profile.order = profile.order.filter(key => !keys.has(key));
+    for (const key of keys) {
+      delete profile.sizes[key];
+      if (!overviewCompact()) delete profile.positions[key];
+    }
+    if (!overviewCompact()) {
+      profile.columns = defaultDesktopLayout().columns;
       const input = $("overviewEditColumns");
       if (input) input.value = state.overviewLayout.profiles.desktop.columns;
     }
@@ -499,32 +510,6 @@
     });
   }
 
-  // Icons are module metadata, including metadata received from peers. Keep
-  // them on a conservative path shape and always render the URL escaped; a
-  // quote in an icon name must never become an HTML/script injection.
-  const MODULE_ICON_EXTENSIONS = /\.(svg|png|jpe?g|gif|webp|ico)$/i;
-  function safeModuleIcon(module) {
-    const icon = String(module?.icon ?? "").trim();
-    if (!icon || icon.startsWith("/") || icon.includes("\\")) return "";
-    const parts = icon.split("/");
-    if (parts.some((part) => !part || part === "." || part === "..")) return "";
-    if (!/^[A-Za-z0-9._ /-]+$/.test(icon)) return "";
-    if (!MODULE_ICON_EXTENSIONS.test(icon)) return "";
-    return icon;
-  }
-  function moduleIconUrl(module) {
-    const icon = safeModuleIcon(module);
-    return icon ? moduleSurfaceUrl(module, icon) : "";
-  }
-  function moduleSurfaceUrl(module, surface = "") {
-    const suffix = surface
-      ? `/${surface.split("/").map((part) => encodeURIComponent(part)).join("/")}`
-      : "/";
-    return module.remote_node
-      ? `/n/${encodeURIComponent(module.remote_node)}/m/${encodeURIComponent(module.id)}${suffix}`
-      : `/m/${encodeURIComponent(module.id)}${suffix}`;
-  }
-
   function overviewEditorTools() {
     const overviewModules = orderedOverviewModules(
       state.modules.filter((module) => module.has_overview && module.enabled),
@@ -627,9 +612,7 @@
       <iframe data-overview-frame="${esc(module.id)}" title="${esc(module.name)} overview" scrolling="no" allow="clipboard-write; fullscreen" allowfullscreen sandbox="${moduleFrameSandbox(module)}"></iframe>`;
     const frame = card.querySelector("iframe");
     const nonce = global.OrqellaFrames.setFrameNonce(frame, "overview", module.id);
-    frame.src = moduleOriginFor(module)
-      ? moduleFrameSrc(module, "overview", "", nonce)
-      : `${moduleSurfaceUrl(module, "overview")}${frameHash(nonce, module.ws_token)}`;
+    frame.src = moduleFrameSrc(module, "overview", "/", nonce);
     state.overviewFrames.set(module.id, frame);
     grid.appendChild(card);
     return card;
@@ -676,7 +659,7 @@
     const profile = activeOverviewProfile();
     const dashboardName = dashboard.name || "Dashboard";
     const overviewModules = state.modules.filter((module) => module.has_overview && module.enabled && moduleUsable(module));
-    if (ensureOverviewPositions(modules, profile, compact)) saveOverviewLayout();
+    if (editing) ensureOverviewPositions(modules, profile, compact);
     const authoredColumns = state.overviewLayout.profiles.desktop.columns;
     const arrows = compact ? "Up/Down" : "arrow keys";
     const shortcuts = compact ? "ArrowUp ArrowDown" : "ArrowUp ArrowDown ArrowLeft ArrowRight";
@@ -861,14 +844,7 @@
 
   function overviewMergeVisibleOrder(visibleIds) {
     const profile = activeOverviewProfile();
-    const all = orderedOverviewModules(
-      state.modules.filter((module) => module.has_overview && module.enabled),
-      profile,
-    ).map((module) => module.id);
-    const visible = new Set(visibleIds);
-    const queue = [...visibleIds];
-    const merged = all.map((id) => (visible.has(id) ? queue.shift() : id));
-    profile.order = merged.concat(queue);
+    profile.order = global.OrqellaWorkspace.reorderCards(profile.order, visibleIds.map(layoutKey));
   }
 
   function overviewSyncOrderFromPositions() {
@@ -981,7 +957,8 @@
     const authoredColumns = profile.columns;
     const positions = profile.positions || {};
     if (dropPlacement.kind === "swap") {
-      positions[dropPlacement.other.id] = originalAuthored;
+      const other = layoutKey(dropPlacement.other.id);
+      positions[other] = { ...positions[other], ...originalAuthored };
     }
     const size = overviewCardSize(
       state.modules.find((module) => module.id === id) || { id },
@@ -989,7 +966,8 @@
       false,
     );
     const targetX = projectOverviewSpan(dropPlacement.target.x, renderedColumns, authoredColumns, 0);
-    positions[id] = {
+    positions[layoutKey(id)] = {
+      ...positions[layoutKey(id)],
       x: Math.min(targetX, Math.max(0, authoredColumns - size.width)),
       y: dropPlacement.target.y,
     };
@@ -1035,8 +1013,10 @@
   async function toggleModule(id, enabled) {
     const node = state.node || "local";
     try {
-      await api(`/api/v1/nodes/${encodeURIComponent(node)}/modules/${encodeURIComponent(id)}/${enabled ? "enable" : "disable"}`, { method: "POST", body: "{}" });
+      const { moduleAdmin } = await import("./admin.js");
+      const result = await moduleAdmin(window.OrqellaApi, node).setEnabled(id, enabled);
       await refresh();
+      if (result.sidecar_error) return toast("Module enabled · needs attention", result.sidecar_error, "bad");
       toast(enabled ? "Module enabled" : "Module disabled", id, "ok");
     } catch (error) { toast("Could not update module", error.message, "bad"); }
   }
@@ -1080,7 +1060,5 @@
     savePageOrder,
     allPageKeys,
     orderedPageEntries,
-    moduleIconUrl,
-    moduleSurfaceUrl,
   };
 })(typeof window !== "undefined" ? window : globalThis);

@@ -18,14 +18,14 @@ function fixture() {
     layout: {
       profiles: {
         desktop: {
-          columns: 6, order: ["disk", "cpu", "hidden", "private-peer:cpu", "disk"],
+          columns: 6, order: ["private-peer:disk", "cpu", "hidden", "private-peer:cpu", "disk"],
           fullWidth: ["private", "cpu"],
           sizes: { cpu: { width: 0, height: 3, token: "private" }, private: { width: 1 } },
-          positions: { disk: { x: 1, y: 3, path: "/private" }, "private-peer:cpu": { x: 2, y: 1 } },
+          positions: { "private-peer:disk": { x: 1, y: 3, path: "/private" }, "private-peer:cpu": { x: 2, y: 1 } },
         },
         mobile: {
-          order: ["cpu", "disk", "private"],
-          sizes: { disk: { width: 42, height: 5, config: { key: "private" } } },
+          order: ["cpu", "private-peer:disk", "private"],
+          sizes: { "private-peer:disk": { width: 42, height: 5, config: { key: "private" } } },
         },
       },
     },
@@ -45,7 +45,8 @@ function example() {
 
 test("recipe export names no machines and projects only visible module releases and geometry", () => {
   const recipe = example();
-  assert.deepEqual(recipe, {
+  const { machines, ...rest } = recipe;
+  assert.deepEqual({ ...rest, machines: machines.map(({ modules }) => ({ modules })) }, {
     format: "orqella.dashboard-recipe", version: 1,
     machines: [
       { modules: [{ id: "cpu", version: "1.2.3" }] },
@@ -59,6 +60,9 @@ test("recipe export names no machines and projects only visible module releases 
       mobile: { order: ["cpu", "disk"], sizes: { disk: { height: 5 } } },
     } },
   });
+  assert.deepEqual(machines[1].layout.profiles.desktop.positions.cpu, { x: 2, y: 1 });
+  assert.deepEqual(machines[0].layout.profiles.desktop.positions, {});
+  assert.doesNotMatch(JSON.stringify(recipe), /private/);
   assert.deepEqual(sanitizeRecipe(JSON.parse(JSON.stringify(recipe))), recipe);
 });
 
@@ -67,7 +71,7 @@ test("custom dashboards export only selected cards on each machine, even with sh
   dashboard.defaultVisible = false;
   dashboard.visible = { off: true, "private-peer:cpu": true, "unknown:disk": true };
   const recipe = exportRecipe(dashboard, [["local", local], ["private-peer", peer]]);
-  assert.deepEqual(recipe.machines, [
+  assert.deepEqual(recipe.machines.map(({ modules }) => ({ modules })), [
     { modules: [{ id: "off", version: "1.2.3" }] },
     { modules: [{ id: "cpu", version: "2.0.0-rc.1" }] },
   ]);
@@ -134,8 +138,8 @@ test("JSON download, preview, machine mapping and ordered hub-only saves", {
         return state.localModules;
       },
       toast: (title) => calls.push(title),
-      saveSharedDashboards: (message) => {
-        calls.push([message, state.dashboards.length]);
+      saveSharedDashboards: (message, initialId) => {
+        calls.push([message, state.dashboards.length, initialId]);
         return new Promise(() => {});
       },
       saveDashboardLayout: (id, profile) => calls.push([id, profile]),
@@ -157,6 +161,9 @@ test("JSON download, preview, machine mapping and ordered hub-only saves", {
   assert.equal(await page.getByText("Import dashboard").count(), 0);
   assert.deepEqual(await page.evaluate(() => calls), []);
   await upload(file);
+  await page.getByText("Import dashboard").click();
+  assert.deepEqual(await page.evaluate(() => calls.splice(0)), ["Duplicate card"]);
+  assert.equal(await page.getByLabel("Machine 2").evaluate(el => el === document.activeElement), true);
   await page.getByLabel("Machine 2").selectOption("target");
   await page.getByText("Different version: 1.2.3").waitFor();
   assert.equal(await page.evaluate(() => state.dashboards.length), 1);
@@ -168,11 +175,18 @@ test("JSON download, preview, machine mapping and ordered hub-only saves", {
   const { id } = state.dashboards[1];
   assert.notEqual(id, state.dashboards[0].id);
   assert.deepEqual(state.dashboards[1], {
-    id, name: "My imported grid", defaultVisible: false, layout: example().layout,
+    id, name: "My imported grid", defaultVisible: false,
+    layout: { profiles: {
+      desktop: {
+        columns: 6, order: ["cpu", "target:disk", "target:cpu"], fullWidth: [],
+        sizes: { cpu: { width: 0, height: 3 } },
+        positions: { "target:disk": { x: 1, y: 3 }, "target:cpu": { x: 2, y: 1 } },
+      },
+      mobile: { order: ["cpu", "target:disk"], sizes: { "target:disk": { height: 5 } } },
+    } },
     visible: { cpu: true, "target:cpu": true, "target:disk": true },
   });
   assert.deepEqual(calls, [
-    ["/api/v1/nodes/target/modules", "GET"], ["Recipe imported", 2],
-    [id, "desktop"], [id, "mobile"], "render",
+    ["/api/v1/nodes/target/modules", "GET"], ["Recipe imported", 2, id], "render",
   ]);
 });

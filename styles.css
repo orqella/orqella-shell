@@ -243,6 +243,13 @@ a { color: inherit; }
 
 /* Main */
 .main { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+#shellChange:not([hidden]) {
+  display: flex; align-items: center; gap: .5rem; flex-wrap: wrap;
+  padding: .5rem 1rem; background: var(--panel); border-bottom: 1px solid var(--line);
+  max-height: 40%; overflow: auto;
+}
+#shellChange span { flex: 1 1 12rem; overflow-wrap: anywhere; }
+#shellChange button { min-height: 44px; }
 .icon-button {
   border: 1px solid var(--line);
   background: var(--panel);
@@ -259,6 +266,13 @@ a { color: inherit; }
 .content { flex: 1; min-height: 0; position: relative; overflow: hidden; }
 .core { height: 100%; overflow: auto; padding: 30px 34px 46px; }
 .module-host, .app-surface { position: absolute; inset: 0; background: var(--bg); }
+.module-disconnected {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 8px 12px; color: var(--ink); background: var(--panel);
+  border-bottom: 1px solid var(--line); font-size: 13px; overflow-wrap: anywhere;
+}
+.module-host:has(.module-disconnected):not([hidden]) { display: flex; flex-direction: column; }
+.module-host .module-disconnected + iframe { min-height: 0; flex: 1; }
 #moduleLoading {
   position: absolute;
   inset: 12px 12px auto auto;
@@ -1049,6 +1063,7 @@ label.form-label { display: block; color: var(--muted); font-size: 11px; margin-
 .toast b { display: block; color: var(--ink); font-weight: 560; margin-bottom: 2px; }
 .toast.ok { border-color: var(--success-border); }
 .toast.bad { border-color: var(--danger-border); }
+.external-link { overflow-wrap: anywhere; gap: 8px; }
 @keyframes toast-in { from { opacity: 0; transform: translateY(6px); } }
 
 @media (max-width: 940px) {

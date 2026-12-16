@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { loadActivity } from "./activity.mjs";
 
 const playwright = await import(process.env.PLAYWRIGHT_MODULE || "playwright").catch(() => null);
 
@@ -17,6 +18,7 @@ test("change history stays on the hub and opens review screens without applying 
     <div id="settingsModulePanel"><button data-sidecar-log="demo">Show log</button></div>
     <button data-machine-action="local">Check for updates</button>
     <div id="history"></div>`);
+  await loadActivity(page);
   await page.addScriptTag({ path: new URL("../js/history.js", import.meta.url).pathname });
   await page.evaluate(async () => {
     const state = {
@@ -36,13 +38,15 @@ test("change history stays on the hub and opens review screens without applying 
         source: "Audit log", prompt: "private", url: "https://private", log: "private",
       })),
     };
-    await window.OrqellaHistory.mount({
-      container: document.getElementById("history"), state,
-      api: async (path) => {
+    window.OrqellaApi = { activity: OrqellaWorkspace.createActivity({
+      request: async (path) => {
         calls.push(path);
         if (window.failure) throw window.failure;
         return window.feed;
       },
+    }) };
+    await window.OrqellaHistory.mount({
+      container: document.getElementById("history"), state,
       toast: (message) => calls.push(message),
       render: () => calls.push(`${state.node}:${state.settingsTab}:${state.settingsModule}`),
     });

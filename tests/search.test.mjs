@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
+import { loadActivity } from "./activity.mjs";
 
 const playwright = await import(process.env.PLAYWRIGHT_MODULE || "playwright").catch(() => null);
 const skip = playwright ? false : "playwright is not installed";
@@ -24,11 +25,20 @@ async function setup(t) {
     assert.deepEqual(errors, []);
   });
   page.setDefaultTimeout(3500);
+  await page.route("https://shell.test/**", route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/") return route.fulfill({ contentType: "text/html", body: "<!doctype html>" });
+    if (!["/api.js", "/admin.js", "/kit.js"].includes(path)) return route.abort();
+    return route.fulfill({ path: `${root}/js${path}`, contentType: "text/javascript" });
+  });
+  await page.goto("https://shell.test/");
   await page.setContent(`<!doctype html><div class="app">
     <aside class="rail"><nav class="nav utility" id="utilityNav"></nav></aside>
     <main class="main"><div id="coreView" class="core"></div></main>
   </div>`);
   for (const file of ["styles.css", "theme.css"]) await page.addStyleTag({ path: `${root}/${file}` });
+  await loadActivity(page);
+  await page.addScriptTag({ url: "/api.js" });
   for (const file of ["dialogs", "settings", "build", "search"]) {
     await page.addScriptTag({ path: `${root}/js/${file}.js` });
   }
@@ -80,10 +90,13 @@ async function setup(t) {
       }
       throw new Error(`Unexpected path: ${path}`);
     };
+    window.OrqellaApi.bind({
+      request: (path, options) => api(path, { ...options, body: JSON.stringify(options.body) }),
+    });
     const toast = (...args) => actions.push(["toast", ...args]);
     OrqellaBuild.install({
       state, api, read: api, toast, $: (id) => document.getElementById(id), esc: String,
-      buildApi: OrqellaSettings.buildApi, moduleIconUrl: () => null,
+      moduleIconUrl: () => null,
       currentNode: () => state.nodes.find((node) => node.id === state.node),
     });
     OrqellaSearch.init({

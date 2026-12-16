@@ -16,8 +16,7 @@
       ? release : null;
   }
 
-  // Visibility is machine-specific; the shell keys geometry by bare module ID.
-  // Store normalization alone retains arbitrary nested size/position data.
+  // Recipe slots contain only bare IDs. Never serialize the hub's node keys.
   function cleanLayout(layout, ids) {
     const Store = global.OrqellaStore;
     const { desktop, mobile } = Store.normalizeDashboardLayout(layout).profiles;
@@ -79,7 +78,11 @@
         ids.add(id);
         return { id, version: releaseVersion(module.version) };
       });
-      return { modules };
+      if (!Object.hasOwn(machine, "layout")) return { modules };
+      if (!isObject(machine.layout?.profiles?.desktop) || !isObject(machine.layout?.profiles?.mobile)) {
+        throw new Error("Invalid machine layout.");
+      }
+      return { modules, layout: cleanLayout(machine.layout, seen) };
     });
     return { format: FORMAT, version: 1, machines, layout: cleanLayout(value.layout, ids) };
   }
@@ -88,8 +91,25 @@
     return node === "local" ? id : `${node}:${id}`;
   }
 
+  // Select and rename only known card keys; cleanLayout strips nested extras.
+  function mapLayout(layout, keys, result = global.OrqellaStore.defaultDashboardLayout()) {
+    const { profiles } = global.OrqellaStore.normalizeDashboardLayout(layout);
+    for (const profile of ["desktop", "mobile"]) {
+      const from = profiles[profile], to = result.profiles[profile];
+      if (profile === "desktop") to.columns = from.columns;
+      for (const id of from.order) if (keys.has(id)) to.order.push(keys.get(id));
+      for (const [source, target] of keys) {
+        for (const field of profile === "desktop" ? ["sizes", "positions"] : ["sizes"]) {
+          if (Object.hasOwn(from[field], source)) to[field][target] = from[field][source];
+        }
+      }
+    }
+    return result;
+  }
+
   function exportRecipe(dashboard, inventories) {
     const machines = [];
+    const fallback = new Map(), selected = new Set();
     for (const [node, inventory] of inventories) {
       const modules = inventory.filter((module) => {
         if (!module.has_overview || !module.enabled) return false;
@@ -97,10 +117,19 @@
         return typeof visible === "boolean" ? visible
           : dashboard.defaultVisible === true && module.overview_default !== false;
       });
-      if (modules.length) machines.push({ modules });
+      if (!modules.length) continue;
+      const keys = new Map();
+      for (const { id } of modules) {
+        const key = cardKey(node, id);
+        keys.set(key, id);
+        if (!selected.has(id)) fallback.set(key, id);
+        selected.add(id);
+      }
+      machines.push({ modules, layout: mapLayout(dashboard.layout, keys) });
     }
     if (!machines.length) throw new Error("This dashboard has no available cards to export.");
-    return sanitizeRecipe({ format: FORMAT, version: 1, machines, layout: dashboard.layout });
+    if (machines.length === 1) delete machines[0].layout;
+    return sanitizeRecipe({ format: FORMAT, version: 1, machines, layout: mapLayout(dashboard.layout, fallback) });
   }
 
   function nodesFor(state) {
@@ -134,6 +163,7 @@
     }));
     const recipe = exportRecipe(dashboard, entries);
     const blob = new Blob([JSON.stringify(recipe)], { type: "application/json" });
+    if (blob.size > MAX_FILE_BYTES) throw new Error("Recipe is too large.");
     const link = document.createElement("a");
     link.href = URL.createObjectURL(blob);
     link.download = "orqella-dashboard.recipe.json";
@@ -153,7 +183,7 @@
   }
 
   function previewRecipe(panel, recipe, context) {
-    const { state, toast, saveSharedDashboards, saveDashboardLayout, render } = context;
+    const { state, toast, saveSharedDashboards, render } = context;
     const Store = global.OrqellaStore;
     panel.innerHTML = `
       <div class="separator"></div>
@@ -162,7 +192,7 @@
       <label class="stack-sm small">New dashboard name
         <input class="field" maxlength="60" autocomplete="off">
       </label>
-      <p class="small">Map each group to a machine. Groups on the same machine combine. Missing cards keep their place until you install the modules yourself.</p>
+      <p class="small">Map each group to a machine. Groups can share a machine if their cards differ. Missing cards keep their place until you install the modules yourself.</p>
       <div class="stack-sm" data-machines></div>
       <div class="row wrap">
         <button type="button" class="button" disabled>Import dashboard</button>
@@ -232,31 +262,43 @@
         return;
       }
       const visible = {};
+      const layout = Store.defaultDashboardLayout();
       for (const [index, machine] of recipe.machines.entries()) {
         const node = mappings[index].value;
+        const keys = new Map();
         if (!nodesFor(state).some((entry) => entry.id === node)) {
           toast("Machine no longer available", "Choose another machine.", "bad");
           return;
         }
         for (const { id } of machine.modules) {
           const key = cardKey(node, id);
+          if (Object.hasOwn(visible, key)) {
+            toast("Duplicate card", `${id} is already mapped to ${node}. Choose another machine for group ${index + 1}.`, "bad");
+            mappings[index].focus();
+            return;
+          }
           if (key.length > 200) {
             toast("Cannot map card", "The machine and module IDs are too long together.", "bad");
             return;
           }
           visible[key] = true;
+          keys.set(id, key);
         }
+        mapLayout(machine.layout || recipe.layout, keys, layout);
+      }
+      layout.profiles.desktop.columns = desktop.columns;
+      if (Object.values(layout.profiles).some(profile => new Blob([JSON.stringify(profile)]).size > 128 * 1024)) {
+        toast("Layout is too large", "Try a smaller recipe.", "bad");
+        return;
       }
       confirm.disabled = true;
       const id = Store.newDashboardId();
-      state.dashboards.push({ id, name: title, defaultVisible: false, visible, layout: recipe.layout });
+      state.dashboards.push({ id, name: title, defaultVisible: false, visible, layout });
       if (Array.isArray(state.pageOrder)) {
         state.pageOrder.push(Store.dashboardPageKey(id));
         Store.savePageOrder(state);
       }
-      saveSharedDashboards("Recipe imported");
-      saveDashboardLayout(id, "desktop");
-      saveDashboardLayout(id, "mobile");
+      saveSharedDashboards("Recipe imported", id);
       render();
     };
   }

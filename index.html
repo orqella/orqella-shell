@@ -22,7 +22,9 @@
         <button class="button" id="copyUnlock" hidden>Copy command</button>
         <button class="button ghost" id="retryUnlock">Try again</button>
         <button class="button ghost" id="disconnectLocked" hidden>Disconnect</button>
+        <a class="button ghost" id="sessionRecovery" href="/__orqella/recovery">Open recovery</a>
       </div>
+      <button class="button" id="openLocal" hidden>Open this hub instead</button>
     </div>
   </main>
   <div class="app" id="app" hidden>
@@ -50,6 +52,11 @@
     </aside>
 
     <main class="main">
+      <aside id="shellChange" aria-label="Dashboard change" hidden>
+        <span role="status"></span>
+        <button class="button" id="reloadChange">Reload</button>
+        <button class="button ghost" id="deferChange">Later</button>
+      </aside>
       <section class="content" id="content">
         <div class="core" id="coreView"></div>
         <div class="module-host" id="moduleHost" hidden>
@@ -57,7 +64,11 @@
           <iframe id="moduleFrame" title="Module" allow="clipboard-write; fullscreen" allowfullscreen sandbox="allow-scripts allow-forms allow-popups"></iframe>
         </div>
         <div class="app-surface" id="appSurface" hidden>
-          <div class="app-loading" id="appLoading" hidden><span class="app-loading-spinner" aria-hidden="true"></span><span id="appLoadingText">Opening application…</span></div>
+          <div class="app-loading" id="appLoading" hidden>
+            <span class="app-loading-spinner" aria-hidden="true"></span>
+            <span id="appLoadingText" role="status">Opening application…</span>
+            <button type="button" class="button" id="appRetry" hidden>Retry</button>
+          </div>
           <iframe id="appFrame" title="Application" allow="fullscreen" allowfullscreen></iframe>
         </div>
       </section>
@@ -132,7 +143,7 @@
 
   <div class="modal" id="pickDirModal" hidden>
     <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="pickDirTitle">
-      <div class="row spread"><div><p class="eyebrow">Folder</p><h2 id="pickDirTitle">Choose a folder</h2></div><button class="icon-button" id="closePickDir" aria-label="Close">×</button></div>
+      <div class="row spread"><div><p class="eyebrow" id="pickDirMachine">Folder</p><h2 id="pickDirTitle">Choose a folder</h2></div><button class="icon-button" id="closePickDir" aria-label="Close">×</button></div>
       <p class="small mono" id="pickDirPath">…</p>
       <div class="pick-dir-list" id="pickDirList"></div>
       <div class="row" style="justify-content:flex-end;margin-top:16px"><button class="button ghost" id="pickDirUp" type="button">Up</button><button class="button ghost" id="pickDirCancel" type="button">Cancel</button><button class="button" id="pickDirChoose" type="button">Use this folder</button></div>
@@ -142,13 +153,11 @@
   <div class="toast-stack" id="toasts" aria-live="polite"></div>
   <div id="dashboardSync" class="card" role="status" style="position:fixed;bottom:1rem;right:1rem;max-width:90vw;z-index:100" hidden></div>
   <script src="/assets/js/store.js?v=20261213-2"></script>
-  <script src="/assets/js/sync.js?v=20261213-2"></script>
   <script src="/assets/js/persistence.js?v=20261213-1"></script>
   <script src="/assets/js/session.js?v=20261213-1"></script>
   <script src="/assets/js/home.js?v=20261213-3"></script>
   <script src="/assets/js/onboarding.js?v=20261213-3"></script>
   <script src="/assets/js/dialogs.js?v=20261214-2"></script>
-  <script src="/assets/js/module-origins.js?v=20261208-2"></script>
   <script src="/assets/js/frames.js?v=20261203-1"></script>
   <script src="/assets/js/dashboard.js?v=20261213-3"></script>
   <script src="/assets/js/ecosystem.js?v=20261213-3"></script>

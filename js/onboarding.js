@@ -3,7 +3,7 @@
 
   // Setup belongs to the hub, even if this browser remembers a peer. Each
   // optional action commits independently; Continue never applies a selection.
-  global.OrqellaOnboarding = function ({ $, state, api, read, Settings, selectModule, selectView, switchNode, moduleUsable, browseApps }) {
+  global.OrqellaOnboarding = function ({ $, state, read, Settings, selectModule, selectView, switchNode, moduleUsable, browseApps }) {
     const root = $("onboarding");
     const config = state.info.config;
     const localPage = id => state.localModules.some(m => m.id === id && m.enabled && m.has_page && moduleUsable(m));
@@ -84,11 +84,12 @@
       }
     });
     bind("enableDirect", "Configuring Direct…", async () => {
-      const status = await api("/api/v1/tailnet/enable", { method: "POST", body: "{}" });
+      const { directStatus } = await import("./admin.js");
+      const status = await directStatus(global.OrqellaApi, "enable");
       if (!status?.enabled) throw new Error(status?.error || "Direct was not confirmed. Check Direct settings.");
       state.tailnetStatus = status;
       $("enableDirect").hidden = true;
-      $("welcomeDirectStatus").textContent = Settings.tailnetServing(status)
+      $("welcomeDirectStatus").textContent = status.serving
         ? `Ready. Sign in to Tailscale on your other device and open ${status.serve_url || name}.`
         : `Direct is enabled but not ready. ${status.installed === false ? `Install Tailscale on ${name} and sign in.` : status.error || "Check Tailscale and HTTPS certificates."} Open Direct settings to retry or turn it off.`;
     });
@@ -107,8 +108,8 @@
     for (const [id, navigate] of Object.entries(destinations)) {
       bind(id, "Opening…", async () => {
         if (id !== "finishOnboarding" && !await switchNode("local")) return;
-        const result = await api("/api/v1/onboarding/complete", { method: "POST", body: "{}" });
-        if (result?.ok !== true) throw new Error(result?.error || "Could not save setup. Try again.");
+        const { completeOnboarding } = await import("./admin.js");
+        await completeOnboarding(global.OrqellaApi);
         state.info.onboarding.completed = true;
         root.hidden = true;
         $("app").inert = false;

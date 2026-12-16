@@ -1,0 +1,656 @@
+// Orqella Shell Kit 0.1.0 · MIT · browser ES module, no runtime dependencies.
+export const version = "0.1.0";
+export const recovery = "/__orqella/recovery";
+
+/** Call after rendering usable navigation, before waiting for optional peers. */
+export function shellReady() {
+  window.dispatchEvent(new Event("orqella:shell-ready"));
+}
+
+export class HubError extends Error {
+  constructor(code, message, status = 0, details = null) {
+    super(message);
+    this.name = "HubError";
+    this.code = code;
+    this.status = status;
+    this.details = details;
+  }
+}
+
+export function discoverAdapter(host = globalThis) {
+  const adapter = host.OrqellaClient;
+  if (adapter == null) return Object.freeze({ version: 1, client: "browser" });
+  if (adapter.version !== 1 || !["browser", "desktop", "android", "ios", "connect"].includes(adapter.client)) {
+    throw new HubError("adapter", "Unsupported client adapter");
+  }
+  return adapter;
+}
+
+// Shared hosting is an explicit transport capability, never a URL preference.
+export function sharedConnect(adapter, host = globalThis) {
+  return adapter?.version === 1 && adapter.client === "connect" && adapter.sharedOrigin === true &&
+    adapter === host.OrqellaClient && Object.isFrozen(adapter) && host.parent && host.parent !== host &&
+    typeof adapter.documentUrl === "function" && !!adapter.transportId;
+}
+
+// Absence only counts in a complete machine list from the hub. A failed
+// probe or a 401 from an individual peer is not a withdrawal.
+export function targetWithdrawal(nodes, id) {
+  if (id === "local" || !Array.isArray(nodes) || !nodes.some(n => n?.id === "local") ||
+      nodes.some(n => !n || typeof n.id !== "string" || !n.id)) return;
+  const matches = nodes.filter(n => n.id === id);
+  if (!matches.length) return "removed";
+  if (matches.length === 1 && matches[0].access_denied === true) return "denied";
+}
+
+/** Private presentation state only. The daemon owns shared documents. */
+export function createPreferences({ product, hub, installation = globalThis.OrqellaShell?.installation,
+  target = "", area = "local" }, host = globalThis) {
+  const valid = value => typeof value === "string" && value.length > 0 && value.length <= 256;
+  if (!valid(product) || (target !== "" && !valid(target)) || !["local", "session"].includes(area)) {
+    throw new HubError("scope", "Invalid preference scope");
+  }
+  // A missing machine identity must never share a fallback namespace.
+  const prefix = valid(hub) && valid(installation) ?
+    `orqella.preferences.v1:${[product, installation, hub, target].map(encodeURIComponent).join(":")}:` : null;
+  const memory = new Map();
+  const listeners = new Set();
+  let closed = false;
+  const store = () => host[area + "Storage"];
+  function check(key) {
+    if (!valid(key)) throw new HubError("identifier", "Invalid preference key");
+  }
+  function write(key, value) {
+    check(key);
+    if (closed) return false;
+    if (prefix) try {
+      if (value === null) store().removeItem(prefix + key);
+      else store().setItem(prefix + key, value);
+      memory.delete(key);
+      return true;
+    } catch { /* Keep a tab-only overlay, including pending deletions. */ }
+    memory.set(key, value);
+    return false;
+  }
+  function changed(event) {
+    if (closed || !prefix || (event.key !== null && !event.key.startsWith(prefix))) return;
+    try { if (event.storageArea !== store()) return; } catch { return; }
+    // Invalidation only: another document may have written again already.
+    const key = event.key === null ? null : event.key.slice(prefix.length);
+    for (const listener of listeners) {
+      try { listener(key); } catch { console.error("Preference listener failed"); }
+    }
+  }
+  return Object.freeze({
+    getItem(key) {
+      check(key);
+      if (closed) return null;
+      if (memory.has(key)) return memory.get(key);
+      if (prefix) try { return store().getItem(prefix + key); } catch {}
+      return null;
+    },
+    setItem(key, value) {
+      if (typeof value !== "string") throw new HubError("field", "Expected a preference string");
+      return write(key, value);
+    },
+    removeItem: key => write(key, null),
+    subscribe(listener) {
+      if (closed || !prefix) return () => {};
+      if (!listeners.size) host.addEventListener("storage", changed);
+      listeners.add(listener);
+      return () => {
+        if (listeners.delete(listener) && !listeners.size) host.removeEventListener("storage", changed);
+      };
+    },
+    close() {
+      closed = true;
+      if (listeners.size) host.removeEventListener("storage", changed);
+      listeners.clear();
+      memory.clear();
+    },
+  });
+}
+
+/** Read-only resolution. The daemon checks approval and content again at launch. */
+export function shellChoice(registry, adapter, host = globalThis) {
+  const preference = `orqella.shell.choice.v1:${adapter.client}:${registry.hub}`;
+  let raw, preferred;
+  const official = registry.products.find(p => p.key === registry.official_key && !p.revoked &&
+    p.releases[0].approved && p.releases[0].compatible);
+  try {
+    raw = host.localStorage.getItem(preference);
+    const choice = JSON.parse(raw);
+    preferred = choice?.key === "embedded" ? official?.key || "embedded" :
+      registry.products.find(p => !p.revoked && p.key === choice?.key && p.approval === choice.approval)?.key;
+  } catch { /* Missing storage or malformed preference: follow the hub. */ }
+  const key = (registry.overrides && preferred) || registry.default;
+  const item = registry.products.find(p => p.key === key && !p.revoked);
+  const shared = adapter.client === "connect" && adapter.sharedOrigin;
+  const supports = product => product.clients.includes(adapter.client) &&
+    (!shared || product.profiles.includes("connect-shared-origin"));
+  const release = item?.releases[0];
+  const allowed = key === "embedded" || !!(release?.approved && release.compatible && supports(release.product));
+  return { preference, raw, preferred, official: official?.key, supports, key, allowed };
+}
+
+/** Observe normal launches without writing preferences or activating a product. */
+export function watchShell(hub, info, render) {
+  const current = window.OrqellaShell;
+  const id = info.config?.machine_id;
+  if (!current || !id || !info.platform?.features?.includes("shell.products")) return () => {};
+  const { adapter } = hub;
+  const events = new AbortController();
+  let active, previous, offered, preference;
+  function destination(registry) {
+    if (registry.hub !== id) throw new HubError("stale", "Dashboard hub changed");
+    const choice = shellChoice(registry, adapter);
+    preference = choice.preference;
+    if (registry.development) {
+      if (adapter.client === "connect" && adapter.sharedOrigin) return ["recovery", "Shells and recovery"];
+      return [current.development ? "current" : "development", "Development preview"];
+    }
+    if (!choice.allowed) return [`blocked:${choice.key}`, "Shells and recovery"];
+    if (choice.key === "embedded") {
+      const same = !current.development && !current.generation && current.version === registry.embedded_version;
+      return [same ? "current" : `embedded:${registry.embedded_version}`, `Official · embedded ${registry.embedded_version}`];
+    }
+    const item = registry.products.find(p => p.key === choice.key);
+    const { product, generation, version } = item.releases[0];
+    const source = item.origin.kind === "local" ? "local" : `${item.origin.repository} · ${item.signer.slice(0, 12)}`;
+    return [generation === current.generation ? "current" : `${item.key}:${generation}`,
+      `${product.name} ${version} · ${source}`];
+  }
+  function hide() {
+    if (offered) render(null);
+    offered = undefined;
+  }
+  async function check(expected) {
+    if (events.signal.aborted || document.hidden || hub.state.phase !== "authorized") return false;
+    active?.abort();
+    const request = active = new AbortController();
+    try {
+      const registry = await hub.request("/api/v1/shell/products", { signal: request.signal });
+      if (request.signal.aborted || document.hidden || hub.state.phase !== "authorized") return false;
+      const [key, label] = destination(registry);
+      // A deliberate temporary launch can differ from the normal destination
+      // from the start. Notify only about a subsequent change to that choice.
+      const before = previous;
+      previous = key;
+      if (key !== before) {
+        hide();
+        if (before !== undefined && key !== "current") {
+          const notice = Object.freeze({
+            label,
+            later() { if (offered === notice) hide(); },
+            async reload() {
+              if (offered !== notice || !await check(notice) || offered !== notice) return false;
+              window.location.reload();
+              return true;
+            },
+          });
+          offered = notice;
+          render(notice);
+        }
+      }
+      return !!expected && expected === offered;
+    } catch {
+      // A transient outage is not a change of selection. Never navigate
+      // using the last successful response.
+      return false;
+    } finally { if (request === active) active = undefined; }
+  }
+  const refresh = () => { void check(); };
+  const options = { signal: events.signal };
+  const timer = setInterval(refresh, 30000);
+  const unsubscribe = hub.subscribe(({ phase }) => {
+    if (["locked", "incompatible", "closed"].includes(phase)) stop();
+  });
+  function stop() {
+    clearInterval(timer);
+    unsubscribe();
+    events.abort();
+    active?.abort();
+    hide();
+  }
+  window.addEventListener("storage", event => {
+    if (!preference || event.key === null || event.key === preference) refresh();
+  }, options);
+  for (const event of ["focus", "online", "orqella:shell-changed"]) window.addEventListener(event, refresh, options);
+  document.addEventListener("visibilitychange", refresh, options);
+  window.addEventListener("pagehide", event => {
+    if (event.persisted) active?.abort();
+    else stop();
+  }, options);
+  window.addEventListener("pageshow", refresh, options);
+  refresh();
+  return stop;
+}
+
+async function json(response, limit, signal) {
+  if (response.status === 204 || !response.body) return null;
+  const type = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+  const tooLarge = Number(response.headers.get("content-length")) > limit;
+  if (tooLarge || (response.ok && type !== "application/json" && !type?.endsWith("+json"))) {
+    void response.body.cancel().catch(() => {});
+    if (tooLarge) throw new HubError("size", "Hub response exceeds the limit", response.status);
+    throw new HubError("invalid_response", "Expected JSON from the hub", response.status);
+  }
+  const reader = response.body.getReader();
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  signal.addEventListener("abort", cancel, { once: true });
+  const decoder = new TextDecoder();
+  let text = "";
+  let size = 0;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > limit) {
+        cancel();
+        throw new HubError("size", "Hub response exceeds the limit", response.status);
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    reader.releaseLock();
+  }
+  text += decoder.decode();
+  if (!text) return null;
+  try { return JSON.parse(text); } catch {
+    if (!response.ok) return text;
+    throw new HubError("invalid_response", "Expected JSON from the hub", response.status);
+  }
+}
+
+function segment(value) {
+  if (typeof value !== "string" || !value || value === "." || value === ".." || /[/\\%\0]/.test(value)) {
+    throw new HubError("identifier", "Invalid target identifier");
+  }
+  return encodeURIComponent(value);
+}
+
+/** A session owns its checks and requests. No proof is retained between calls. */
+export function createSession({ host = globalThis, adapter = discoverAdapter(host), onState = () => {},
+  timeout = 15000, transport = host.fetch.bind(host) } = {}) {
+  let state = Object.freeze({ phase: "starting", kind: "local" });
+  let checking;
+  let starting;
+  let rechecking;
+  let retry;
+  let revision;
+  let generation = 0;
+  let checkedNavigation;
+  let localWatch;
+  const watches = new Map();
+  const inflight = new Set();
+  const listeners = new Set();
+  function notify(listener) {
+    try { Promise.resolve(listener(state)).catch(() => console.error("Session listener failed")); }
+    catch { console.error("Session listener failed"); }
+  }
+  function transition(phase, code, kind = state.kind) {
+    if (state.phase !== "closed") {
+      const previous = state.phase;
+      state = Object.freeze({ phase, kind, code });
+      clearTimeout(retry);
+      if (previous === "authorized" && phase !== "authorized") {
+        generation++;
+        checkedNavigation = undefined;
+        localWatch = undefined;
+        for (const control of inflight) control.abort();
+      }
+      if (phase === "reconnecting" && revision) {
+        for (const watch of watches.values()) watch.pause();
+        retry = setTimeout(check, 3000);
+      } else if (phase === "authorized" && previous === "reconnecting") {
+        for (const watch of watches.values()) watch.resume();
+      } else if (phase !== "authorized") {
+        for (const watch of watches.values()) watch.stop();
+        revision = undefined;
+      }
+      for (const listener of listeners) notify(listener);
+      notify(onState);
+    }
+    return state;
+  }
+  async function send(path, { method = "GET", body, signal, headers, limit = 8 * 1024 * 1024, timeoutMs = timeout } = {}) {
+    if (state.phase === "closed") throw new HubError("closed", "The session has closed");
+    if (signal?.aborted) throw new HubError("cancelled", "Request cancelled");
+    if (!Number.isSafeInteger(limit) || limit < 1 || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2147483647) {
+      throw new HubError("options", "Invalid request limit or timeout");
+    }
+    const control = new AbortController();
+    inflight.add(control);
+    const abort = () => control.abort();
+    signal?.addEventListener("abort", abort, { once: true });
+    const timer = setTimeout(abort, timeoutMs);
+    try {
+      const zip = path === "/api/v1/modules/import" && method === "POST" && body instanceof Uint8Array;
+      const pending = transport(path, {
+        method, cache: "no-store", credentials: "same-origin", redirect: "error", signal: control.signal,
+        headers: { "X-Orqella": "1", ...headers,
+          ...(revision && path.startsWith("/api/v1/") && { "X-Orqella-Session-Revision": revision }),
+          ...(body === undefined ? {} : { "Content-Type": zip ? "application/zip" : "application/json" }) },
+        body: body === undefined || zip ? body : JSON.stringify(body),
+      });
+      // Custom clients can ignore cancellation or return synthetic streaming
+      // responses. A deadline still settles the caller and retires the read.
+      const response = await new Promise((resolve, reject) => {
+        const cancelled = () => reject(control.signal.reason);
+        if (control.signal.aborted) cancelled();
+        else control.signal.addEventListener("abort", cancelled, { once: true });
+        Promise.resolve(pending).then(value => {
+          control.signal.removeEventListener("abort", cancelled);
+          if (control.signal.aborted) void value?.body?.cancel().catch(() => {});
+          else resolve(value);
+        }, reject);
+      });
+      if (control.signal.aborted) throw control.signal.reason;
+      const data = await json(response, limit, control.signal);
+      if (control.signal.aborted) throw new Error();
+      if (!response.ok) {
+        const code = data?.code || ({ 401: "unauthorized", 403: "forbidden", 409: "conflict", 404: "unavailable" })[response.status] || "http";
+        throw new HubError(code, data?.error || (typeof data === "string" && data) || `HTTP ${response.status}`, response.status, data);
+      }
+      return data;
+    } catch (error) {
+      if (error instanceof HubError) throw error;
+      if (signal?.aborted || state.phase === "closed" || (control.signal.aborted && state.phase === "locked")) {
+        throw new HubError("cancelled", "Request cancelled");
+      }
+      if (control.signal.aborted) throw new HubError("timeout", "Hub request timed out");
+      throw new HubError("network", "Could not reach the hub");
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
+      inflight.delete(control);
+    }
+  }
+  function status() {
+    checking ??= send("/__orqella/session", { limit: 65536 }).then(value => {
+      if (typeof value?.privileged !== "boolean") throw new HubError("network", "Session status unavailable");
+      return value;
+    }).finally(() => { checking = undefined; });
+    return checking;
+  }
+  function authorize(session) {
+    const next = session.session_revision;
+    if (revision && next !== revision) return transition("locked", "session_changed");
+    revision = typeof next === "string" && /^[0-9a-f]{64}$/.test(next) ? next : undefined;
+    return transition("authorized");
+  }
+  async function start() {
+    const { location, history } = host;
+    const params = new URLSearchParams(location.hash.slice(1));
+    const native = params.get("orqella_native");
+    const proof = params.get("orqella_bootstrap");
+    if (native || proof) history.replaceState(null, "", location.pathname + location.search);
+    const kind = native || ["android", "ios", "desktop"].includes(adapter.client) ? "native" : "local";
+    transition("starting", undefined, kind);
+    try {
+      const session = await status();
+      if (session.privileged) return authorize(session);
+      if (session.reconnect_required) return transition("locked", "reconnect_required");
+      if (!native && !proof && !session.tailnet) return transition("locked", "proof_required");
+      transition("exchanging", undefined, native ? "native" : proof ? "local" : "tailnet");
+      await send(`/__orqella/${native ? "native-session" : proof ? "bootstrap" : "tailnet-session"}`, {
+        method: "POST", headers: proof && !native ? { "X-Orqella-Bootstrap": proof } : {},
+        body: native ? { code: native } : undefined, limit: 65536,
+      });
+      const verified = await status();
+      if (!verified.privileged) return transition("locked", "cookie");
+      return authorize(verified);
+    } catch (error) {
+      return transition(error.status ? "locked" : "reconnecting", error.code);
+    }
+  }
+  function connect() {
+    if (["closed", "incompatible"].includes(state.phase)) return Promise.resolve(state);
+    if (rechecking) return rechecking;
+    if (state.phase === "authorized" || revision) return check();
+    starting ??= start().finally(() => { starting = undefined; });
+    return starting;
+  }
+  async function verify() {
+    try {
+      const session = await status();
+      if (state.phase === "locked" && session.privileged) return state;
+      if (session.privileged) return authorize(session);
+      return transition("locked", session.reconnect_required ? "reconnect_required" : "expired");
+    } catch (error) {
+      if (state.phase === "locked") return state;
+      if (error.status === 401 || error.status === 403) return transition("locked", error.code);
+      if (!revision && state.phase === "authorized") return transition("locked", "continuity_unknown");
+      return transition("reconnecting", error.code);
+    }
+  }
+  function check() {
+    if (starting) return starting;
+    if (["closed", "incompatible"].includes(state.phase)) return Promise.resolve(state);
+    rechecking ??= verify().finally(() => { rechecking = undefined; });
+    return rechecking;
+  }
+  async function request(path, { method, body, signal, limit, timeoutMs } = {}) {
+    if (state.phase !== "authorized") throw new HubError("locked", "Verify the hub session first");
+    if (!path.startsWith("/api/v1/") || /[\\#\0]/.test(path) ||
+        !new URL(path, host.location.origin).pathname.startsWith("/api/v1/")) {
+      throw new HubError("path", "Expected a hub API path");
+    }
+    const current = generation;
+    try {
+      const result = await send(path, { method, body, signal, limit, timeoutMs });
+      if (generation !== current) throw new HubError("stale", "Session changed");
+      if (path === "/api/v1/info") {
+        checkedNavigation = result?.platform?.features?.includes("modules.navigation.checked") === true;
+        localWatch = result?.platform?.local?.features?.includes("modules.permissions.watch") === true;
+      }
+      return result;
+    } catch (error) {
+      if (generation === current && (error.status === 401 || error.code === "network" || error.code === "timeout")) await check();
+      throw error;
+    }
+  }
+  async function describe() {
+    const info = await request("/api/v1/info");
+    if (info?.api?.current !== "1.1" || info.sdk_protocol !== 1 || info.broker_protocol !== 1) {
+      transition("incompatible", "protocol");
+      throw new HubError("protocol", "Unsupported hub protocol");
+    }
+    return info;
+  }
+  // One bounded read per active machine, even with duplicate cards. Each
+  // subscriber starts from its own inventory cursor (possibly a cached one).
+  function watchPermissions(id, module, changed, paused) {
+    if ((module.remote_node || "local") !== id) throw new HubError("scope", "Module target mismatch");
+    if (!module.enabled) return () => {};
+    if (state.phase !== "authorized") throw new HubError("locked", "Verify the hub session first");
+    const item = { module, changed, paused };
+    let watch = watches.get(id);
+    if (!watch) {
+      const items = new Set();
+      let control = new AbortController();
+      const machine = target(id);
+      let timer, supported = false, verifying = false;
+      let inspectAt = Date.now() + 8000;
+      function stop() {
+        clearTimeout(timer);
+        control.abort();
+        items.clear();
+        watches.delete(id);
+      }
+      function pause() {
+        if (control.signal.aborted) return;
+        clearTimeout(timer);
+        control.abort();
+        suspend();
+      }
+      function suspend() {
+        supported = false;
+        if (verifying) return;
+        verifying = true;
+        for (const entry of items) {
+          try { entry.paused?.(); } catch { console.error("Module pause callback failed"); }
+        }
+      }
+      function resume() {
+        if (!control.signal.aborted) return;
+        control = new AbortController();
+        timer = setTimeout(checkAccess, 0);
+      }
+      async function inspectPeer(signal) {
+        const nodes = await request("/api/v1/nodes", { signal });
+        if (signal.aborted) return;
+        const reason = targetWithdrawal(nodes, id);
+        if (reason) {
+          const retired = [...items];
+          stop();
+          for (const entry of retired) {
+            try { entry.changed(null, false, reason); }
+            catch { console.error("Module access callback failed"); }
+          }
+          return;
+        }
+        const peer = Array.isArray(nodes) && nodes.find(n => n?.id === id);
+        if (!peer) throw new HubError("invalid_response", "Incomplete machine inventory");
+        inspectAt = Date.now() + 8000;
+        if (peer.online === false) suspend();
+      }
+      async function checkAccess() {
+        const { signal } = control;
+        if (signal.aborted) return;
+        let delay = 100;
+        try {
+          const modern = [...items].some(entry => entry.module.instance_id && entry.module.access_revision);
+          if (id !== "local" && (verifying || Date.now() >= inspectAt)) {
+            await inspectPeer(signal);
+            if (signal.aborted) return;
+          }
+          if (!supported) {
+            if (!verifying && !modern) {
+              if (id !== "local") delay = 8000;
+              return;
+            }
+            if (localWatch === undefined) await request("/api/v1/info", { signal });
+            const available = localWatch && (id === "local" || (await machine.capabilities(signal))
+              ?.support?.features?.includes("modules.permissions.watch"));
+            if (signal.aborted) return;
+            if (!available && !verifying) {
+              if (id !== "local") delay = 8000;
+              return;
+            }
+            supported = !!available;
+          }
+          if (signal.aborted) return;
+          const after = items.values().next().value.module.access_revision;
+          if (!verifying && after && [...items].every(entry => entry.module.access_revision === after)) {
+            const result = await request(`/api/v1/nodes/${segment(id)}/module-access?after=${encodeURIComponent(after)}`,
+              { signal, timeoutMs: 10000, limit: 256 });
+            if (result?.revision === after && [...items].every(entry => entry.module.access_revision === after)) return;
+          }
+          // New subscribers may have a newer snapshot than an already
+          // in-flight inventory request. Never roll them back to its answer.
+          const reviewing = [...items];
+          const inventory = await machine.modules(signal);
+          if (signal.aborted) return;
+          if (!Array.isArray(inventory)) throw new HubError("invalid_response", "Invalid module inventory");
+          // A boot may have changed peer support. Recheck once for this
+          // entire batch before accepting continuity across live instances.
+          const resuming = id !== "local" && reviewing.some(({ module }) =>
+            module.resume_id && inventory.some(m => m.id === module.id &&
+              m.instance_id !== module.instance_id && m.resume_id === module.resume_id));
+          if (resuming) {
+            const features = (await machine.capabilities(signal))?.support?.features;
+            if (signal.aborted) return;
+            if (!features?.includes("modules.surfaces.resume")) {
+              for (const entry of inventory) delete entry.resume_id;
+            }
+          }
+          for (const entry of reviewing) {
+            if (!items.has(entry)) continue;
+            const previous = entry.module;
+            const current = inventory.find(m => m.id === previous.id);
+            const active = current?.enabled && (current.remote_node || "local") === id;
+            if (!active) items.delete(entry);
+            else {
+              entry.module = current;
+              if (!verifying && current.instance_id === previous.instance_id && current.version === previous.version &&
+                  current.config_revision === previous.config_revision &&
+                  current.permission_revision === previous.permission_revision && current.ws_token === previous.ws_token) continue;
+            }
+            try { entry.changed(active ? current : null, verifying && !supported); }
+            catch { console.error("Module permission callback failed"); }
+          }
+          verifying = false;
+          if (!items.size) stop();
+          else if (!supported && id !== "local") delay = 8000;
+        } catch {
+          // Retry reads only. A transport failure isn't evidence of removal.
+          delay = 3000;
+          if (!signal.aborted && id !== "local" && !verifying) {
+            suspend();
+            try { await inspectPeer(signal); } catch { /* Still unverified. */ }
+          }
+        } finally {
+          if (!signal.aborted && (supported || delay > 100)) timer = setTimeout(checkAccess, delay);
+        }
+      }
+      watch = { items, stop, pause, resume };
+      watches.set(id, watch);
+      timer = setTimeout(checkAccess, 0);
+    }
+    watch.items.add(item);
+    return () => {
+      if (watch.items.delete(item) && !watch.items.size) watch.stop();
+    };
+  }
+  function target(id) {
+    const root = `/api/v1/nodes/${segment(id)}`;
+    const modules = root + "/modules";
+    return Object.freeze({
+      id, modules: signal => request(modules, { signal }),
+      watchPermissions: (module, changed, paused) => watchPermissions(id, module, changed, paused),
+      savePermissions: (module, body, signal) => request(`${modules}/${segment(module)}/permissions/reviewed`,
+        { method: "POST", body, signal, timeoutMs: 300000 }),
+      saveConfig: (module, body, signal) => request(`${modules}/${segment(module)}/config/checked`,
+        { method: "POST", body, signal, timeoutMs: 300000 }),
+      capabilities: signal => request(`${root}/capabilities`, { signal, limit: 65536 }),
+      probe: signal => request(`${root}/probe`, { method: "POST", body: {}, signal }),
+      async launchTarget(body, signal) {
+        if (checkedNavigation === undefined) await request("/api/v1/info", { signal });
+        if (!checkedNavigation) throw new HubError("unsupported", "Update the hub or select the machine manually.");
+        return request(`${root}/launch-target`, {
+          method: "POST", body, signal, limit: 4096, timeoutMs: body.action === "wake" ? 65000 : 15000,
+        });
+      },
+      async detail(module, signal) {
+        if (id === "local") return request(`/api/v1/modules/${segment(module)}`, { signal });
+        const inventory = await request(modules, { signal });
+        const entry = inventory.find(item => item.id === module);
+        if (!entry) throw new HubError("unavailable", "Module not found on this machine");
+        return { enabled: entry.enabled, manifest: entry, instance_id: entry.instance_id,
+          granted_permissions: entry.granted_permissions, grant_ids: entry.grant_ids,
+          pending_permissions: entry.pending_permissions, config: entry.config, config_schema: entry.config_schema,
+          config_revision: entry.config_revision, config_changes: entry.config_changes };
+      },
+      rpc: (module, method, params = {}, signal, grant_ids, instance_id) => request(`${modules}/${segment(module)}/rpc`,
+        { method: "POST", body: { method, params, grant_ids, instance_id }, signal, timeoutMs: 300000 }),
+      wake: signal => request(`${root}/wake`, { method: "POST", body: {}, signal, timeoutMs: 60000 }),
+    });
+  }
+  return Object.freeze({
+    adapter, get state() { return state; }, connect, check, describe, request, target,
+    subscribe(listener) {
+      if (state.phase !== "closed") listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    nodes: signal => request("/api/v1/nodes", { signal }),
+    close() {
+      generation++;
+      for (const control of inflight) control.abort();
+      transition("closed");
+      listeners.clear();
+    },
+  });
+}

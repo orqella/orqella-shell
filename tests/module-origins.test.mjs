@@ -1,11 +1,8 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import vm from "node:vm";
+import { createOriginPolicy } from "../js/surfaces.js";
 
-const source = readFileSync(new URL("../js/module-origins.js", import.meta.url), "utf8");
-
-function load({ suffix = "", port = "", protocol = "https:", explicit = null, required = false, search = "", instance = "tab0" } = {}) {
+function load({ suffix = "", port = "", protocol = "https:", required = false, search = "" } = {}) {
   const location = {
     protocol,
     hostname: "orqella.localhost",
@@ -14,31 +11,32 @@ function load({ suffix = "", port = "", protocol = "https:", explicit = null, re
     origin: `${protocol}//orqella.localhost${port ? `:${port}` : ""}`,
     search,
   };
-  const window = {
-    location,
-    __ORQELLA_MODULE_ORIGIN_SUFFIX: suffix,
-    __ORQELLA_MODULE_ORIGINS: explicit,
-    __ORQELLA_REQUIRE_MODULE_ORIGINS: required,
-    __ORQELLA_MODULE_INSTANCE: instance,
-  };
-  window.top = window;
-  const context = vm.createContext({
-    window,
-    location,
-    URL,
-    URLSearchParams,
-    globalThis: window,
-  });
-  vm.runInContext(source, context);
-  return window.OrqellaModuleOrigins;
+  return createOriginPolicy({ moduleOriginSuffix: suffix, requireIsolation: required }, { location, crypto });
 }
 
 const local = { id: "voice-assistant", browser_origin_id: "m-0123456789abcdef", frame_origins: [] };
 const remote = { ...local, remote_node: "laptop" };
 
+test("shared Connect cannot be selected by query, injected option or top-level browser window", () => {
+  const location = new URL("https://hub.test/?__orqella_transport=tab&sharedOrigin=1");
+  const adapter = Object.freeze({ version: 1, client: "connect", transportId: "tab",
+    sharedOrigin: true, documentUrl: url => url });
+  const direct = { location, OrqellaClient: adapter };
+  direct.parent = direct;
+  for (const policy of [createOriginPolicy({}, { location }), createOriginPolicy(adapter, direct),
+    createOriginPolicy(adapter, { location, parent: {} })]) {
+    assert.equal(policy.messageOriginAllowed(local, location.origin), false);
+    assert.equal(policy.messageOriginAllowed(local, "null"), true);
+    assert.doesNotMatch(policy.sandbox(false), /allow-same-origin/);
+  }
+  for (const client of ["android", "ios"]) {
+    const policy = createOriginPolicy({ client }, { location: new URL("http://localhost:4567/?moduleOrigins=1") });
+    assert.equal(policy.originFor({ ...local, frame_origins: ["https://provider.test"] }), "");
+  }
+});
+
 test("module origins stay disabled without a configured suffix", () => {
   const origins = load();
-  assert.equal(origins.enabled(), false);
   assert.equal(origins.originFor(local), "");
   assert.equal(origins.frameSrc(local, "page", "/", "nonce"), "");
 });
@@ -57,7 +55,7 @@ test("declared frame origins isolate only that module on the canonical host", ()
   assert.equal(disabled.originFor(local), "");
   assert.match(
     disabled.originFor(framed),
-    /^https:\/\/m-0123456789abcdef-tab0-[a-f0-9]{8}\.modules\.orqella\.localhost$/,
+    /^https:\/\/m-0123456789abcdef-[a-f0-9]{24}\.modules\.orqella\.localhost$/,
   );
   const killed = load({ search: "?moduleOrigins=0" });
   assert.equal(killed.originFor(framed), "");
@@ -65,7 +63,7 @@ test("declared frame origins isolate only that module on the canonical host", ()
 
 test("module origins use the stable browser id and configured suffix", () => {
   const origins = load({ suffix: ".modules.example.com" });
-  assert.match(origins.originFor(local), /^https:\/\/m-0123456789abcdef-tab0-[a-f0-9]{8}\.modules\.example\.com$/);
+  assert.match(origins.originFor(local), /^https:\/\/m-0123456789abcdef-[a-f0-9]{24}\.modules\.example\.com$/);
   const url = new URL(origins.frameSrc(local, "page", "/settings?tab=voice", "abc"));
   assert.equal(url.origin, origins.originFor(local));
   assert.equal(url.pathname, "/module-bootstrap.html");
@@ -78,15 +76,13 @@ test("module origins use the stable browser id and configured suffix", () => {
 
 test("local module origins keep the shell port", () => {
   const origins = load({ suffix: ".localhost", port: "8801", protocol: "http:" });
-  assert.match(origins.originFor(local), /^http:\/\/m-0123456789abcdef-tab0-[a-f0-9]{8}\.localhost:8801$/);
+  assert.match(origins.originFor(local), /^http:\/\/m-0123456789abcdef-[a-f0-9]{24}\.localhost:8801$/);
 });
 
-test("explicit origins override the suffix", () => {
-  const origins = load({
-    suffix: ".modules.example.com",
-    explicit: { "voice-assistant": "https://voice.example.test/path" },
-  });
-  assert.equal(origins.originFor(local), "https://voice.example.test");
+test("a required origin never falls back to opaque when isolation is disabled", () => {
+  const origins = load({ suffix: ".modules.example.com", required: true, search: "?moduleOrigins=0" });
+  assert.equal(origins.usable(local), false);
+  assert.equal(origins.messageOriginAllowed(local, "null"), false);
 });
 
 test("isolated module frames may keep their own origin", () => {
@@ -120,6 +116,17 @@ test("broker paths allow only the module's own data and shared assets", () => {
     "/module-bootstrap.html",
   ]) {
     assert.equal(origins.brokerPathAllowed(local, path), false, path);
+  }
+});
+
+test("local and remote brokers request public hub styles without personal overrides", () => {
+  const origins = load();
+  for (const target of [local, remote]) {
+    assert.equal(origins.brokerTargetPath(target, "/assets/theme.css?v=3"), "/assets/themes/current.css?v=3");
+    for (const path of ["/assets/module.css", "/assets/logo.png", "/assets/themes/night-city.css"]) {
+      assert.equal(origins.brokerTargetPath(target, path), path);
+    }
+    assert.equal(origins.brokerTargetPath(target, "/assets/app.js"), "");
   }
 });
 
@@ -166,8 +173,8 @@ test("frame messages are accepted only from the assigned module origin", () => {
 });
 
 test("different browser tabs get different module origins", () => {
-  const first = load({ suffix: ".modules.example.com", search: "?__orqella_transport=tab-one", instance: null });
-  const second = load({ suffix: ".modules.example.com", search: "?__orqella_transport=tab-two", instance: null });
+  const first = load({ suffix: ".modules.example.com" });
+  const second = load({ suffix: ".modules.example.com" });
   assert.notEqual(first.originFor(local), second.originFor(local));
   assert.equal(first.originFor(local), first.originFor({ ...local, remote_node: "" }));
 });
@@ -177,10 +184,7 @@ test("different nodes get different module origins", () => {
   assert.notEqual(origins.originFor(local), origins.originFor(remote));
 });
 
-test("an explicit origin cannot reuse the shell origin", () => {
-  const origins = load({
-    suffix: ".modules.example.com",
-    explicit: { "voice-assistant": "https://orqella.localhost" },
-  });
+test("a suffix cannot redirect module content to the shell", () => {
+  const origins = load({ suffix: "@orqella.localhost" });
   assert.equal(origins.originFor(local), "");
 });

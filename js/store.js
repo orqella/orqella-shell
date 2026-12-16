@@ -11,31 +11,47 @@
   // module's overview_default until the user hides them explicitly.
   const DEFAULT_DASHBOARD_ID = "dashboard-default";
   const DASHBOARDS_KEY = "orqella.dashboards.v1";
-  const DASHBOARDS_SHARED_KEY = "orqella.dashboards.shared.v1";
+  const DRAFT_KEY = "orqella.dashboards.pending.v2";
   const LAYOUT_PENDING_KEY = "orqella.layout.pending.v1";
   const VIEW_KEY = "orqella.view.v1";
 
-  // Loopback clients can reuse an origin after switching hubs. Assign the
-  // pre-1.1 cache to the first verified hub only. Never replay its edits on
-  // another machine sharing that origin.
-  let prefix = "";
-  function useHub(id) {
-    prefix = "";
-    if (!id) return;
-    const key = "orqella.storage.owner.v1";
-    prefix = `orqella.hub.${id}:`;
+  // Only migrate stock data whose previous owner is known. Never assign
+  // unowned offline writes to the first machine using a shared origin.
+  let preferences, tab;
+  function close() {
+    preferences?.close();
+    tab?.close();
+  }
+  function useHub(createPreferences, id, installation = global.OrqellaShell?.installation || "official") {
+    close();
+    const scope = { product: "io.orqella.shell", hub: id, installation };
+    preferences = createPreferences(scope, global);
+    tab = createPreferences({ ...scope, area: "session" }, global);
+    if (!id || installation !== "official") return;
     try {
-      if (!global.localStorage.getItem(key)) global.localStorage.setItem(key, id);
-      if (global.localStorage.getItem(key) === id) prefix = "";
-    } catch { /* If ownership cannot be verified, stay in the hub namespace. */ }
+      const store = global.localStorage;
+      const owner = store.getItem("orqella.storage.owner.v1");
+      const pins = ["orqella.ecosystem.pins.v1", "orqella.ecosystem.pins.synced.v1",
+        "orqella.ecosystem.pins.pending.v1", "orqella.ecosystem.pins.changes.v2"];
+      if (!owner) {
+        for (const key of [DASHBOARDS_KEY, DRAFT_KEY, LAYOUT_PENDING_KEY, "orqella.dashboards.shared.v1", ...pins]) {
+          store.removeItem(key);
+        }
+      }
+      const old = owner === id ? "" : `orqella.hub.${id}:`;
+      for (const key of [DASHBOARDS_KEY, DRAFT_KEY, LAYOUT_PENDING_KEY, VIEW_KEY, "orqella.node",
+        "orqella.page.order", "orqella.page.visible", "orqella.rail.collapsed", "orqella.build.follow",
+        "orqella.home.grouped", "orqella.ecosystem.cache.v1", ...pins]) {
+        const value = store.getItem(old + key);
+        if (value === null) continue;
+        if (preferences.getItem(key) === null && !preferences.setItem(key, value)) continue;
+        store.removeItem(old + key);
+      }
+    } catch { /* Storage may be unavailable. Keep current edits in memory. */ }
   }
 
   function storage() {
-    return {
-      getItem: key => global.localStorage.getItem(prefix + key),
-      setItem: (key, value) => global.localStorage.setItem(prefix + key, value),
-      removeItem: key => global.localStorage.removeItem(prefix + key),
-    };
+    return preferences;
   }
 
   function loadPagePrefs() {
@@ -86,10 +102,11 @@
 
   function normalizeDesktopLayout(value) {
     return {
+      ...normalizeObject(value),
       columns: clampInt(value?.columns, 1, OVERVIEW_MAX_COLUMNS, OVERVIEW_DEFAULT_COLUMNS),
       order: normalizeOrder(value?.order),
       sizes: migrateV1Sizes(value),
-      positions: normalizeObject(value?.positions),
+      positions: { ...normalizeObject(value?.positions) },
       fullWidth: [],
     };
   }
@@ -98,8 +115,8 @@
     const source = value && typeof value === "object" && !Array.isArray(value) ? value : null;
     // The mobile profile is deliberately independent after migration. Seed
     // its order from desktop only when the profile does not exist yet.
-    const order = source && Array.isArray(source.order) ? normalizeOrder(source.order) : [...seedOrder];
-    return { order, sizes: normalizeObject(source?.sizes) };
+    const order = source ? normalizeOrder(source.order) : [...seedOrder];
+    return { ...source, order, sizes: { ...normalizeObject(source?.sizes) } };
   }
 
   function normalizeDashboardLayout(value) {
@@ -173,6 +190,11 @@
       const stored = JSON.parse(storage().getItem(VIEW_KEY) || "null");
       if (!stored || typeof stored.view !== "string") return fallback;
       const view = stored.view;
+      if ((view === "app-return" || view === "module-return") && typeof stored.launcher?.node === "string" &&
+          typeof stored.launcher?.id === "string") {
+        return { ...fallback, node: stored.launcher.node, view,
+          returnLauncher: { node: stored.launcher.node, id: stored.launcher.id } };
+      }
       const valid = view === "home"
         || view === "build"
         || view === "settings"
@@ -180,11 +202,15 @@
         || (view.startsWith("module:") && view.length > "module:".length);
       if (!valid) return fallback;
       const module = view.startsWith("module:") ? view.slice("module:".length) : null;
-      return {
-        view,
-        module,
-        modulePath: module && typeof stored.modulePath === "string" ? stored.modulePath : "",
-      };
+      if (!module) return { ...fallback, view };
+      const node = stored.node || storage().getItem("orqella.node") || "local";
+      // Discard private routes left by older releases before any peer lookup.
+      if (stored.modulePath && stored.modulePath !== "/") {
+        const launcher = { node, id: module };
+        storage().setItem(VIEW_KEY, JSON.stringify({ view: "module-return", launcher }));
+        return { ...fallback, node, view: "module-return", returnLauncher: launcher };
+      }
+      return { ...fallback, node, view, module };
     } catch {
       return fallback;
     }
@@ -192,10 +218,18 @@
 
   function saveViewState(state) {
     try {
-      storage().setItem(VIEW_KEY, JSON.stringify({
-        view: state.view,
-        modulePath: state.modulePath || "",
-      }));
+      let { view, node } = state;
+      let launcher;
+      if (view.startsWith("module:")) {
+        if (state.app || (state.modulePath && state.modulePath !== "/")) {
+          view = state.app ? "app-return" : "module-return";
+          launcher = { node, id: state.module };
+        }
+      } else if (view === "app-return" || view === "module-return") {
+        launcher = state.returnLauncher;
+      }
+      storage().setItem(VIEW_KEY, JSON.stringify(launcher ? { view, launcher } :
+        view.startsWith("module:") ? { view, node } : { view }));
     } catch {}
   }
 
@@ -212,6 +246,7 @@
           if (!dashboard || typeof dashboard.id !== "string" || !dashboard.id || seen.has(dashboard.id)) return [];
           seen.add(dashboard.id);
           return [{
+            ...dashboard,
             id: dashboard.id,
             name: typeof dashboard.name === "string" && dashboard.name.trim()
               ? dashboard.name.trim().slice(0, 60)
@@ -238,19 +273,24 @@
   function sharedDashboards(dashboards) {
     return (Array.isArray(dashboards) ? dashboards : [])
       .filter((dashboard) => dashboard && typeof dashboard.id === "string" && dashboard.id)
-      .map((dashboard) => ({
+      .map(({ layout, profiles, protected: retired, defaultVisible, ...dashboard }) => ({
+        ...dashboard,
         id: dashboard.id,
         name: String(dashboard.name || "").trim().slice(0, 60),
         visible: normalizeDashboardVisible(dashboard.visible),
       }));
   }
 
-  function sharedDashboardsMigrated() {
-    try { return storage().getItem(DASHBOARDS_SHARED_KEY) === "1"; } catch { return false; }
+  function pending() {
+    try {
+      const value = JSON.parse(storage().getItem(DRAFT_KEY));
+      if (Array.isArray(value?.base) && Array.isArray(value?.dashboards)) return value;
+    } catch {}
+    return null;
   }
 
-  function markSharedDashboardsMigrated() {
-    try { storage().setItem(DASHBOARDS_SHARED_KEY, "1"); } catch {}
+  function persist(value) {
+    return value ? storage().setItem(DRAFT_KEY, JSON.stringify(value)) : storage().removeItem(DRAFT_KEY);
   }
 
   function mergeSharedDashboards(local, shared) {
@@ -268,6 +308,7 @@
         ? entry.name.trim().slice(0, 60)
         : `Dashboard ${dashboards.length + 1}`;
       dashboards.push({
+        ...entry,
         id: entry.id,
         name,
         defaultVisible: entry.id === DEFAULT_DASHBOARD_ID,
@@ -334,7 +375,7 @@
   }
 
   global.OrqellaStore = {
-    useHub, storage,
+    useHub, storage, close, tab: () => tab,
     OVERVIEW_DEFAULT_COLUMNS,
     OVERVIEW_MAX_COLUMNS,
     OVERVIEW_MAX_ROWS,
@@ -367,8 +408,8 @@
     loadDashboards,
     saveDashboards,
     sharedDashboards,
-    sharedDashboardsMigrated,
-    markSharedDashboardsMigrated,
+    pending,
+    persist,
     mergeSharedDashboards,
     savePageOrder,
     savePagePrefs,
