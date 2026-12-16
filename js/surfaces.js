@@ -335,6 +335,32 @@ export function openModuleChannel({ frame, nonce, origin, isCurrent, request, on
   const { signal } = control;
   const pending = new Set();
   let access = new AbortController();
+  // Each permission has a document-local lifetime. No grant identity goes
+  // across the port. In particular a recording's Start and Stop share an
+  // owner, but an unrelated grant change must not stop the recording.
+  const leases = new Map();
+  function refreshLeases(permissions = [], ids) {
+    const current = new Set(permissions);
+    for (const [name, lease] of leases) {
+      if (current.has(name) && lease.id === ids?.[name]) continue;
+      leases.delete(name);
+      lease.control.abort(new HubError("permission", "Module access changed during this request."));
+    }
+    for (const name of current) {
+      if (!leases.has(name)) leases.set(name, { id: ids?.[name], control: new AbortController() });
+    }
+  }
+  function requestSignal({ method, params }) {
+    const grants = Object.hasOwn(hostMethods, method) && hostMethods[method].grants;
+    if (!grants?.length) return access.signal;
+    const signals = grants.map(name => {
+      if (name.includes("{mount}") && typeof params?.mount === "string") {
+        name = name.replace("{mount}", params.mount);
+      }
+      return leases.get(name)?.control.signal ?? access.signal;
+    });
+    return signals.length === 1 ? signals[0] : AbortSignal.any(signals);
+  }
   let nestedScope;
   const nested = new Map();
   const offerRecovery = globalThis.OrqellaShell?.offerRecovery;
@@ -344,6 +370,7 @@ export function openModuleChannel({ frame, nonce, origin, isCurrent, request, on
     if (signal.aborted) return;
     control.abort();
     access.abort();
+    refreshLeases();
     pending.clear();
     port1.postMessage({ type: "orqella:disconnected" });
     port1.close();
@@ -351,6 +378,7 @@ export function openModuleChannel({ frame, nonce, origin, isCurrent, request, on
   function pause() {
     if (signal.aborted || access.signal.aborted) return;
     access.abort();
+    refreshLeases();
     for (const id of pending) port1.postMessage({ type: "orqella:response", id, ok: false, error: "Hub connection paused." });
     pending.clear();
     nested.clear();
@@ -415,11 +443,14 @@ export function openModuleChannel({ frame, nonce, origin, isCurrent, request, on
     const response = { type: "orqella:response", id: data.id };
     if (pending.size >= 64) return port1.postMessage({ ...response, ok: false, error: "Too many pending requests" });
     pending.add(data.id);
+    const operation = requestSignal(data);
     try {
-      const result = await request(data, current);
+      const result = await request(data, operation);
+      operation.throwIfAborted();
       if (!current.aborted && live()) port1.postMessage({ ...response, ok: true, result });
     } catch (error) {
-      if (!current.aborted && live()) port1.postMessage({ ...response, ok: false, error: error?.message || "Module request failed" });
+      if (!current.aborted && live()) port1.postMessage({ ...response, ok: false,
+        error: operation.aborted ? "Module access changed during this request." : error?.message || "Module request failed" });
     } finally { if (!current.aborted) pending.delete(data.id); }
   };
   try {
@@ -430,8 +461,9 @@ export function openModuleChannel({ frame, nonce, origin, isCurrent, request, on
     resume() {
       if (!signal.aborted && access.signal.aborted) access = new AbortController();
     },
-    update(context) {
+    update(context, grantIds) {
       if (access.signal.aborted || !live()) return;
+      refreshLeases(context.module.granted_permissions, grantIds);
       if (origin === "null" && !nestedScope) {
         const { id, remote_node } = context.module;
         identifier(id);
@@ -604,7 +636,23 @@ async function dispatch({ target, module, request, handlers = {}, signal, docume
   const invoke = async (name, payload) => {
     signal.throwIfAborted();
     if (typeof handlers[name] !== "function") throw new HubError("unsupported", `Unsupported action: ${name}`);
-    return handlers[name](payload, { module: module.id, target: target.id, signal, documentSignal });
+    // Native and UI callbacks may include transport details in their replies
+    // or exceptions. Only return documented fields to the module.
+    try {
+      const result = await handlers[name](payload, { module: module.id, target: target.id, signal, documentSignal });
+      if (name === "external.open") return result?.ok === true ? { ok: true } : { ok: false, pending: result?.pending === true };
+      if (name === "shell.fullscreen") return { ok: result?.ok === true };
+      if (name === "module.open" || name === "modules.open") {
+        if (result?.ok !== true) throw new Error();
+        if (name === "module.open") return { ok: true, module: module.id, path: payload.path };
+        return { ok: true, module: payload.module, node: payload.node, path: payload.path, woke: result.woke === true };
+      }
+      if (name === "system.pick_directory" && result?.path && typeof result.path !== "string") throw new Error();
+      return result;
+    } catch {
+      signal.throwIfAborted();
+      throw new HubError("action", `Could not complete ${name}.`);
+    }
   };
   if (route === "ui") {
     const [permission] = grants;
@@ -830,7 +878,7 @@ export function mount(container, { hub, module, node, surface = "page", theme, p
     documentId = null;
   }
   function sendContext() {
-    channel?.update(moduleContext({ module, node, surface, theme, client: hub.adapter.client, isolated: !!origin }));
+    channel?.update(moduleContext({ module, node, surface, theme, client: hub.adapter.client, isolated: !!origin }), module.grant_ids);
   }
   function receive(event) {
     if (disposed || disconnected || paused || !frame.isConnected || event.source !== frame.contentWindow || event.origin !== messageOrigin ||

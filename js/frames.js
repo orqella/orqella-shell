@@ -342,7 +342,7 @@
       if (unregister) entry.signal.addEventListener("abort", unregister, { once: true });
       state.framePorts?.set(key, entry);
     }
-    entry.update(context);
+    entry.update(context, frameModule(surface, id).grant_ids);
     if (!frame.dataset.documentId) startups.get(key)?.ready();
   }
 

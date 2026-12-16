@@ -2,7 +2,7 @@
   "suite": 1,
   "product_id": "io.orqella.shell",
   "version": "0.5.0",
-  "tree_sha256": "24c08a634ee3d5e4d2ec0f8165cfc34220840ccac891c50f2a588f1963b14cb2",
+  "tree_sha256": "eaa4cba349148f1d52fe6749fc95164758da5b44a59e6954b4aa24f41f475c20",
   "status": "passed",
   "checks": ["startup", "tab-binding", "recovery", "reconnect"]
 }
