@@ -1409,8 +1409,9 @@
           : node.active_transport === "direct"
             ? "Direct"
             : "Machine";
-      const meta = `${transport}${checked ? ` · checked ${checked}` : ""}`;
-      const status = online ? "online" : node.access_denied ? "access denied" : "offline";
+      const paused = !online && !node.active_transport && node.transports?.includes("tailnet");
+      const meta = paused && node.error ? node.error : `${transport}${checked ? ` · checked ${checked}` : ""}`;
+      const status = online ? "online" : node.access_denied ? "access denied" : paused ? "paused" : "offline";
       return `<article class="peer-card machine-row" data-machine="${esc(node.id)}"><div class="peer-main"><b>${esc(node.name || node.id)}</b><small>${esc(meta)}</small></div><div class="machine-actions"><span class="chip ${online ? "ok" : "bad"}">${status}</span><button class="button ghost small-button" data-machine-action="${esc(node.id)}" ${online ? "" : "disabled"}>Check for updates</button></div></article>`;
     }).join("");
     list.querySelectorAll("[data-machine-action]").forEach((button) => {

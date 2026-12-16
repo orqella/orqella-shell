@@ -1426,7 +1426,7 @@
         await wakeAndSelect(target);
         return;
       }
-      toast("Machine offline", `No wake-on-LAN available for ${target.name}.`, "bad");
+      toast("Machine offline", target.error || `No wake-on-LAN available for ${target.name}.`, "bad");
       renderNodeSelect();
       return;
     }

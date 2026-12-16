@@ -1894,6 +1894,22 @@ async function withSettingsPage(fn, options = {}) {
   }, options);
 }
 
+test("A paused Tailnet pairing explains how to recover without offering Wake or updates", { skip: domSkip }, async () => {
+  const error = "Tailnet pairing has no verified node ID. Enable Direct and pair again.";
+  await withSettingsPage(async (page, errors) => {
+    await page.click("[data-view='settings']");
+    const row = page.locator('#machineList [data-machine="peer"]');
+    await row.getByText("paused", { exact: true }).waitFor();
+    assert.equal(await row.locator("small").textContent(), error);
+    assert.equal(await row.locator("button").isDisabled(), true);
+    await page.click("#nodeButton");
+    await page.click('[data-node-id="peer"]');
+    await page.locator("#toasts", { hasText: error }).waitFor();
+    assert.equal(await page.locator("#wakeModal").isVisible(), false);
+    assert.deepEqual(errors, []);
+  }, { nodes: [launchNodes[0], { ...launchNodes[1], online: false, wake: false, transports: ["tailnet"], active_transport: null, error }] });
+});
+
 test("Disable Direct warns about manual forwarding before and after confirmation", { skip: domSkip }, async () => {
   await withSettingsPage(async (page, errors) => {
     let enabled = true;
