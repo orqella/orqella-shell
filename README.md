@@ -172,8 +172,10 @@ The same command accepts `--simulate=desktop`, `--simulate=android` or
 Chromium. Record actual native results separately using the kit's
 `conformance/DEVICES.md`.
 
-Before tagging, set `ORQELLA_CONNECT_SITE` to the local `orqella/orqella.io`
-website checkout. Append `,connect-shared-origin` to the profile list in
+Before tagging, use a clean `orqella/orqella` checkout at the `connect_fixture`
+commit in `tests/platform.json`. Set `ORQELLA_CONNECT_SITE` to its
+`tests/fixtures/connect-v1` directory. Verify `SOURCE` against `connect`
+and run `sha256sum --strict -c SHA256SUMS` there. Append `,connect-shared-origin` to the profile list in
 the browser command above. After a successful run, save the emitted
 `connect_report` object to `tests/connect-report.json` and run
 `ORQELLA_CONNECT_REPORT=tests/connect-report.json python3 scripts/package.py`.
@@ -183,7 +185,8 @@ before signing. Re-run after changing any of them.
 
 ### Rehearse the release offline
 
-Use clean checkouts of the full core and Connect commits in `tests/platform.json`.
+Use separate public core checkouts for `$CORE` (`core`) and `$SITE`
+(`connect_fixture`) from `tests/platform.json`. The latter can be sparse.
 Initialize core's own `web` submodule at its recorded commit. Do not replace
 it with the dashboard under test. Cache the Rust dependencies, the specified
 Playwright version and its Chromium binary. Place the three release files
@@ -208,6 +211,12 @@ key. Existing releases cannot be overwritten. Advance core's embedded pin
 after standalone verification. The packager sets gzip level 9 explicitly.
 Use `bash tests/release.sh` to check that different host compression defaults
 produce identical archives and to exercise rejection paths with disposable keys.
+
+When dispatching an existing tag from a newer workflow, run that workflow
+revision's `scripts/check-candidate.sh` from the tagged shell directory.
+Only the test harness and fixture commit come from the workflow revision.
+The Connect source revision, core, SDK, kit, tests, packager and product
+revision come from the tag.
 
 ## License
 

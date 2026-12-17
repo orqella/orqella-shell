@@ -31,6 +31,17 @@ jobs:
           ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.sha }}
           path: shell
           persist-credentials: false
+      # A manual dispatch can fix the test harness without retagging the
+      # product. Build, package and sign only the original shell checkout.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          path: checks
+          sparse-checkout: |
+            scripts/check-candidate.sh
+            tests/platform.json
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
@@ -47,6 +58,9 @@ jobs:
             [[ $value =~ ^[0-9a-f]{40}$ ]]
             echo "$key=$value" >> "$GITHUB_OUTPUT"
           done
+          fixture=$(jq -er .connect_fixture ../checks/tests/platform.json)
+          [[ $fixture =~ ^[0-9a-f]{40}$ ]]
+          echo "fixture=$fixture" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: orqella/orqella
@@ -56,9 +70,10 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          repository: orqella/orqella.io
-          ref: ${{ steps.pins.outputs.connect }}
+          repository: orqella/orqella
+          ref: ${{ steps.pins.outputs.fixture }}
           path: site
+          sparse-checkout: tests/fixtures/connect-v1
           persist-credentials: false
       - name: Authenticate the pinned public runner before extraction
         working-directory: shell
@@ -96,7 +111,7 @@ jobs:
           export PLAYWRIGHT_MODULE="$GITHUB_WORKSPACE/node_modules/playwright/index.mjs"
           CHROMIUM_PATH=$(node -p 'require("playwright").chromium.executablePath()')
           export CHROMIUM_PATH
-          bash scripts/check-candidate.sh ../core ../site "$RUNNER_TEMP/kit"
+          bash ../checks/scripts/check-candidate.sh ../core ../site "$RUNNER_TEMP/kit"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: inputs.tag != ''
         with:

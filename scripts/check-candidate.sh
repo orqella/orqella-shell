@@ -2,8 +2,8 @@
 # Run from the shell checkout after authenticating the kit. No network fetches.
 set -euo pipefail
 core=$(realpath "$1")
-ORQELLA_CONNECT_SITE=$(realpath "$2")
-export ORQELLA_CONNECT_SITE
+fixture=$(realpath "$2")
+checks=$(realpath "$(dirname "$0")/..")
 kit=$(realpath "$3")
 export ORQELLA_SDK="$core/src/assets/sdk.js"
 export ORQELLA_TEST_DAEMON="${ORQELLA_TEST_DAEMON:-$core/target/release/orqella}"
@@ -12,13 +12,21 @@ test -x "$ORQELLA_TEST_DAEMON"
 test -s "$PLAYWRIGHT_MODULE"
 test -x "$CHROMIUM_PATH"
 test "$(git -C "$core" rev-parse HEAD)" = "$(node -p 'require("./tests/platform.json").core')"
-test "$(git -C "$ORQELLA_CONNECT_SITE" rev-parse HEAD)" = "$(node -p 'require("./tests/platform.json").connect')"
 git -C "$core" diff --quiet HEAD
-git -C "$ORQELLA_CONNECT_SITE" diff --quiet HEAD
 cmp scripts/orqella-update.pub "$core/release/orqella-update.pub"
 test "$(sha256sum "$ORQELLA_SDK" | cut -d ' ' -f1)" = "$(node -p 'require("./tests/platform.json").sdk_sha256')"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+# Use only committed fixture bytes. The product's own Connect source pin
+# must match even when the workflow is newer than the release tag.
+pin=$(jq -er .connect_fixture "$checks/tests/platform.json")
+[[ $pin =~ ^[0-9a-f]{40}$ ]]
+test "$(git -C "$fixture" rev-parse HEAD)" = "$pin"
+export ORQELLA_CONNECT_SITE="$tmp/site"
+mkdir "$ORQELLA_CONNECT_SITE"
+git -C "$fixture" archive "$pin:tests/fixtures/connect-v1" | tar -xf - -C "$ORQELLA_CONNECT_SITE"
+jq -er .connect tests/platform.json | cmp - "$ORQELLA_CONNECT_SITE/SOURCE"
+(cd "$ORQELLA_CONNECT_SITE" && sha256sum --strict -c SHA256SUMS)
 sh "$core/shell-kit/archive.sh" "$tmp"
 mkdir "$tmp/platform"
 tar -xzf "$tmp"/*.tar.gz -C "$tmp/platform"
