@@ -1894,6 +1894,63 @@ async function withSettingsPage(fn, options = {}) {
   }, options);
 }
 
+test("uncertain pairing refreshes devices without replay, losing a new code or trusting a stale list", { skip: domSkip }, async () => {
+  await withSettingsPage(async (page, errors) => {
+    const writes = [];
+    const device = { machine_id: "studio", name: "Studio", kind: "hub", transport: "direct", revoked: false, revision: "first" };
+    let reads = 0, releaseList, releaseClaim;
+    const firstList = new Promise(resolve => { releaseList = resolve; });
+    const claim = new Promise(resolve => { releaseClaim = resolve; });
+    await page.route("**/api/v1/pairing", async route => {
+      if (++reads === 1) {
+        await firstList;
+        return route.fulfill({ json: { devices: [] } });
+      }
+      return route.fulfill({ json: { devices: [device] } });
+    });
+    await page.route("**/api/v1/pairing/*", async route => {
+      writes.push(new URL(route.request().url()).pathname);
+      if (writes.length === 1) {
+        await claim;
+        return route.fulfill({ status: 500, json: { code: "field", error: "synthetic-private-code" } });
+      }
+      return route.abort();
+    });
+    await page.click("[data-view='settings']");
+    await page.click("#pairingPanel summary");
+    const list = page.locator("#pairedDevices");
+    await list.getByText("Checking devices…").waitFor();
+    const input = page.locator("#pairCodeInput");
+    const add = page.locator("#pairConnect");
+    const status = page.locator("#pairStatus");
+    await input.fill("synthetic-private-code");
+    await page.fill("#pairTargetUrl", "http://studio.invalid/path");
+    await add.press("Enter");
+    await status.getByText(/without a path/).waitFor();
+    assert.equal(await input.inputValue(), "synthetic-private-code");
+    assert.deepEqual(writes, []);
+    await page.fill("#pairTargetUrl", "http://studio.invalid");
+    const submitted = page.waitForRequest("**/api/v1/pairing/connect");
+    await add.press("Enter");
+    await submitted;
+    await input.fill("new invitation");
+    releaseClaim();
+    await status.getByText(/Pairing not confirmed.*both hubs.*fresh code/).waitFor();
+    assert.equal(await input.inputValue(), "new invitation");
+    assert.ok(!(await page.locator("body").innerText()).includes("synthetic-private-code"));
+    await list.getByText("Studio", { exact: true }).waitFor();
+    const late = page.waitForResponse("**/api/v1/pairing");
+    releaseList();
+    await (await late).finished();
+    await add.press("Enter");
+    await page.waitForFunction(() => document.getElementById("pairCodeInput").value === "");
+    await list.getByText("Studio", { exact: true }).waitFor();
+    assert.equal(reads, 3);
+    assert.deepEqual(writes, ["/api/v1/pairing/connect", "/api/v1/pairing/connect"]);
+    assert.deepEqual(errors, []);
+  });
+});
+
 test("incomplete revocation keeps a restart warning and requires confirmation of the refreshed device", { skip: domSkip }, async () => {
   await withSettingsPage(async (page, errors) => {
     const requests = [];

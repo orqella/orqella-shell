@@ -903,7 +903,7 @@
         <div class="row wrap" style="margin-top:8px"><button class="button ghost small-button" id="pairThisMachine">Create code on serving hub</button></div>
         <div class="small muted" id="pairCodeBox" style="margin-top:8px" hidden></div>
         <div class="row wrap" style="margin-top:8px"><input class="field" id="pairTargetUrl" placeholder="Target URL (http://host:9477)" autocomplete="off" spellcheck="false"><input class="field" id="pairCodeInput" placeholder="Pairing code" autocomplete="off" spellcheck="false"><select class="field" id="pairTransport" aria-label="Pair transport"><option value="direct">Direct</option><option value="tailnet">Tailnet</option></select><button class="button ghost small-button" id="pairConnect">Add machine</button></div>
-        <div class="small muted" id="pairStatus" style="margin-top:6px" hidden></div>
+        <div class="small muted" id="pairStatus" role="status" style="margin-top:6px" hidden></div>
         <div class="row wrap" style="margin-top:12px"><b>Paired devices</b><button class="button ghost small-button" id="refreshPairings">Refresh devices</button></div>
         <div class="peer-list" id="pairedDevices" aria-live="polite"></div>
         </details>
@@ -1424,16 +1424,19 @@
     renderMachineList();
   }
 
+  let pairingRead = 0;
   async function refreshPairings() {
     const list = $("pairedDevices");
     const refresh = $("refreshPairings");
-    if (!list || refresh.disabled) return;
+    if (!list || !refresh) return;
+    // A claim or revocation can finish while the panel's first read is pending.
+    const request = ++pairingRead;
     refresh.disabled = true;
     list.textContent = "Checking devices…";
     try {
       const { pairedDevices, revokePairing } = await import("./admin.js");
       const devices = (await pairedDevices(global.OrqellaApi)).filter(d => !d.revoked);
-      if (!list.isConnected) return;
+      if (!list.isConnected || request !== pairingRead) return;
       list.textContent = devices.length ? "" : "No active pairings on this hub.";
       for (const device of devices) {
         const row = document.createElement("article");
@@ -1475,9 +1478,9 @@
         list.append(row);
       }
     } catch (error) {
-      list.textContent = `Could not check devices. ${error.message}`;
+      if (request === pairingRead) list.textContent = `Could not check devices. ${error.message}`;
     } finally {
-      refresh.disabled = false;
+      if (request === pairingRead) refresh.disabled = false;
     }
   }
 
@@ -1506,7 +1509,8 @@
 
   async function pairConnect(event) {
     const button = event.currentTarget;
-    const code = String($("pairCodeInput")?.value || "").trim();
+    const input = $("pairCodeInput");
+    const code = input.value.trim();
     const targetUrl = String($("pairTargetUrl")?.value || "").trim();
     const transport = String($("pairTransport")?.value || "direct");
     const status = $("pairStatus");
@@ -1524,7 +1528,7 @@
       const { connectPairing } = await import("./admin.js");
       const target = await connectPairing(global.OrqellaApi, { code, target_url: targetUrl, transport });
       if (status) status.textContent = `Added ${target.name || target.machine_id}.`;
-      if ($("pairCodeInput")?.value.trim() === code) $("pairCodeInput").value = "";
+      if (input.value.trim() === code) input.value = "";
       void refreshPairings();
       try {
         await reloadMachines();
@@ -1533,8 +1537,20 @@
         toast("Machine paired, but the list could not refresh", error.message, "bad");
       }
     } catch (error) {
-      if (status) status.textContent = error.message;
-      toast("Could not pair machine", error.message, "bad");
+      // Only local validation proves the code never left the form. A hub
+      // can accept it even when saving the route here fails.
+      if (error.code === "field" && !error.status) {
+        status.textContent = error.message;
+        return;
+      }
+      if (input.value.trim() === code) input.value = "";
+      const reason = error.status === 410 ? "The code expired or was already used. "
+        : error.status === 429 ? "Wait a minute before trying again. "
+        : error.status === 409 && transport === "tailnet" ? "Check Direct and the Tailscale address on both hubs. "
+        : "";
+      status.textContent = `Pairing not confirmed. ${reason}Refresh Paired devices on both hubs and compare machine IDs. If only one hub lists the other, revoke that incomplete pairing there. Use a fresh code to pair again.`;
+      toast("Pairing not confirmed", "Check Paired devices on both hubs before trying again.", "bad");
+      void refreshPairings();
     } finally {
       button.disabled = false;
       button.textContent = "Add machine";
