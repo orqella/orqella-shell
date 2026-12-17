@@ -123,7 +123,7 @@ const info = (origin) => ({
   api_version: "1.1",
   node: { id: "local", name: "test", dashboard: true, origin },
   capabilities: ["system", "modules"],
-  platform: { features: ["dashboards.sync.checked", "dashboards.sync.retry", "dashboards.initial-layouts", "config.agent.checked", "config.theme.checked", "apps.access", "apps.handoff", "updates.reviewed", "targets.wake.verified"] },
+  platform: { features: ["dashboards.sync.checked", "dashboards.sync.retry", "dashboards.initial-layouts", "config.agent.checked", "config.theme.checked", "apps.access", "apps.handoff", "updates.reviewed", "targets.wake.verified", "pairing.disconnect"] },
   onboarding: { completed: true },
   themes: [{ id: "nocturne", name: "Nocturne", color_scheme: "dark", custom: false, description: "" }],
   theme_revision: "initial",
@@ -1893,6 +1893,38 @@ async function withSettingsPage(fn, options = {}) {
     await fn(page, errors);
   }, options);
 }
+
+test("incomplete revocation keeps a restart warning and requires confirmation of the refreshed device", { skip: domSkip }, async () => {
+  await withSettingsPage(async (page, errors) => {
+    const requests = [];
+    const device = { machine_id: "studio", name: "Studio", kind: "hub", transport: "direct", revoked: false, revision: "first" };
+    await page.route("**/api/v1/pairing", route => route.fulfill({ json: { devices: [device] } }));
+    await page.route("**/api/v1/pairing/revoke", route => {
+      requests.push(route.request().postDataJSON());
+      if (requests.length === 1) {
+        Object.assign(device, { revision: "retry", revocation_pending: "unsaved" });
+        return route.fulfill({ status: 500, body: "Write failed" });
+      }
+      device.revoked = true;
+      return route.fulfill({ json: { ok: true, ...requests.at(-1) } });
+    });
+    await page.click("[data-view='settings']");
+    await page.click("#pairingPanel summary");
+    const list = page.locator("#pairedDevices");
+    page.once("dialog", dialog => dialog.accept());
+    await list.getByText("Revoke pairing").click();
+    await list.getByRole("alert").filter({ hasText: "Restarting may restore access" }).waitFor();
+    const retry = list.getByRole("button", { name: "Retry revocation" });
+    page.once("dialog", dialog => dialog.dismiss());
+    await retry.click();
+    assert.deepEqual(requests, [{ machine_id: "studio", revision: "first" }]);
+    page.once("dialog", dialog => dialog.accept());
+    await retry.click();
+    await list.getByText("No active pairings", { exact: false }).waitFor();
+    assert.deepEqual(requests.slice(1), [{ machine_id: "studio", revision: "retry" }]);
+    assert.deepEqual(errors, []);
+  });
+});
 
 test("A paused Tailnet pairing explains how to recover without offering Wake or updates", { skip: domSkip }, async () => {
   const error = "Tailnet pairing has no verified node ID. Enable Direct and pair again.";

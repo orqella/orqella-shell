@@ -1443,6 +1443,15 @@
           <small>${esc(device.kind)} · ${esc(device.transport)} · ${esc(device.machine_id)}</small></div>
           <button class="button ghost small-button">Revoke pairing</button>`;
         const revoke = row.querySelector("button");
+        if (device.revocation_pending) {
+          const warning = document.createElement("p");
+          warning.setAttribute("role", "alert");
+          warning.textContent = device.revocation_pending === "cleanup"
+            ? "Access blocked. Fix storage on this hub and retry to finish removal."
+            : "Access blocked in memory only. Restarting may restore access. Fix storage on this hub and retry before restarting.";
+          row.querySelector(".peer-main").append(warning);
+          revoke.textContent = "Retry revocation";
+        }
         if (!device.revision || !state.info.platform?.features?.includes("pairing.disconnect")) {
           revoke.disabled = true;
           revoke.textContent = "Update hub to revoke";
@@ -1454,6 +1463,7 @@
             await revokePairing(global.OrqellaApi, state.info, device);
           } catch (error) {
             toast("Could not confirm revocation", `${error.message} Refresh devices to review.`, "bad");
+            if (list.isConnected) void refreshPairings();
             return;
           }
           if (device.current) return location.reload();
