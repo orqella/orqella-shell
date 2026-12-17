@@ -1,6 +1,6 @@
 {
-  "core": "a08428987ec90fe520015342bc8cb3b9cc369f7a",
-  "connect": "e4816a17de836ffc09d9b6441c6eb831e5efd30e",
+  "core": "fe42cf92fe3688576c533ac2b81a94bd9c6285c6",
+  "connect": "8a3ed7efd362ca55e597f3a186f3a472d8ff8bc2",
   "sdk_sha256": "b9f69787c017df4033f96712d072b8bdb93381ec941c10d03f80e08419638ebc",
   "playwright": "1.64.1"
 }

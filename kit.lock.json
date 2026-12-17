@@ -1,10 +1,10 @@
 {
   "version": "0.1.0",
-  "archive_sha256": "c05cf8f689593f9b73de12747633784f46486e19bcac56b5216ce4916ce6901b",
+  "archive_sha256": "849cc8ce5d48d8bcc6800f2fd680b47da7bcc57c6bc0f560eaba499a787580c7",
   "files": {
     "js/admin.js": "abb4ff045cf8fab770506693dd519cd28f4fce91660014bed5ad2c2853cb76ac",
     "js/workspace.js": "45a717a9e0589d5f013c740d6d7d1f5aaf6ac77f23ef5f7709036aa4d1e25271",
-    "js/kit.js": "8566a4857b42eb4f6090c5f8bc7facac3897d8b13f6adacb4378d0fab0135a9a",
+    "js/kit.js": "52cb1b4192989846273755f5c7e59a1d6938c2985cc9c99370e7f50cee532460",
     "js/surfaces.js": "9cacbc1fbbc82cd62b6fff7ae4ffb922b4cf74300190087c8c5404cbc82f7d86",
     "js/apps.js": "6d19527d9fcdb13036316c0630048a627443b63091390615cd6cebf0f163a275",
     "js/recording.js": "5e2732f6bf5997b164ed2bb7f879bf5bdd32fe1acd97d4c41f4c18bebb6deaca",
