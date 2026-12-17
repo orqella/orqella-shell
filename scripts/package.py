@@ -134,7 +134,9 @@ def write_archive(path: Path, files: list[Path], manifest_bytes: bytes) -> None:
             data = file.read_bytes()
             add_bytes(archive, f"web/{relative(file)}", data)
     with path.open("wb") as raw:
-        with gzip.GzipFile(fileobj=raw, mode="wb", mtime=0) as compressed:
+        # The archive digest is reviewed across builders. Python's default
+        # compression level varies; keep the level used for release builds.
+        with gzip.GzipFile(fileobj=raw, mode="wb", compresslevel=9, mtime=0) as compressed:
             compressed.write(buffer.getvalue())
 
 

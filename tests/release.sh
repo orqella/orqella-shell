@@ -53,6 +53,16 @@ archive="dist/orqella-shell-$version.tar.gz"
 digest=$(cut -d ' ' -f1 "$archive.sha256")
 check() { bash scripts/verify-candidate.sh "shell-v$version" "$commit" "$digest"; }
 check
+# A host default of level 6 produced a different archive on the iOS runner.
+# Rebuild with both defaults and require the same reviewed bytes.
+for level in 6 9; do
+  SOURCE_REVISION="$commit" python3 - "$level" <<'PY' >/dev/null
+import functools, gzip, runpy, sys
+gzip.GzipFile = functools.partial(gzip.GzipFile, compresslevel=int(sys.argv[1]))
+runpy.run_path("scripts/package.py", run_name="__main__")
+PY
+  check
+done
 reject bash scripts/verify-candidate.sh "shell-v$version" "${commit}0" "$digest"
 cp dist/ORQELLA_SHELL_V2.json ../manifest
 printf '\n' >> dist/ORQELLA_SHELL_V2.json

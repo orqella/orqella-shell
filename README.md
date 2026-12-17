@@ -205,8 +205,9 @@ and runs the same archive on the browser (including Connect) and three native
 simulations. CI transfers this archive to the signing job, which checks the
 commit, SHA-256 and manifest and verifies its signature against the official
 key. Existing releases cannot be overwritten. Advance core's embedded pin
-after standalone verification. Use `bash tests/release.sh` to exercise
-rejection paths with disposable keys and synthetic inputs.
+after standalone verification. The packager sets gzip level 9 explicitly.
+Use `bash tests/release.sh` to check that different host compression defaults
+produce identical archives and to exercise rejection paths with disposable keys.
 
 ## License
 
