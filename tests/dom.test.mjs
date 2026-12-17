@@ -1894,6 +1894,41 @@ async function withSettingsPage(fn, options = {}) {
   }, options);
 }
 
+test("manual pairing distinguishes this hub and two same-name devices before revocation", { skip: domSkip }, async () => {
+  await withSettingsPage(async (page, errors) => {
+    const devices = ["a", "b"].map(suffix => ({
+      name: "test", machine_id: "f".repeat(31) + suffix, kind: "hub", transport: "direct",
+      revoked: false, revision: suffix,
+    }));
+    const writes = [];
+    await page.route("**/api/v1/pairing", route => route.fulfill({ json: { devices } }));
+    await page.route("**/api/v1/pairing/revoke", route => {
+      const body = route.request().postDataJSON();
+      writes.push(body);
+      devices[1].revoked = true;
+      return route.fulfill({ json: { ok: true, ...body } });
+    });
+    await page.getByRole("button", { name: "Open navigation menu" }).press("Enter");
+    await page.locator("[data-mobile-view='settings']").press("Enter");
+    const panel = page.locator("#pairingPanel");
+    await panel.locator("summary").press("Enter");
+    const identity = panel.getByText("This hub’s machine ID: fixture", { exact: true });
+    await identity.waitFor();
+    const row = id => panel.getByRole("article").filter({ hasText: id });
+    await row(devices[0].machine_id).waitFor();
+    assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+    let prompt;
+    page.once("dialog", dialog => { prompt = dialog.message(); return dialog.accept(); });
+    await row(devices[1].machine_id).getByRole("button", { name: "Revoke pairing" }).press("Enter");
+    await page.getByText("Pairing revoked", { exact: true }).waitFor();
+    await row(devices[0].machine_id).waitFor();
+    assert.ok(prompt.includes(devices[1].machine_id));
+    assert.deepEqual(writes, [{ machine_id: devices[1].machine_id, revision: "b" }]);
+    assert.ok(await identity.isVisible());
+    assert.deepEqual(errors, []);
+  }, { viewport: { width: 320, height: 640 } });
+});
+
 test("uncertain pairing refreshes devices without replay, losing a new code or trusting a stale list", { skip: domSkip }, async () => {
   await withSettingsPage(async (page, errors) => {
     const writes = [];

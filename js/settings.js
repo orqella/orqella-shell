@@ -899,6 +899,7 @@
         <p class="small muted">${config.tailnet?.fleet === false ? "Automatic discovery is disabled on this hub." : "Enable Direct on each hub for automatic discovery over Tailscale. No pairing code is needed."}</p>
         <div class="peer-list" id="machineList"></div>
         <details class="small" id="pairingPanel" style="margin-top:12px"><summary class="muted">Advanced: manual pairing</summary>
+        <p>This hub’s machine ID: <bdi class="mono">${esc(config.machine_id || "Unavailable")}</bdi></p>
         <p class="small muted">For a route outside automatic discovery, such as a direct LAN URL, create a code on the target hub and enter it on the other hub.</p>
         <div class="row wrap" style="margin-top:8px"><button class="button ghost small-button" id="pairThisMachine">Create code on serving hub</button></div>
         <div class="small muted" id="pairCodeBox" style="margin-top:8px" hidden></div>
