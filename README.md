@@ -71,7 +71,7 @@ fallback) and can additionally install signed shell bundles at runtime, so UI
 changes ship without rebuilding the daemon.
 
 Session bootstrap, JSON requests, module context, private channels and the module broker use
-Shell Kit 0.1.0. `kit.lock.json` pins its bytes. To upgrade, verify the
+Shell Kit 0.1.1. `kit.lock.json` pins its bytes. To upgrade, verify the
 official minisign signature on the kit's `.sha256` file using the pinned
 Orqella update public key, then compare the exact versioned filename and
 archive SHA-256 [before extraction](https://github.com/orqella/orqella/blob/main/shell-kit/README.md#verify-a-release).
