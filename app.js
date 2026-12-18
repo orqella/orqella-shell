@@ -7,7 +7,7 @@
   }[c]));
   // Must match package.json. The daemon refuses bundles outside its API range;
   // this is the shell's own half of the same contract.
-  const SHELL_VERSION = "0.6.1";
+  const SHELL_VERSION = "0.6.2";
   const SHELL_API_MIN = "1.1";
   const SHELL_API_MAX = "1.1";
 
@@ -663,6 +663,7 @@
     }).join("");
     const utility = [
       ["home", window.OrqellaHome.icon("home"), "Home", state.view === "home" && !state.app],
+      ...(canAddPage() ? [["home-screen", "⊞", "Add to Home Screen", false]] : []),
       ...(state.module && !state.app ? [["edit-current", "✎", `Edit ${currentModule()?.name || "module"} with AI`, false]] : []),
       ["search", "⌕", "Search", false],
       ["build", "✦", Build.returning() ? "Back to build" : "Build", state.view === "build" && !state.app],
@@ -680,6 +681,7 @@
         button.onclick = () => {
           setMobileMenu(false);
           if (button.dataset.mobileView === "search") return $("searchButton").click();
+          if (button.dataset.mobileView === "home-screen") return addPage();
           if (button.dataset.mobileView === "edit-current") return Build.edit(state.module);
           selectView(button.dataset.mobileView);
         };
@@ -778,7 +780,38 @@
 
   let navSignature = "";
 
+  function canAddPage() {
+    const module = currentModule();
+    return !state.app && module?.enabled && module.has_page && state.view === `module:${module.id}` &&
+      state.info?.platform?.features?.includes("modules.home") &&
+      typeof window.OrqellaClient?.resolveApp === "function" && typeof window.OrqellaClient.openApp === "function";
+  }
+
+  async function addPage() {
+    if (!canAddPage()) return;
+    try {
+      const { node, module } = state;
+      const machine = state.info.config.machine_id;
+      const signal = AbortSignal.timeout(15000);
+      const grant = await window.OrqellaApi.request("/api/v1/pages/access", {
+        method: "POST", body: { machine, node, module }, signal,
+      });
+      const host = new URL(grant.origin).hostname;
+      if (grant.origin !== `http://${host}` || !/^[a-f0-9]{48}\.pages\.orqella\.invalid$/.test(host) ||
+          !/^[a-f0-9]{32}$/.test(grant.code)) throw new Error();
+      const base = await window.OrqellaClient.resolveApp({ host, node, mount: module }, signal);
+      if (state.node !== node || state.module !== module || !canAddPage()) return;
+      if (!await window.OrqellaClient.openApp({ title: `${grant.title} · ${node}`,
+        url: `${base}/?__orqella_access=${grant.code}` })) throw new Error();
+    } catch {
+      toast("Could not open the Home Screen preview", "Check the machine and reopen the module.", "error");
+    }
+  }
+
   function renderNav() {
+    const homeScreen = $("homeScreenModule");
+    homeScreen.hidden = !canAddPage();
+    homeScreen.onclick = addPage;
     const edit = $("editCurrentModule");
     edit.hidden = !state.module || Boolean(state.app) || state.view !== `module:${state.module}`;
     edit.title = `Edit ${currentModule()?.name || "module"} with AI`;
