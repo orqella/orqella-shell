@@ -199,6 +199,14 @@
   }
 
   let fullscreen;
+  // app.open uses a permission lease, not the signal that owns fullscreen.
+  const fullscreenOwners = new WeakMap();
+  async function leaveLauncherFullscreen(frame) {
+    const signal = fullscreenOwners.get(frame);
+    if (window.OrqellaClient?.appWindows && signal && !signal.aborted) {
+      await fullscreen.request({ enabled: false }, { signal });
+    }
+  }
 
   document.documentElement.classList.toggle("native-shell", nativeShell());
 
@@ -1009,6 +1017,7 @@
     if (open.app) {
       // The app grant scopes the remote destination. Keep the invoking
       // machine selected so Back returns to its own Build or launcher.
+      await leaveLauncherFullscreen(frame);
       await openApp(open.app, { caller: signal });
       return true;
     }
@@ -1198,10 +1207,14 @@
           if (!destination?.wake) throw new Error("Select the destination machine manually.");
           return wakeAndSelect(destination, { start, signal, deferSelection: true });
         },
-        "shell.fullscreen": fullscreen.request,
+        "shell.fullscreen": (params, caller) => {
+          fullscreenOwners.set(target.frame, caller.documentSignal);
+          return fullscreen.request(params, caller);
+        },
         "external.open": ({ url }, { signal }) => openExternalUrl(url, signal, target.frame),
         download: download ? (file, caller) => current() && download(file, caller) : undefined,
-        "app.open": (result, { signal }) => {
+        "app.open": async (result, { signal }) => {
+          await leaveLauncherFullscreen(target.frame);
           if (!current()) throw new Error("The launcher is no longer active.");
           const view = state.view;
           return openApp(result, {

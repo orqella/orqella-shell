@@ -483,6 +483,12 @@
     }
     try {
       const { presentApp } = await import("./apps.js");
+      if (global.OrqellaClient?.appWindows && global.OrqellaClient.openApp) {
+        // The window belongs to Desktop after acceptance. Keep the launcher
+        // mounted; closing a window must never navigate the dashboard.
+        await presentApp(payload, { hub: global.OrqellaApi, info: state.info, signal });
+        return;
+      }
       await presentApp(payload, {
         hub: global.OrqellaApi, info: state.info, signal,
         onNative: takeOver,

@@ -3863,6 +3863,28 @@ test("Back traverses the app then stops at a safe return view; Forward cannot re
   }, { modules: [demoModule, demoLauncher], dashboardHome: false });
 });
 
+test("independent Desktop windows leave their launcher mounted and never take over navigation", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    page.setDefaultTimeout(5000);
+    await page.evaluate(() => {
+      window.OrqellaClient.appWindows = true;
+      window.OrqellaClient.resolveApp = () => "http://localhost:41357/";
+      window.OrqellaClient.openApp = (_, signal, close) => {
+        window.closeWindow = close;
+        return true;
+      };
+    });
+    await page.click("[data-module='demo-launcher']");
+    await page.waitForFunction(() => !!window.closeWindow);
+    assert.ok(await page.locator("#moduleFrame").isVisible());
+    assert.equal(await page.locator("#appSurface").isVisible(), false);
+    await page.click("[data-module='demo-page']");
+    await page.evaluate(() => window.closeWindow());
+    await page.frameLocator("#moduleFrame").getByText("Page ready").waitFor();
+    assert.deepEqual(errors, []);
+  }, { modules: [demoModule, demoLauncher, demoPage], nativeBridge: true });
+});
+
 test("native Close retires only its launcher and a stale close cannot replace new navigation", { skip: domSkip }, async () => {
   await withPage(async (page, errors) => {
     page.setDefaultTimeout(5000);
