@@ -357,6 +357,39 @@
     }).length;
   }
 
+  function editHomeIcon(button, apply) {
+    const dialog = document.createElement("dialog");
+    dialog.className = "dashboard-icon-editor";
+    dialog.setAttribute("aria-label", "Home Screen icon");
+    dialog.innerHTML = `<h2>Home Screen icon</h2>
+      <p class="small muted">Draw a mark for this dashboard. Install the icon again to see changes on your phone.</p>
+      <div class="dashboard-pixels"></div>
+      <form method="dialog" class="row wrap">
+        <button class="button ghost" value="reset">Automatic</button>
+        <button class="button ghost" value="cancel">Cancel</button>
+        <button class="button" value="save">Use icon</button>
+      </form>`;
+    const grid = dialog.querySelector(".dashboard-pixels");
+    let bits = parseInt(button.dataset.pattern, 16) || 0;
+    for (let index = 0; index < 25; index++) {
+      const dot = document.createElement("button");
+      dot.type = "button";
+      dot.setAttribute("aria-label", `Row ${Math.floor(index / 5) + 1}, column ${index % 5 + 1}`);
+      const update = () => dot.setAttribute("aria-pressed", String(!!(bits & (1 << index))));
+      dot.onclick = () => { bits ^= 1 << index; update(); };
+      update();
+      grid.append(dot);
+    }
+    dialog.onclose = () => {
+      dialog.remove();
+      if (["reset", "save"].includes(dialog.returnValue)) {
+        apply(dialog.returnValue === "save" && bits ? bits.toString(16).padStart(7, "0") : "");
+      }
+    };
+    document.body.append(dialog);
+    dialog.showModal();
+  }
+
   function renderSettingsDashboards() {
     const panel = $("settingsPanel");
     if (!panel) return;
@@ -370,6 +403,9 @@
       }
     }
     const dashboards = state.dashboards;
+    const iconButton = (id, pattern) => `<button type="button" data-dashboard-icon="${esc(id)}"
+      data-pattern="${esc(/^[01][0-9a-f]{6}$/i.test(pattern) ? pattern : "")}"
+      class="button ghost small-button">${pattern ? "Edit icon" : "Set icon"}</button>`;
     for (const id of dashboardRetries.keys()) {
       if (!dashboards.some(item => item.id === id)) dashboardRetries.delete(id);
     }
@@ -381,6 +417,7 @@
       return `
       <div class="dashboard-settings-row" data-dashboard-row="${esc(dashboard.id)}">
         <input class="field" data-dashboard-name="${esc(dashboard.id)}" value="${esc(dashboard.name)}" maxlength="60" aria-label="Dashboard name">
+        ${iconButton(dashboard.id, dashboard.homeIcon)}
         <span class="chip">${count} card${count === 1 ? "" : "s"}</span>
         <button class="button ghost small-button" type="button" data-dashboard-rename="${esc(dashboard.id)}">Rename</button>
         <button class="button ghost small-button" type="button" data-dashboard-sync="${esc(dashboard.id)}" ${busy ? "disabled" : ""}>${busy ? "Syncing…" : retry ? "Sync all" : "Sync"}</button>
@@ -398,11 +435,24 @@
         <div class="dashboard-settings-list">${rows || `<div class="empty small">No dashboards yet.</div>`}</div>
         <div class="dashboard-settings-create">
           <input class="field" id="newDashboardName" maxlength="60" aria-label="New dashboard name" placeholder="New dashboard name" autocomplete="off">
+          ${iconButton("", "")}
           <button class="button" type="button" id="createDashboard">Create dashboard</button>
         </div>
       </article>
     </div>`;
     otherDrafts(panel.firstElementChild);
+    panel.querySelectorAll("[data-dashboard-icon]").forEach(button => {
+      button.onclick = () => editHomeIcon(button, pattern => {
+        const id = button.dataset.dashboardIcon;
+        const dashboard = state.dashboards.find(d => d.id === id);
+        if (dashboard) {
+          dashboard.homeIcon = pattern;
+          saveSharedDashboards("Dashboard icon updated");
+        }
+        button.dataset.pattern = pattern;
+        button.textContent = pattern ? "Edit icon" : "Set icon";
+      });
+    });
     const container = document.createElement("div");
     panel.firstElementChild.append(container);
     window.OrqellaRecipes.mount({ container, state, target: global.OrqellaApi.target, toast, saveSharedDashboards, saveDashboardLayout, render });
@@ -518,6 +568,8 @@
         layout: defaultDashboardLayout(),
         visible: {},
       };
+      const pattern = panel.querySelector('[data-dashboard-icon=""]').dataset.pattern;
+      if (pattern) dashboard.homeIcon = pattern;
       state.dashboards.push(dashboard);
       state.pageOrder.push(dashboardPageKey(dashboard.id));
       saveSharedDashboards("Dashboard created");

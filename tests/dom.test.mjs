@@ -2525,6 +2525,81 @@ test("Dashboards settings syncs a dashboard to every machine and reports omitted
   });
 });
 
+test("dashboard installation reviews saved cards and scopes the native launch", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.locator("[data-page-key='dashboard:dashboard-home']").first().waitFor({state:"attached"});
+    assert.ok(await page.locator("#homeScreenModule").isHidden());
+    await page.addInitScript(() => {
+      window.OrqellaClient = {
+        version: 1, client: "android",
+        resolveApp(target) { window.target = target; return "http://localhost:30201"; },
+        openApp(app) { window.opened = app; return true; },
+      };
+    });
+    await page.route("**/api/v1/info", route => {
+      const data = info(new URL(route.request().url()).origin);
+      data.platform.features.push("dashboards.home");
+      return route.fulfill({ json: data });
+    });
+    const host = `${"a".repeat(48)}.pages.orqella.invalid`;
+    const requests = [];
+    await page.route("**/api/v1/dashboards/access", route => {
+      requests.push(route.request().postDataJSON());
+      return route.fulfill({ json: { origin: `http://${host}`, title: "Home", code: "b".repeat(32),
+        approved: ["c".repeat(64)], cards: [{ key: "studio:demo", permissions: ["backend"] }] } });
+    });
+    await page.reload();
+    const action = page.locator("#homeScreenModule");
+    await action.waitFor({state:"visible",timeout:5000});
+    const messages = [];
+    for (const accept of [false, true]) {
+      const prompt = page.waitForEvent("dialog");
+      const click = action.click();
+      const dialog = await prompt;
+      messages.push(dialog.message());
+      if (accept) await dialog.accept();
+      else await dialog.dismiss();
+      await click;
+      if (!accept) assert.equal(await page.evaluate(() => window.target), undefined);
+    }
+    await page.waitForFunction(() => !!window.opened, null, {timeout:5000});
+    assert.deepEqual(requests, [
+      ...Array(2).fill({ machine: "fixture", dashboard: "dashboard-home", review: true }),
+      { machine: "fixture", dashboard: "dashboard-home", approved: ["c".repeat(64)] },
+    ]);
+    assert.match(messages[0], /studio:demo — backend/);
+    assert.deepEqual(await page.evaluate(() => window.target), { host, node: "local", mount: `dashboard:dashboard-home:${"c".repeat(64)}` });
+    assert.deepEqual(await page.evaluate(() => window.opened), { title: "Home", url: `http://localhost:30201/?__orqella_access=${"b".repeat(32)}` });
+    assert.deepEqual(errors, []);
+  });
+});
+
+test("a dashboard icon can be drawn at creation and edited independently of its name", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    const settings = async () => {
+      await page.click("[data-view='settings']");
+      await page.click("[data-settings-tab='dashboards']");
+    };
+    const save = () => page.waitForRequest(r => r.url().endsWith("/dashboards") && r.method() === "PUT");
+    await settings();
+    await page.fill("#newDashboardName", "Pocket");
+    await page.click('[data-dashboard-icon=""]');
+    await page.getByLabel("Row 5, column 5").click();
+    await page.getByText("Use icon").click();
+    const created = save();
+    await page.click("#createDashboard");
+    const board = (await created).postDataJSON().dashboards.find(d => d.name === "Pocket");
+    assert.equal(board.homeIcon, "1000000");
+    await settings();
+    await page.click(`[data-dashboard-icon="${board.id}"]`);
+    await page.getByLabel("Row 1, column 1").click();
+    const edited = save();
+    await page.getByText("Use icon").click();
+    assert.equal((await edited).postDataJSON().dashboards.find(d => d.id === board.id).homeIcon, "1000001");
+    assert.deepEqual(errors, []);
+  });
+});
+
 test("a failed dashboard create is retained and retried on reload", { skip: domSkip }, async () => {
   await withPage(async (page, errors) => {
     let failed = false;

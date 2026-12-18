@@ -536,7 +536,12 @@ label.form-label { display: block; color: var(--muted); font-size: 11px; margin-
   background: var(--panel);
 }
 .dashboard-settings-row .field { flex: 1; min-width: 140px; }
-.dashboard-settings-create { display: flex; gap: 8px; align-items: center; margin-top: 14px; }
+.dashboard-settings-create { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 14px; }
+.dashboard-icon-editor { width: min(88vw, 340px); background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px; }
+.dashboard-icon-editor::backdrop { background: color-mix(in srgb, var(--bg) 75%, transparent); }
+.dashboard-pixels { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; max-width: 240px; margin: 18px auto; }
+.dashboard-pixels button { aspect-ratio: 1; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); cursor: pointer; }
+.dashboard-pixels button[aria-pressed=true] { background: var(--mint); }
 .dashboard-settings-create .field { flex: 1; max-width: 320px; }
 .fleet-head { align-items: flex-start; }
 .fleet-toolbar {

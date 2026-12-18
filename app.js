@@ -781,30 +781,54 @@
   let navSignature = "";
 
   function canAddPage() {
+    if (state.app || typeof window.OrqellaClient?.resolveApp !== "function" ||
+        typeof window.OrqellaClient.openApp !== "function") return false;
+    const dashboard = dashboardIdFromView(state.view);
+    if (dashboard) return state.info?.platform?.features?.includes("dashboards.home") &&
+      state.dashboards.some(d => d.id === dashboard);
     const module = currentModule();
-    return !state.app && module?.enabled && module.has_page && state.view === `module:${module.id}` &&
-      state.info?.platform?.features?.includes("modules.home") &&
-      typeof window.OrqellaClient?.resolveApp === "function" && typeof window.OrqellaClient.openApp === "function";
+    return module?.enabled && module.has_page && state.view === `module:${module.id}` &&
+      state.info?.platform?.features?.includes("modules.home");
   }
 
   async function addPage() {
     if (!canAddPage()) return;
+    const dashboard = dashboardIdFromView(state.view);
+    if (dashboard && pendingSaves()) return toast("Save pending", "Finish saving this dashboard first.", "bad");
     try {
-      const { node, module } = state;
+      const { node, module, view } = state;
       const machine = state.info.config.machine_id;
-      const signal = AbortSignal.timeout(15000);
-      const grant = await window.OrqellaApi.request("/api/v1/pages/access", {
-        method: "POST", body: { machine, node, module }, signal,
-      });
+      const current = () => state.view === view && state.node === node && state.module === module &&
+        state.info?.config?.machine_id === machine && canAddPage();
+      const access = body => window.OrqellaApi.request(dashboard ? "/api/v1/dashboards/access" : "/api/v1/pages/access",
+        { method: "POST", body, signal: AbortSignal.timeout(15000) });
+      let mount = module;
+      let grant;
+      if (dashboard) {
+        const review = await access({ machine, dashboard, review: true });
+        if (!current() || pendingSaves()) return;
+        if (!review.cards?.length || review.approved?.length !== review.cards.length ||
+            !review.approved.every(id => /^[a-f0-9]{64}$/.test(id))) throw new Error();
+        const cards = review.cards.map(c => `${c.key} — ${c.permissions.join(", ") || "no permissions"}`).join("\n");
+        const note = review.limited ? "\nUnavailable cards are excluded." : "";
+        if (!window.confirm(`Add “${review.title}” to your Home Screen?\n\nThese cards and their pages use their existing permissions:\n${cards}\n\nSaved layout changes appear automatically. New cards need approval.${note}`)) return;
+        grant = await access({ machine, dashboard, approved: review.approved });
+        if (grant.title !== review.title || grant.cards.length !== review.cards.length ||
+            grant.approved.join(",") !== review.approved.join(",")) throw new Error();
+        mount = `dashboard:${dashboard}:${review.approved.join(",")}`;
+      } else grant = await access({ machine, node, module });
+      if (!current()) return;
       const host = new URL(grant.origin).hostname;
       if (grant.origin !== `http://${host}` || !/^[a-f0-9]{48}\.pages\.orqella\.invalid$/.test(host) ||
           !/^[a-f0-9]{32}$/.test(grant.code)) throw new Error();
-      const base = await window.OrqellaClient.resolveApp({ host, node, mount: module }, signal);
-      if (state.node !== node || state.module !== module || !canAddPage()) return;
-      if (!await window.OrqellaClient.openApp({ title: `${grant.title} · ${node}`,
+      const base = await window.OrqellaClient.resolveApp({ host, node: dashboard ? "local" : node, mount }, AbortSignal.timeout(10000));
+      if (!current()) return;
+      if (!await window.OrqellaClient.openApp({ title: dashboard ? grant.title : `${grant.title} · ${node}`,
         url: `${base}/?__orqella_access=${grant.code}` })) throw new Error();
     } catch {
-      toast("Could not open the Home Screen preview", "Check the machine and reopen the module.", "error");
+      toast("Could not open the Home Screen preview", dashboard
+        ? "Save the dashboard with at least one available card, then try again."
+        : "Check the machine and reopen the module.", "error");
     }
   }
 
