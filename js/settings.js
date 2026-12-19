@@ -1697,8 +1697,10 @@
         : "";
       return;
     }
+    const protocol = (peer) => peer.hybrid_handshake === true ? " · Hybrid PQ WireGuard"
+      : peer.hybrid_handshake === false ? " · Classical WireGuard" : "";
     list.innerHTML = peers.map((peer) =>
-      `<article class="peer-card machine-row"><div class="peer-main"><b>${esc(peer.hostname || peer.dns_name || peer.node_id)}</b><small>${esc(peer.dns_name || peer.node_id)}</small></div><div class="machine-actions"><span class="chip ${peer.online ? "ok" : "bad"}">${peer.online ? "online" : "offline"}</span>${peer.fleet ? `<span class="chip ok">Orqella</span>` : ""}${peer.paired ? `<span class="chip ok">Manual route</span>` : ""}</div></article>`
+      `<article class="peer-card machine-row"><div class="peer-main"><b>${esc(peer.hostname || peer.dns_name || peer.node_id)}</b><small>${esc(peer.dns_name || peer.node_id)}${protocol(peer)}</small></div><div class="machine-actions"><span class="chip ${peer.online ? "ok" : "bad"}">${peer.online ? "online" : "offline"}</span>${peer.fleet ? `<span class="chip ok">Orqella</span>` : ""}${peer.paired ? `<span class="chip ok">Manual route</span>` : ""}</div></article>`
     ).join("");
   }
 

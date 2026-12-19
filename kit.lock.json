@@ -1,10 +1,10 @@
 {
-  "version": "0.1.1",
-  "archive_sha256": "b76d2d636eb38b6744b1026dd31768160704693b8ed265c3834879668cf97a4b",
+  "version": "0.1.5",
+  "archive_sha256": "b5c7950f280028cdb9f03682846343af4a99804e42da18c9e241a6cca27640ad",
   "files": {
-    "js/admin.js": "abb4ff045cf8fab770506693dd519cd28f4fce91660014bed5ad2c2853cb76ac",
-    "js/workspace.js": "45a717a9e0589d5f013c740d6d7d1f5aaf6ac77f23ef5f7709036aa4d1e25271",
-    "js/kit.js": "188605275da14a72ef4ae1e16215293d762f461eb0bf5b4a7e4a32d6db1086e9",
+    "js/admin.js": "5608013959856eaa8ea045872cfab458f9001af30c23577a6bb6b571a6bebcf8",
+    "js/workspace.js": "f876da936e878bf30a24392477c162700bf3dec9afd2bf592e829100a5ee1ce8",
+    "js/kit.js": "846301bcfec8820814d524d192a7daf40d3b01516d126af657725c2b6ab2c552",
     "js/surfaces.js": "9cacbc1fbbc82cd62b6fff7ae4ffb922b4cf74300190087c8c5404cbc82f7d86",
     "js/apps.js": "6d19527d9fcdb13036316c0630048a627443b63091390615cd6cebf0f163a275",
     "js/recording.js": "5e2732f6bf5997b164ed2bb7f879bf5bdd32fe1acd97d4c41f4c18bebb6deaca",

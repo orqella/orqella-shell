@@ -37,7 +37,10 @@ jobs:
           path: dist
 
       - name: Install minisign
-        run: sudo apt-get update && sudo apt-get install -y minisign expect
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y expect
+          source scripts/ci-minisign.sh
 
       - name: Match the tested archive, manifest and tag
         env:
@@ -115,9 +118,9 @@ jobs:
             KEY="$key" MANIFEST="$manifest" COMMENT="$comment" PASS="$MINISIGN_PASSWORD" expect <<'EOF'
           set timeout 60
           log_user 0
-          spawn minisign -S -s $env(KEY) -m $env(MANIFEST) -t $env(COMMENT)
+          spawn minisign -S -s $env(KEY) -m $env(MANIFEST) -x $env(MANIFEST).minisig -t $env(COMMENT)
           expect {
-            -re {[Pp]assword:} { send -- "$env(PASS)\r"; exp_continue }
+            -re {[Pp]assword( \([^\r\n]*\))?:} { send -- "$env(PASS)\r"; exp_continue }
             eof {}
             timeout { exit 1 }
           }
@@ -125,13 +128,13 @@ jobs:
           exit [lindex $result 3]
           EOF
           else
-            if ! output=$(minisign -S -s "$key" -m "$manifest" -t "$comment" 2>&1); then
+            if ! output=$(minisign -S -s "$key" -m "$manifest" -x "$manifest.minisig" -t "$comment" 2>&1); then
               printf '%s\n' "$output" >&2
               echo "If this signing key is password-protected, add a MINISIGN_PASSWORD repository secret." >&2
               exit 1
             fi
           fi
-          minisign -Vm "$manifest" -p scripts/orqella-update.pub
+          test "$(minisign -VHQ -m "$manifest" -x "$manifest.minisig" -p scripts/orqella-update.pub)" = "$comment"
 
       - name: Publish
         env:

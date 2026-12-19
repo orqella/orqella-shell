@@ -81,8 +81,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y minisign
+          source scripts/ci-minisign.sh
           cmp scripts/orqella-update.pub ../core/release/orqella-update.pub
           bash tests/release.sh
           version=$(jq -er .version kit.lock.json)

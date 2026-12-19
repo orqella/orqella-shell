@@ -26,7 +26,7 @@ reject() {
   fi
 }
 reject verify test.pub
-minisign -S -s test.key -m "downloads/$archive.sha256"
+minisign -S -s test.key -m "downloads/$archive.sha256" -x "downloads/$archive.sha256.minisig" -t "Orqella Shell Kit $version"
 reject verify "$root/scripts/orqella-update.pub"
 cp "downloads/$archive" original
 printf 'changed' >> "downloads/$archive"

@@ -11,7 +11,7 @@ expected=$(node -p 'require("./kit.lock.json").archive_sha256')
 archive="orqella-shell-kit-$version.tar.gz"
 (
   cd "$downloads"
-  minisign -Vm "$archive.sha256" -p "$key"
+  test "$(minisign -VHQ -m "$archive.sha256" -x "$archive.sha256.minisig" -p "$key")" = "Orqella Shell Kit $version"
   printf '%s  %s\n' "$expected" "$archive" | cmp - "$archive.sha256"
   sha256sum "$archive" | cmp - "$archive.sha256"
 )
