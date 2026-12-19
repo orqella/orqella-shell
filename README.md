@@ -86,7 +86,7 @@ Session bootstrap, JSON requests, module context, private channels and the modul
 Shell Kit 0.1.5. `kit.lock.json` pins its bytes. This branch tracks the
 local candidate; release CI must match the officially signed distribution.
 To upgrade, verify the
-official minisign signature on the kit's `.sha256` file using the pinned
+official Minisign 2 SLH-DSA signature on the kit's `.sha256` file using the pinned
 Orqella update public key, then compare the exact versioned filename and
 archive SHA-256 [before extraction](https://github.com/orqella/orqella/blob/main/shell-kit/README.md#verify-a-release).
 Copy `kit.js`,

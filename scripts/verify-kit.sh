@@ -3,6 +3,7 @@
 set -euo pipefail
 downloads=$(realpath "$1")
 key=$(realpath "$2")
+[[ $(sed -n '2p' "$key") =~ ^U0[wxyz][A-Za-z0-9+/]{53}$ ]] || { echo "expected a Minisign 2 SLH-DSA key" >&2; exit 1; }
 destination=$3
 cd "$(dirname "$0")/.."
 version=$(node -p 'require("./kit.lock.json").version')
