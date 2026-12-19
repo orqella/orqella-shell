@@ -84,7 +84,19 @@
       }
       return { modules, layout: cleanLayout(machine.layout, seen) };
     });
-    return { format: FORMAT, version: 1, machines, layout: cleanLayout(value.layout, ids) };
+    const recipe = { format: FORMAT, version: 1, machines, layout: cleanLayout(value.layout, ids) };
+    // Numeric indices into the flattened anonymous module list preserve
+    // interleaving without serializing a machine ID or display name.
+    if (value.order !== undefined) {
+      recipe.order = {};
+      for (const profile of ["desktop", "mobile"]) {
+        const order = value.order?.[profile];
+        if (!Array.isArray(order) || order.length > count || new Set(order).size !== order.length ||
+            order.some(i => !Number.isInteger(i) || i < 0 || i >= count)) throw new Error("Invalid recipe card order.");
+        recipe.order[profile] = order.slice();
+      }
+    }
+    return recipe;
   }
 
   function cardKey(node, id) {
@@ -109,18 +121,19 @@
 
   function exportRecipe(dashboard, inventories) {
     const machines = [];
-    const fallback = new Map(), selected = new Set();
+    const fallback = new Map(), selected = new Set(), indices = new Map();
     for (const [node, inventory] of inventories) {
       const modules = inventory.filter((module) => {
         if (!module.has_overview || !module.enabled) return false;
         const visible = dashboard.visible[cardKey(node, module.id)];
         return typeof visible === "boolean" ? visible
-          : dashboard.defaultVisible === true && module.overview_default !== false;
+          : node === "local" && dashboard.defaultVisible === true && module.overview_default !== false;
       });
       if (!modules.length) continue;
       const keys = new Map();
       for (const { id } of modules) {
         const key = cardKey(node, id);
+        indices.set(key, indices.size);
         keys.set(key, id);
         if (!selected.has(id)) fallback.set(key, id);
         selected.add(id);
@@ -129,7 +142,12 @@
     }
     if (!machines.length) throw new Error("This dashboard has no available cards to export.");
     if (machines.length === 1) delete machines[0].layout;
-    return sanitizeRecipe({ format: FORMAT, version: 1, machines, layout: mapLayout(dashboard.layout, fallback) });
+    const result = { format: FORMAT, version: 1, machines, layout: mapLayout(dashboard.layout, fallback) };
+    if (machines.length > 1) {
+      const { profiles } = mapLayout(dashboard.layout, indices);
+      result.order = { desktop: profiles.desktop.order, mobile: profiles.mobile.order };
+    }
+    return sanitizeRecipe(result);
   }
 
   function nodesFor(state) {
@@ -153,8 +171,10 @@
     const { state } = context;
     const picks = Object.keys(dashboard.visible).filter((key) => dashboard.visible[key] === true);
     const nodes = nodesFor(state).filter((node) => node.id === "local"
-      || (dashboard.defaultVisible && node.id === state.node)
       || picks.some((key) => key.startsWith(`${node.id}:`)));
+    if (picks.some(key => key.includes(":") && !nodes.some(node => key.startsWith(`${node.id}:`)))) {
+      throw new Error("Reconnect missing dashboard machines before exporting.");
+    }
     const entries = await Promise.all(nodes.map(async (node) => {
       const modules = await inventoryFor(node, context);
       if (!modules) throw new Error("A dashboard machine is unavailable. Reconnect it and try again.");
@@ -261,6 +281,7 @@
         return;
       }
       const visible = {};
+      const mapped = [];
       const layout = Store.defaultDashboardLayout();
       for (const [index, machine] of recipe.machines.entries()) {
         const node = mappings[index].value;
@@ -281,11 +302,15 @@
             return;
           }
           visible[key] = true;
+          mapped.push(key);
           keys.set(id, key);
         }
         mapLayout(machine.layout || recipe.layout, keys, layout);
       }
       layout.profiles.desktop.columns = desktop.columns;
+      if (recipe.order) for (const profile of ["desktop", "mobile"]) {
+        layout.profiles[profile].order = recipe.order[profile].map(index => mapped[index]);
+      }
       if (Object.values(layout.profiles).some(profile => new Blob([JSON.stringify(profile)]).size > 128 * 1024)) {
         toast("Layout is too large", "Try a smaller recipe.", "bad");
         return;

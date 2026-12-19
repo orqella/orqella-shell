@@ -45,9 +45,9 @@
       if (item.kind === "module") {
         await openModule({ module: item.id, node: item.node, wake: true, path: "/" });
       } else {
-        if (state.node !== item.node && (await selectNode(item.node)) === false) return;
-        if (state.node !== item.node) return;
         if (item.kind === "build") {
+          if (state.node !== item.node && (await selectNode(item.node)) === false) return;
+          if (state.node !== item.node) return;
           selectView("build");
           focusBuild(item);
           return;
@@ -259,7 +259,7 @@
     }
 
     for (const node of nodes) {
-      for (const dashboard of state.dashboards) add("dashboard", node, dashboard.id, dashboard.name);
+      if (node.id === "local") for (const dashboard of state.dashboards) add("dashboard", node, dashboard.id, dashboard.name);
       const snapshot = inventory.get(node.id);
       if (node.online === false) {
         addApps(node, snapshot?.modules || []);
@@ -275,9 +275,10 @@
     void load(readRecent, data => {
       const buildNodes = new Set();
       for (const entry of data) {
-        const { kind, id, node, at } = entry;
-        const token = key(entry);
-        recent.set(token, at);
+        const { kind, id, at } = entry;
+        const node = kind === "dashboard" ? "local" : entry.node;
+        const token = key({ kind, node, id });
+        recent.set(token, Math.max(at, recent.get(token) || 0));
         // A phone may not yet have the desktop's offline app inventory.
         const machine = nodes.find((entry) => entry.id === node);
         if (historyOnly && kind === "build" && machine?.online) buildNodes.add(machine);

@@ -15,8 +15,8 @@
   let moduleKey;
   let clampInt;
   let moduleIconUrl;
-  let moduleFrameSrc;
-  let moduleFrameSandbox;
+  let mountCard;
+  let wakeCard;
   let moduleUsable;
   let renderNav;
   let dashboardIdFromView;
@@ -41,7 +41,7 @@
       state, $, esc, selectModule, saveDashboards, saveSharedDashboards,
       saveSharedDashboardOrder, savePageOrder, savePagePrefs, toast,
       activeDashboard, moduleKey, clampInt, renderNav, dashboardIdFromView, dashboardPageKey, api, refresh,
-      moduleFrameSrc, moduleFrameSandbox, moduleUsable, moduleIconUrl,
+      mountCard, wakeCard, moduleUsable, moduleIconUrl,
       defaultDesktopLayout, overviewProfile,
       resolveOverviewColumns, projectOverviewSpan, saveDashboardLayout,
       loadSharedDashboards,
@@ -78,7 +78,7 @@
   function overviewVisible(module) {
     const preference = state.overviewPrefs[moduleKey(module)];
     if (typeof preference === "boolean") return preference;
-    return activeDashboard()?.defaultVisible === true && module.overview_default !== false;
+    return !module.remote_node && activeDashboard()?.defaultVisible === true && module.overview_default !== false;
   }
 
   function setOverviewVisible(id, visible) {
@@ -94,17 +94,11 @@
     saveDashboardLayout(dashboard.id, overviewCompact() ? "mobile" : "desktop");
   }
 
-  // DOM and gesture IDs are relative to the current inventory. Only persisted
-  // keys cross machine boundaries, including for synthetic drag placements.
-  function layoutKey(id) {
-    return global.OrqellaWorkspace.cardKey(state.node, id);
-  }
-
   function orderedOverviewModules(modules, profile = activeOverviewProfile()) {
     const order = Array.isArray(profile?.order) ? profile.order : [];
     const rank = new Map(order.map((id, index) => [id, index]));
     return modules
-      .map((module, index) => ({ module, index, rank: rank.get(layoutKey(module.id)) ?? Infinity }))
+      .map((module, index) => ({ module, index, rank: rank.get(module.id) ?? Infinity }))
       .sort((a, b) => a.rank - b.rank || a.index - b.index)
       .map((entry) => entry.module);
   }
@@ -112,7 +106,7 @@
   function overviewCardSize(module, profile = activeOverviewProfile(), compact = overviewCompact()) {
     const fallbackHeight = clampInt(module.overview_height, 1, OVERVIEW_MAX_ROWS, 3);
     if (compact) {
-      const stored = profile?.sizes?.[layoutKey(module.id)] || {};
+      const stored = profile?.sizes?.[module.id] || {};
       return {
         full: true,
         width: 1,
@@ -120,7 +114,7 @@
       };
     }
     const columns = profile?.columns || OVERVIEW_DEFAULT_COLUMNS;
-    const stored = profile?.sizes?.[layoutKey(module.id)] || {};
+    const stored = profile?.sizes?.[module.id] || {};
     const storedWidth = stored.width ?? module.overview_width;
     const storedHeight = Object.prototype.hasOwnProperty.call(stored, "height") ? stored.height : module.overview_height;
     const full = storedWidth === 0 || storedWidth === "full";
@@ -140,7 +134,7 @@
 
   function overviewCardPosition(module, profile = activeOverviewProfile(), compact = overviewCompact()) {
     if (compact) return { x: 0, y: 0 };
-    const stored = profile?.positions?.[layoutKey(module.id)];
+    const stored = profile?.positions?.[module.id];
     if (stored && Number.isInteger(stored.x) && Number.isInteger(stored.y) && stored.x >= 0 && stored.y >= 0) {
       return { x: stored.x, y: stored.y };
     }
@@ -148,7 +142,10 @@
   }
 
   function findOverviewSlot(placed, width, height, columns) {
-    for (let y = 0; y < 200; y += 1) {
+    // A free span first becomes available where an existing card ends.
+    // A large board folded to one column can easily exceed 200 rows.
+    const rows = new Set([0, ...placed.map(entry => entry.y + entry.height)]);
+    for (const y of [...rows].sort((a, b) => a - b)) {
       for (let x = 0; x <= columns - width; x += 1) {
         const candidate = { x, y, width, height };
         if (!placed.some((entry) => overviewCellsOverlap(candidate, entry))) {
@@ -173,7 +170,7 @@
       : modules;
     ordered.forEach((module) => {
       const size = overviewCardSize(module, profile, false);
-      const stored = positions[layoutKey(module.id)];
+      const stored = positions[module.id];
       const candidate = stored
         && Number.isInteger(stored.x)
         && Number.isInteger(stored.y)
@@ -187,7 +184,7 @@
         return;
       }
       const slot = findOverviewSlot(placed, size.width, size.height, columns);
-      positions[layoutKey(module.id)] = { ...stored, ...slot };
+      positions[module.id] = { ...stored, ...slot };
       placed.push({ id: module.id, ...slot, width: size.width, height: size.height });
       changed = true;
     });
@@ -222,7 +219,7 @@
 
   function commitOverviewCardSize(self, width, height, renderedColumns) {
     const { id } = self;
-    const key = layoutKey(id);
+    const key = id;
     const compact = overviewCompact();
     const profile = activeOverviewProfile();
     if (compact) {
@@ -233,7 +230,7 @@
     const columns = profile.columns;
     // A vertical resize on a folded grid must not quantize the authored width.
     const authoredWidth = width === self.width && renderedColumns !== columns
-      ? overviewCardSize(state.modules.find((module) => module.id === id), profile, false).width
+      ? overviewCardSize(visibleOverviewModules(profile).find(module => module.id === id), profile, false).width
       : projectOverviewSpan(width, renderedColumns, columns, 1);
     profile.sizes[key] = {
       ...profile.sizes[key],
@@ -251,7 +248,7 @@
     if (input) input.value = columns;
     if (columns === profile.columns) return;
     profile.columns = columns;
-    for (const module of visibleOverviewModules(profile)) delete profile.positions[layoutKey(module.id)];
+    for (const module of visibleOverviewModules(profile)) delete profile.positions[module.id];
     reflowOverview();
   }
 
@@ -269,7 +266,7 @@
     const dashboard = activeDashboard();
     if (!dashboard) return;
     const profile = activeOverviewProfile();
-    const keys = new Set(visibleOverviewModules(profile).map(module => layoutKey(module.id)));
+    const keys = new Set(visibleOverviewModules(profile).map(module => module.id));
     profile.order = profile.order.filter(key => !keys.has(key));
     for (const key of keys) {
       delete profile.sizes[key];
@@ -444,6 +441,10 @@
       cancelGesture = null;
       if (target.hasPointerCapture(pointerId)) target.releasePointerCapture(pointerId);
       finish(commit && active);
+      if (deferredRefresh) {
+        deferredRefresh = false;
+        queueMicrotask(refreshCards);
+      }
     };
     const cancel = () => end(false);
     cancelGesture = cancel;
@@ -510,17 +511,117 @@
     });
   }
 
+  const inventories = new Map();
+  const mounted = new Map();
+  const pending = new Map();
+  const failed = new Set();
+  const stale = new Set();
+  let filter = "";
+  let deferredRefresh = false;
+  let localSeed;
+
+  function refreshCards() {
+    if (state.app || !dashboardIdFromView(state.view) || !global.__orqellaSessionReady) return;
+    if (cancelGesture) deferredRefresh = true;
+    else renderDashboard();
+  }
+
+  // Fetch only referenced machines until the picker opens. Bound parallel
+  // requests and forget outstanding reads when leaving the workspace.
+  function loadInventories() {
+    if (localSeed !== state.localModules) {
+      localSeed = state.localModules;
+      inventories.set("local", localSeed);
+      stale.delete("local");
+      pending.get("local")?.abort();
+      pending.delete("local");
+    }
+    const wanted = new Set(Object.keys(state.overviewPrefs).filter(key =>
+      state.overviewPrefs[key] && key.includes(":")).map(key => key.split(":")[0]));
+    for (const node of state.nodes) {
+      const id = node.id;
+      if (node.access_denied || node.online === false) continue;
+      if ((id !== "local" && !state.overviewEditing && !wanted.has(id)) || (inventories.has(id) && !stale.has(id)) ||
+          pending.has(id) || pending.size >= 4 || failed.has(id)) continue;
+      const request = new AbortController();
+      pending.set(id, request);
+      global.OrqellaApi.target(id).modules(request.signal).then(items => {
+        if (request.signal.aborted) return;
+        inventories.set(id, items);
+        stale.delete(id);
+      }, () => {
+        if (!request.signal.aborted) failed.add(id);
+      }).finally(() => {
+        if (pending.get(id) !== request) return;
+        pending.delete(id);
+        refreshCards();
+      });
+    }
+  }
+
+  function nodesChanged(previous) {
+    const signature = nodes => JSON.stringify(nodes.map(n => [n.id, n.name, n.online, n.access_denied, !!n.wake]));
+    const changed = signature(previous) !== signature(state.nodes);
+    // An explicitly referenced module can be installed or re-enabled
+    // without the machine itself changing online state. Keep the remaining
+    // inventory while revalidating so implicit local cards retain their DOM.
+    for (const card of visibleOverviewModules()) {
+      if (card.module || card.node.missing || card.node.online === false || card.node.access_denied) continue;
+      if (!pending.has(card.node.id)) stale.add(card.node.id);
+    }
+    const retry = failed.size !== 0 || stale.size !== 0;
+    failed.clear();
+    if (changed || retry) refreshCards();
+  }
+
+  function sourceName(node) {
+    return node.name && state.nodes.some(n => n.id !== node.id && n.name === node.name)
+      ? `${node.name} (${node.id})` : node.name || node.id;
+  }
+
+  // Only the grid sees a qualified `id`. Keep the transport module untouched.
+  function cardGroups() {
+    const groups = new Map();
+    for (const node of state.nodes) {
+      const group = { node, cards: new Map() };
+      groups.set(node.id, group);
+      if (node.access_denied || node.online === false) continue;
+      for (const module of inventories.get(node.id) || []) {
+        if (!module.enabled || !module.has_overview || !moduleUsable(module) ||
+            (module.remote_node || "local") !== node.id) continue;
+        const id = moduleKey(module);
+        group.cards.set(id, { id, module, node, name: module.name, shown: overviewVisible(module),
+          overview_height: module.overview_height, overview_width: module.overview_width });
+      }
+    }
+    for (const [id, shown] of Object.entries(state.overviewPrefs)) {
+      if (!shown) continue;
+      const [owner, name] = id.includes(":") ? id.split(":") : ["local", id];
+      if (!groups.has(owner)) groups.set(owner, { node: { id: owner, name: owner, missing: true }, cards: new Map() });
+      const { cards, node } = groups.get(owner);
+      if (cards.has(id)) continue;
+      const reason = node.missing ? "Machine not connected" : node.access_denied ? "Access denied"
+        : node.online === false ? "Machine offline" : pending.has(owner) ? "Connecting…"
+        : failed.has(owner) ? "Inventory unavailable" : "Card unavailable";
+      const previous = mounted.get(id)?.module;
+      cards.set(id, { id, name: previous?.name || name, node, shown: true, reason,
+        overview_width: previous?.overview_width, overview_height: previous?.overview_height });
+    }
+    return [...groups.values()];
+  }
+
   function overviewEditorTools() {
-    const overviewModules = orderedOverviewModules(
-      state.modules.filter((module) => module.has_overview && module.enabled),
-      activeOverviewProfile(),
-    );
-    const cardOptions = overviewModules.length
-      ? `<div class="overview-picker">${overviewModules.map((module) => `<label class="overview-pick"><input type="checkbox" data-overview-toggle="${esc(moduleKey(module))}" ${overviewVisible(module) ? "checked" : ""}><span>${esc(module.name)}</span></label>`).join("")}</div>`
-      : `<span class="small muted">No enabled module defines an overview card.</span>`;
-    return `<div class="overview-editor">
-      <div class="overview-editor-row"><span class="overview-editor-label">Cards</span>${cardOptions}</div>
-    </div>`;
+    const groups = cardGroups().map(({ node, cards }) => {
+      const status = node.access_denied ? "Access denied" : node.online === false ? "Offline"
+        : node.missing ? "Not connected" : failed.has(node.id) ? "Unavailable" : !inventories.has(node.id) ? "Connecting…" : "";
+      const picks = orderedOverviewModules([...cards.values()]).map(card =>
+        `<label class="overview-pick"><input type="checkbox" data-overview-toggle="${esc(card.id)}" ${card.shown ? "checked" : ""}><span>${esc(card.name)}</span></label>`).join("");
+      return `<section class="overview-machine"><b title="${esc(node.id)}">${esc(sourceName(node))}</b>
+        <span class="small muted">${esc(status || (!picks ? "No enabled cards" : ""))}</span>
+        <div class="overview-picker">${picks}</div></section>`;
+    }).join("");
+    return `<div class="overview-editor"><input class="field" type="search" id="overviewFilter" placeholder="Search cards and machines" aria-label="Search cards and machines">
+      <div class="overview-groups">${groups}</div></div>`;
   }
 
   function overviewCardElements(grid) {
@@ -531,8 +632,8 @@
   }
 
   function visibleOverviewModules(profile = activeOverviewProfile()) {
-    return orderedOverviewModules(state.modules.filter((module) =>
-      module.has_overview && module.enabled && moduleUsable(module) && overviewVisible(module)), profile);
+    return orderedOverviewModules(cardGroups().flatMap(group =>
+      [...group.cards.values()].filter(card => card.shown)), profile);
   }
 
   function paintCardSize(card, width, height, compact) {
@@ -604,24 +705,115 @@
 
   const gridViews = new WeakMap();
 
-  function createOverviewCard(grid, module) {
+  function createOverviewCard(grid, item) {
     const card = document.createElement("article");
     card.className = "overview-card";
-    card.dataset.overviewCard = module.id;
-    card.innerHTML = `<div class="overview-card-head"></div>
-      <iframe data-overview-frame="${esc(module.id)}" title="${esc(module.name)} overview" scrolling="no" allow="clipboard-write; fullscreen" allowfullscreen sandbox="${moduleFrameSandbox(module)}"></iframe>`;
-    const frame = card.querySelector("iframe");
-    const nonce = global.OrqellaFrames.setFrameNonce(frame, "overview", module.id);
-    frame.src = moduleFrameSrc(module, "overview", "/", nonce);
-    state.overviewFrames.set(module.id, frame);
+    card.dataset.overviewCard = item.id;
+    card.innerHTML = `<div class="overview-card-head"></div><div class="module-disconnected" role="status" hidden></div>`;
     grid.appendChild(card);
     return card;
+  }
+
+  function retire(id) {
+    const view = mounted.get(id);
+    mounted.delete(id);
+    view?.dispose();
+  }
+
+  function updateTheme(theme) {
+    for (const view of mounted.values()) view.update({ theme });
+  }
+
+  function reconcileCard(card, item) {
+    const { id, module, node } = item;
+    const notice = card.querySelector("[role=status]");
+    function status(text, action, run) {
+      notice.hidden = !text;
+      notice.textContent = text;
+      if (!action) return;
+      const button = document.createElement("button");
+      button.className = "button small-button";
+      button.textContent = action;
+      button.onclick = async () => {
+        button.disabled = true;
+        try { await run(); }
+        catch (error) { toast("Could not open card", error.message, "bad"); }
+        finally { button.disabled = false; }
+      };
+      notice.append(" ", button);
+    }
+    // On transient loss leave the document and its edits attached. The kit
+    // pauses its channels and verifies grants before resuming.
+    if (node.access_denied || node.missing) retire(id);
+    if (mounted.has(id)) return;
+    if (!module) {
+      const wake = node.online === false && !node.access_denied && node.wake;
+      status(item.reason, wake ? "Wake" : null, async () => {
+        if (await wakeCard(node)) refreshCards();
+      });
+      return;
+    }
+    status("");
+    try {
+      const view = mountCard(card, node, module, id, event => {
+        if (!card.isConnected) return;
+        if (event.type === "paused") {
+          status("Connection interrupted. Access paused.", node.wake && "Wake", () => wakeCard(node));
+        } else if (event.type === "resumed" || event.type === "ready") status("");
+        else if (event.type === "timeout" || event.type === "error") {
+          status("Card did not start.", "Retry", () => {
+            if (confirm("Restart this card? Unsaved work will be lost.")) view.navigate("/");
+          });
+        } else if (event.type === "unavailable") {
+          mounted.delete(id);
+          pending.get(node.id)?.abort();
+          pending.delete(node.id);
+          if (event.withdrawal) inventories.delete(node.id);
+          else if (inventories.has(node.id)) {
+            inventories.set(node.id, inventories.get(node.id).filter(item => item.id !== module.id));
+          }
+          if (!event.withdrawal) stale.add(node.id);
+          failed.add(node.id);
+          status(event.withdrawal ? "Machine access ended." : "Card disabled or removed.");
+          queueMicrotask(refreshCards);
+        } else if (event.type === "replaced") {
+          status(`Disconnected · ${event.version} available. Copy any unsaved work.`, "Reopen", async () => {
+            if (!confirm("Reopen this card? Unsaved work will be lost.")) return;
+            const next = await event.review();
+            if (mounted.get(id)?.frame !== view.frame || moduleKey(next) !== id) return;
+            const items = inventories.get(node.id);
+            const index = items?.findIndex(m => m.id === next.id) ?? -1;
+            if (index < 0) throw new Error("Refresh the module list first.");
+            items[index] = next;
+            retire(id);
+            refreshCards();
+          });
+        }
+      });
+      view.frame.dataset.overviewFrame = id;
+      view.frame.scrolling = "no";
+      mounted.set(id, { ...view, module });
+    } catch {
+      status("Card unavailable on this client.");
+    }
+  }
+
+  function clearCards() {
+    for (const id of mounted.keys()) retire(id);
   }
 
   function unmount() {
     cancelGesture?.();
     bindOverviewGridResize(null);
-    global.OrqellaFrames.releaseSurface("overview");
+    clearCards();
+    for (const request of pending.values()) request.abort();
+    pending.clear();
+    inventories.clear();
+    localSeed = undefined;
+    deferredRefresh = false;
+    failed.clear();
+    stale.clear();
+    filter = "";
     state.overviewEditing = false;
   }
 
@@ -632,20 +824,29 @@
     const dashboard = activeDashboard();
     let grid = root.querySelector(".overview-grid");
     const view = gridViews.get(grid);
-    // A fresh inventory or machine can change a module's origin, nonce or
-    // permissions. Only reconcile the same dashboard and inventory in place.
+    const focused = document.activeElement;
+    const focusId = focused?.id;
+    const focusedKey = focused?.dataset.overviewToggle;
+    const pickerScroll = root.querySelector(".overview-groups")?.scrollTop || 0;
+    for (const owner of new Set([...pending.keys(), ...inventories.keys(), ...stale])) {
+      const node = state.nodes.find(n => n.id === owner);
+      if (node && !node.access_denied && node.online !== false) continue;
+      pending.get(owner)?.abort();
+      pending.delete(owner);
+      inventories.delete(owner);
+      stale.delete(owner);
+    }
+    if (dashboard) loadInventories();
     const modules = dashboard ? visibleOverviewModules() : [];
-    const reuse = modules.length > 0 && state.overviewFrames.size > 0 && view?.dashboardId === dashboard.id
-      && view.node === state.node && view.modules === state.modules;
+    const reuse = modules.length > 0 && view?.dashboardId === dashboard.id;
     if (!reuse) {
-      global.OrqellaFrames.releaseSurface("overview");
+      clearCards();
     } else {
       const keep = new Set(modules.map((module) => module.id));
-      for (const [id, frame] of state.overviewFrames) {
+      for (const [id, card] of overviewCardElements(grid)) {
         if (keep.has(id)) continue;
-        global.OrqellaFrames.releaseFrame("overview", id);
-        state.overviewFrames.delete(id);
-        frame.closest("[data-overview-card]")?.remove();
+        retire(id);
+        card.remove();
       }
     }
     if (!dashboard) {
@@ -658,23 +859,23 @@
     const compact = overviewCompact();
     const profile = activeOverviewProfile();
     const dashboardName = dashboard.name || "Dashboard";
-    const overviewModules = state.modules.filter((module) => module.has_overview && module.enabled && moduleUsable(module));
+    const hasOptions = state.nodes.length > 1 || modules.length || cardGroups().some(group => group.cards.size);
     if (editing) ensureOverviewPositions(modules, profile, compact);
     const authoredColumns = state.overviewLayout.profiles.desktop.columns;
     const arrows = compact ? "Up/Down" : "arrow keys";
     const shortcuts = compact ? "ArrowUp ArrowDown" : "ArrowUp ArrowDown ArrowLeft ArrowRight";
     const empty = state.modulesError
       ? `<div class="empty"><h2>Modules unavailable</h2><p>${esc(state.modulesError)}</p></div>`
-      : overviewModules.length
+      : hasOptions
         ? `<div class="empty"><h2>No cards shown</h2><p>Choose cards while editing ${esc(dashboardName)}.</p></div>`
         : `<div class="empty"><h2>No overview cards</h2><p>No enabled module defines an overview card.</p></div>`;
-    const editbar = editing && overviewModules.length
+    const editbar = editing
       ? `<div class="overview-editbar" role="toolbar" aria-label="Edit ${esc(dashboardName)} layout"><span class="overview-edit-hint" id="overviewEditHint">Drag or use ${arrows} on a card grip to move or corner to resize · Drag page tabs or use Shift+Up/Down to reorder · Esc to finish</span><div class="overview-edit-actions"><label class="overview-columns">Columns <input type="number" min="1" max="${OVERVIEW_MAX_COLUMNS}" value="${authoredColumns}" id="overviewEditColumns" aria-label="Dashboard grid columns"></label><button type="button" class="button ghost small-button" id="overviewEditReset">Reset</button><button type="button" class="button small-button" id="overviewEditDone">Done</button></div></div>`
       : "";
-    const editToggle = overviewModules.length && !editing
+    const editToggle = hasOptions && !editing
       ? `<div class="overview-toolbar"><button type="button" class="overview-edit-button" id="overviewEditToggle" aria-label="Edit ${esc(dashboardName)} layout" title="Edit ${esc(dashboardName)} layout">✎ Edit</button></div>`
       : "";
-    const editor = editing && overviewModules.length ? overviewEditorTools() : "";
+    const editor = editing ? overviewEditorTools() : "";
     // Done focuses Edit, then loads shared layouts. Leave that focused button
     // in place when the response only changes the grid.
     const keepToggle = reuse && editToggle && view.editToggle === editToggle;
@@ -686,22 +887,49 @@
       while (grid.nextElementSibling) grid.nextElementSibling.remove();
     }
     if (!keepToggle) root.firstElementChild.insertAdjacentHTML("beforeend", editbar + editor + editToggle);
-    if (grid) gridViews.set(grid, { dashboardId: dashboard.id, node: state.node, modules: state.modules, editing, compact, editToggle });
+    if (grid) gridViews.set(grid, { dashboardId: dashboard.id, editing, compact, editToggle });
     const cards = grid && overviewCardElements(grid);
     modules.forEach((module) => {
-      if (cards.has(module.id) && editing && view.editing && compact === view.compact) return;
       const card = cards.get(module.id) || createOverviewCard(grid, module);
-      const frame = state.overviewFrames.get(module.id);
+      reconcileCard(card, module);
+      const frame = mounted.get(module.id)?.frame;
       card.classList.toggle("is-editing", editing);
-      if (editing) frame.tabIndex = -1;
-      else frame.removeAttribute("tabindex");
+      if (editing && frame) frame.tabIndex = -1;
+      else frame?.removeAttribute("tabindex");
+      if (cards.has(module.id) && editing && view.editing && compact === view.compact && card.contains(focused)) return;
+      const source = sourceName(module.node);
+      const label = `${module.name} · ${source}`;
+      const icon = module.module && moduleIconUrl(module.module);
       card.querySelector(".overview-card-head").innerHTML = `
-        <div class="overview-card-name">${editing ? `<button type="button" class="overview-drag-handle" aria-label="Move ${esc(module.name)}" aria-keyshortcuts="${shortcuts}" aria-describedby="overviewEditHint" title="Drag or use ${arrows} to move">⠿</button>` : ""}<span class="overview-glyph">${moduleIconUrl(module) ? `<img src="${esc(moduleIconUrl(module))}" alt="">` : "◇"}</span><b>${esc(module.name)}</b></div>
-        <div class="overview-card-actions">${editing ? `<span class="overview-size-badge" data-overview-size></span>` : (module.has_page && pageVisible(module) ? `<button class="overview-open" data-open-module="${esc(module.id)}">Open</button>` : "")}</div>`;
+        <div class="overview-card-name" title="${esc(label)} (${esc(module.node.id)})">${editing ? `<button type="button" class="overview-drag-handle" aria-label="Move ${esc(label)}" aria-keyshortcuts="${shortcuts}" aria-describedby="overviewEditHint" title="Drag or use ${arrows} to move">⠿</button>` : ""}<span class="overview-glyph">${icon ? `<img src="${esc(icon)}" alt="">` : "◇"}</span><b>${esc(module.name)}</b><span class="overview-source">${esc(source)}</span></div>
+        <div class="overview-card-actions">${editing ? `<span class="overview-size-badge" data-overview-size></span>` : (module.module?.has_page && pageVisible(module.module) ? `<button class="overview-open" data-open-module="${esc(module.id)}">Open</button>` : "")}</div>`;
+      const open = card.querySelector("[data-open-module]");
+      if (open) open.onclick = () => selectModule(module.module).catch(error => toast("Could not open module", error.message, "bad"));
       card.querySelector("[data-overview-resize]")?.remove();
-      if (editing) card.insertAdjacentHTML("beforeend", `<button type="button" class="overview-resize-handle" data-overview-resize="${esc(module.id)}" aria-label="Resize ${esc(module.name)}" aria-keyshortcuts="${shortcuts}" aria-describedby="overviewEditHint" title="Drag or use ${arrows} to resize">⌟</button>`);
+      if (editing) card.insertAdjacentHTML("beforeend", `<button type="button" class="overview-resize-handle" data-overview-resize="${esc(module.id)}" aria-label="Resize ${esc(label)}" aria-keyshortcuts="${shortcuts}" aria-describedby="overviewEditHint" title="Drag or use ${arrows} to resize">⌟</button>`);
     });
-    root.querySelectorAll("[data-open-module]").forEach((button) => button.onclick = () => selectModule(button.dataset.openModule));
+    if (editing) {
+      const search = $("overviewFilter");
+      search.value = filter;
+      search.oninput = () => {
+        filter = search.value;
+        const query = filter.trim().toLowerCase();
+        for (const group of root.querySelectorAll(".overview-machine")) {
+          const title = group.querySelector("b");
+          const match = `${title.textContent} ${title.title}`.toLowerCase().includes(query);
+          for (const pick of group.querySelectorAll(".overview-pick")) {
+            pick.hidden = !match && !`${pick.textContent} ${pick.firstChild.dataset.overviewToggle}`.toLowerCase().includes(query);
+          }
+          group.hidden = !match && !group.querySelector(".overview-pick:not([hidden])");
+        }
+      };
+      search.oninput();
+      root.querySelector(".overview-groups").scrollTop = pickerScroll;
+      if (focusId === search.id) {
+        search.focus({ preventScroll: true });
+        search.setSelectionRange(focused.selectionStart, focused.selectionEnd);
+      }
+    } else filter = "";
     root.querySelectorAll("[data-overview-toggle]").forEach((input) => input.onchange = () => {
       const id = input.dataset.overviewToggle;
       setOverviewVisible(id, input.checked);
@@ -709,6 +937,8 @@
       const replacement = [...root.querySelectorAll("[data-overview-toggle]")].find((node) => node.dataset.overviewToggle === id);
       replacement?.focus({ preventScroll: true });
     });
+    if (focusedKey) [...root.querySelectorAll("[data-overview-toggle]")].find(input =>
+      input.dataset.overviewToggle === focusedKey)?.focus({ preventScroll: true });
     if (!keepToggle) $("overviewEditToggle")?.addEventListener("click", (event) => {
       setOverviewEditing(true);
       if (!event.detail) root.querySelector(".overview-drag-handle, [data-overview-toggle]")?.focus();
@@ -844,14 +1074,12 @@
 
   function overviewMergeVisibleOrder(visibleIds) {
     const profile = activeOverviewProfile();
-    profile.order = global.OrqellaWorkspace.reorderCards(profile.order, visibleIds.map(layoutKey));
+    profile.order = global.OrqellaWorkspace.reorderCards(profile.order, visibleIds);
   }
 
   function overviewSyncOrderFromPositions() {
     const profile = state.overviewLayout.profiles.desktop;
-    const visible = state.modules
-      .filter((module) => module.has_overview && module.enabled && overviewVisible(module))
-      .slice()
+    const visible = visibleOverviewModules(profile)
       .sort((a, b) => {
         const pa = overviewCardPosition(a, profile, false);
         const pb = overviewCardPosition(b, profile, false);
@@ -957,17 +1185,17 @@
     const authoredColumns = profile.columns;
     const positions = profile.positions || {};
     if (dropPlacement.kind === "swap") {
-      const other = layoutKey(dropPlacement.other.id);
+      const other = dropPlacement.other.id;
       positions[other] = { ...positions[other], ...originalAuthored };
     }
     const size = overviewCardSize(
-      state.modules.find((module) => module.id === id) || { id },
+      visibleOverviewModules(profile).find((module) => module.id === id) || { id },
       profile,
       false,
     );
     const targetX = projectOverviewSpan(dropPlacement.target.x, renderedColumns, authoredColumns, 0);
-    positions[layoutKey(id)] = {
-      ...positions[layoutKey(id)],
+    positions[id] = {
+      ...positions[id],
       x: Math.min(targetX, Math.max(0, authoredColumns - size.width)),
       y: dropPlacement.target.y,
     };
@@ -1037,6 +1265,8 @@
 
   global.OrqellaDashboard = {
     install,
+    nodesChanged,
+    updateTheme,
     unmount,
     renderDashboard,
     bindOverviewEditing,

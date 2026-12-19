@@ -149,20 +149,15 @@ test("search opens a native dialog and wakes the exact recent app once", { skip 
   assert.equal(await page.evaluate(() => requests.some((r) => r.path.includes("/bed/"))), false);
 });
 
-test("dashboard navigation waits for selection and tolerates unavailable peers and history", { skip }, async (t) => {
+test("workspace dashboard navigation is independent of unavailable peers and history", { skip }, async (t) => {
   const page = await setup(t);
   await page.evaluate(() => { window.failHistory = window.failLab = window.cancel = true; });
   await page.keyboard.press("Control+k");
   await page.getByText(/Some results unavailable/).waitFor();
-  await page.getByRole("searchbox").fill("Power Laptop");
-  await page.keyboard.press("Enter");
-  assert.deepEqual(await page.evaluate(() => actions), [["node", "bed"]]);
-  await page.evaluate(() => { window.cancel = false; });
-  await page.keyboard.press("Control+k");
-  await page.getByRole("button", { name: /Power <usage>.*Lab/ }).click();
-  assert.deepEqual(await page.evaluate(() => actions.slice(1)), [["node", "lab"], ["view", "dashboard:energy"]]);
+  await page.getByRole("button", { name: /Power <usage>/ }).click();
+  assert.deepEqual(await page.evaluate(() => actions), [["view", "dashboard:energy"]]);
   assert.deepEqual(await page.evaluate(() => requests.filter((r) => r.method === "POST").map((r) => r.payload)),
-    [{ kind: "dashboard", node: "lab", id: "energy" }]);
+    [{ kind: "dashboard", node: "local", id: "energy" }]);
 });
 
 test("build search focuses the job by ID after grouping; only the job ID is recorded", { skip }, async (t) => {

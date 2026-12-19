@@ -26,7 +26,6 @@
   let defaultDashboardLayout;
   let sendContext;
   let sendSettingsContext;
-  let sendOverviewContext;
   let sendThemeContext;
   let toggleModule;
   let ensureSelectedSettingsModule;
@@ -170,7 +169,7 @@
       saveViewState, renderDashboard, saveSharedDashboards, saveDashboardLayout, syncDashboard, otherDrafts,
       savePageOrder, dashboardIdFromView, selectDashboard,
       selectView, setPageVisible, dashboardPageKey, newDashboardId,
-      defaultDashboardLayout, sendContext, sendSettingsContext, sendOverviewContext, sendThemeContext,
+      defaultDashboardLayout, sendContext, sendSettingsContext, sendThemeContext,
       toggleModule, ensureSelectedSettingsModule,
       nativeDisconnect, nativeKeepScreenOn, nativeBackgroundKeepAlive,
       moduleKey, pageVisible, openPermissions,
@@ -350,11 +349,10 @@
   }
 
   function dashboardCardCount(dashboard) {
-    return state.modules.filter((module) => module.has_overview && module.enabled).filter((module) => {
-      const preference = dashboard.visible[moduleKey(module)];
-      if (typeof preference === "boolean") return preference;
-      return dashboard.defaultVisible === true && module.overview_default !== false;
-    }).length;
+    const explicit = Object.values(dashboard.visible).filter(Boolean).length;
+    return explicit + (dashboard.defaultVisible ? state.localModules.filter(module =>
+      module.has_overview && module.enabled && module.overview_default !== false &&
+      !Object.hasOwn(dashboard.visible, module.id)).length : 0);
   }
 
   function editHomeIcon(button, apply) {
@@ -409,6 +407,7 @@
     for (const id of dashboardRetries.keys()) {
       if (!dashboards.some(item => item.id === id)) dashboardRetries.delete(id);
     }
+    const fleetSync = state.info.platform?.features?.includes("dashboards.sync.fleet");
     const rows = dashboards.map((dashboard) => {
       const count = dashboardCardCount(dashboard);
       const retry = dashboardRetries.get(dashboard.id);
@@ -420,7 +419,8 @@
         ${iconButton(dashboard.id, dashboard.homeIcon)}
         <span class="chip">${count} card${count === 1 ? "" : "s"}</span>
         <button class="button ghost small-button" type="button" data-dashboard-rename="${esc(dashboard.id)}">Rename</button>
-        <button class="button ghost small-button" type="button" data-dashboard-sync="${esc(dashboard.id)}" ${busy ? "disabled" : ""}>${busy ? "Syncing…" : retry ? "Sync all" : "Sync"}</button>
+        ${fleetSync ? `<button class="button ghost small-button" type="button" data-dashboard-sync="${esc(dashboard.id)}" ${busy ? "disabled" : ""}>${busy ? "Syncing…" : retry ? "Sync all" : "Sync"}</button>` : ""}
+        <button class="button ghost small-button" type="button" data-dashboard-template="${esc(dashboard.id)}" ${busy ? "disabled" : ""}>Use local modules</button>
         <button class="button ghost small-button" type="button" data-dashboard-delete="${esc(dashboard.id)}">Delete</button>
       </div>${retry ? `<div class="row wrap spread small muted">
         <span>Not synced: ${esc(failed.join(", "))}</span>
@@ -430,8 +430,8 @@
     panel.innerHTML = `<div class="stack">
       <article class="card">
         <div class="row wrap spread"><h2>Dashboards (${dashboards.length})</h2><span class="small muted">${hubScope()}</span></div>
-        <p class="small muted" style="margin:8px 0 14px">Everyone connected to this hub shares these dashboards. Desktop layouts and phone card order are saved separately. Card counts reflect ${esc(machineName(state.node))}.</p>
-        <p class="small muted">Sync replaces matching dashboards on other machines, including edits saved there while syncing. Retry only sends to failed machines.</p>
+        <p class="small muted" style="margin:8px 0 14px">Everyone on this hub shares these dashboards. Card counts include unavailable machines. Desktop and phone layouts are saved separately.</p>
+        <p class="small muted">${fleetSync ? "Sync keeps each card on its original machine." : "Update this hub to sync machine assignments."} Use local modules sends a template instead, dropping other machines’ cards. Both replace matching dashboards on other machines, including edits saved while syncing. Retry only sends to failed machines.</p>
         <div class="dashboard-settings-list">${rows || `<div class="empty small">No dashboards yet.</div>`}</div>
         <div class="dashboard-settings-create">
           <input class="field" id="newDashboardName" maxlength="60" aria-label="New dashboard name" placeholder="New dashboard name" autocomplete="off">
@@ -486,8 +486,8 @@
       if (dashboardIdFromView(state.view) === dashboard.id) renderDashboard();
       renderSettingsDashboards();
     });
-    panel.querySelectorAll("[data-dashboard-sync], [data-dashboard-retry]").forEach((button) => button.onclick = async () => {
-      const id = button.dataset.dashboardSync ?? button.dataset.dashboardRetry;
+    panel.querySelectorAll("[data-dashboard-sync], [data-dashboard-template], [data-dashboard-retry]").forEach((button) => button.onclick = async () => {
+      const id = button.dataset.dashboardSync ?? button.dataset.dashboardTemplate ?? button.dataset.dashboardRetry;
       const previous = button.hasAttribute("data-dashboard-retry") ? dashboardRetries.get(id) : null;
       if (button.hasAttribute("data-dashboard-retry") && !previous) return;
       const dashboard = state.dashboards.find((entry) => entry.id === id);
@@ -496,7 +496,7 @@
       button.disabled = true;
       button.textContent = "Syncing…";
       try {
-        const result = await syncDashboard(id, previous);
+        const result = await syncDashboard(id, previous, button.hasAttribute("data-dashboard-template"));
         dashboardRetries.delete(id);
         const peers = Array.isArray(result?.peers) ? result.peers : [];
         const synced = peers.filter((peer) => peer?.ok === true);
@@ -1967,7 +1967,6 @@
         original = response.module;
         displayed = snapshot();
         if (state.module === module.id) sendContext();
-        sendOverviewContext(module.id);
         sendSettingsContext(module.id);
         status.textContent = response.sidecar_error || "Saved";
         toast(response.sidecar_error ? "Settings saved · needs attention" : "Settings saved",

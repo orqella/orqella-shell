@@ -2494,8 +2494,9 @@ test("Dashboards settings syncs a dashboard to every machine and reports omitted
     });
     await page.click("[data-view='settings']");
     await page.click("[data-settings-tab='dashboards']");
-    const button = page.locator("[data-dashboard-sync='dashboard-home']");
-    assert.equal(await button.textContent(), "Sync");
+    assert.equal(await page.locator("[data-dashboard-sync='dashboard-home']").count(), 0);
+    const button = page.locator("[data-dashboard-template='dashboard-home']");
+    assert.equal(await button.textContent(), "Use local modules");
     await button.click();
     await page.locator("#toasts", { hasText: "Synced to 1 of 2 machines" }).waitFor();
     assert.equal(request.method, "POST");
@@ -2505,13 +2506,13 @@ test("Dashboards settings syncs a dashboard to every machine and reports omitted
     assert.match(toasts, /Studio: Machine is offline/);
     assert.match(toasts, /omitted missing modules: second/);
     assert.equal(await button.isEnabled(), true);
-    assert.equal(await button.textContent(), "Sync all");
+    assert.equal(await button.textContent(), "Use local modules");
     await page.getByText("Not synced: Studio").waitFor();
     await page.getByText("Retry failed machines").click();
     await page.locator("[data-dashboard-retry=dashboard-home]").waitFor({ state: "detached" });
     assert.deepEqual(retries, [{ revision: 1, retry }]);
     assert.equal(broadcasts, 1);
-    assert.equal(await button.textContent(), "Sync");
+    assert.equal(await button.textContent(), "Use local modules");
     await button.click();
     await page.getByText("Retry failed machines").waitFor();
     await page.fill("[data-dashboard-name=dashboard-home]", "Edited");
@@ -2890,11 +2891,12 @@ test("a peer resize keeps local and unknown cards intact and opening does not wr
   const desktop = {
     order: ["demo", "absent", "peer:demo"], columns: 4,
     sizes: { demo: { height: 8 }, absent: { height: 7 }, "peer:demo": { height: 3, extra: 1 } },
-    positions: { demo: { x: 1, y: 3 }, absent: { x: 0, y: 9 } },
+    positions: { demo: { x: 1, y: 5 }, absent: { x: 0, y: 9 } },
     extension: { keep: true },
   };
   await withPage(async (page, errors) => {
-    const grip = page.locator("[data-overview-resize=demo]");
+    const grip = page.locator("[data-overview-resize='peer:demo']");
+    await page.waitForSelector("[data-overview-frame='peer:demo']");
     await page.waitForSelector("[data-overview-card=demo]");
     const read = () => page.evaluate(async () => (await fetch("/api/v1/dashboards")).json());
     assert.equal((await read()).revision, 1);

@@ -272,6 +272,9 @@ a { color: inherit; }
 }
 .module-host:has(.module-disconnected):not([hidden]) { display: flex; flex-direction: column; }
 .module-host .module-disconnected + iframe { min-height: 0; flex: 1; }
+.module-host:has(#cardReturn:not([hidden])):not([hidden]) { display: flex; flex-direction: column; }
+.module-host:has(#cardReturn:not([hidden])) iframe { min-height: 0; flex: 1; }
+#cardReturn { align-self: flex-start; margin: 5px 10px; }
 #moduleLoading {
   position: absolute;
   inset: 12px 12px auto auto;
@@ -528,6 +531,7 @@ label.form-label { display: block; color: var(--muted); font-size: 11px; margin-
 .dashboard-settings-list { display: flex; flex-direction: column; gap: 8px; }
 .dashboard-settings-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding: 8px 9px;
@@ -861,7 +865,11 @@ label.form-label { display: block; color: var(--muted); font-size: 11px; margin-
   border-radius: 9px;
   background: var(--panel-2);
 }
-.overview-editor-row { display: flex; align-items: flex-start; gap: 10px; flex-wrap: wrap; }
+.overview-groups { max-height: 32vh; overflow: auto; display: grid; gap: 12px; }
+.overview-machine { font-size: 12px; overflow-wrap: anywhere; }
+.overview-machine .overview-picker { margin-top: 5px; }
+.overview-source { font-size: 11px; color: var(--muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.overview-machine[hidden], .overview-pick[hidden], .overview-card [role=status][hidden] { display: none; }
 .overview-editor-label {
   flex: 0 0 auto;
   min-width: 42px;

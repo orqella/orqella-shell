@@ -86,7 +86,6 @@
     pageOrder: [],
     overviewLayout: defaultDashboardLayout(),
     overviewEditing: false,
-    overviewFrames: new Map(),
     settingsFrames: new Map(),
     readyFrames: new Set(),
     framePorts: new Map(),
@@ -251,7 +250,6 @@
     configureModuleFrame,
     handleModuleTransport,
     sendContext,
-    sendOverviewContext,
     sendSettingsContext,
     sendThemeContext,
     openApp,
@@ -263,10 +261,11 @@
   const Dashboard = window.OrqellaDashboard;
   const moduleIconUrl = module => surfaceHost.moduleIconUrl(module);
   Dashboard.install({
-    state, $, esc, selectModule: chooseModule, saveDashboards, saveSharedDashboards,
+    state, $, esc, selectModule: openCard, saveDashboards, saveSharedDashboards,
+    mountCard, wakeCard: node => wakeAndSelect(node, { deferSelection: true }),
     saveSharedDashboardOrder, savePageOrder, savePagePrefs, toast,
     activeDashboard, moduleKey, clampInt, renderNav, dashboardIdFromView, dashboardPageKey, api, refresh,
-    moduleFrameSrc, moduleFrameSandbox, moduleUsable, moduleIconUrl,
+    moduleUsable, moduleIconUrl,
     defaultDesktopLayout, defaultMobileLayout, overviewProfile,
     resolveOverviewColumns, projectOverviewSpan, saveDashboardLayout,
     loadSharedDashboards,
@@ -293,7 +292,7 @@
     saveViewState, renderDashboard, saveSharedDashboards, saveDashboardLayout, syncDashboard, otherDrafts,
     savePageOrder, dashboardIdFromView, selectDashboard,
     selectView, setPageVisible, dashboardPageKey, newDashboardId,
-    defaultDashboardLayout, sendContext, sendSettingsContext, sendOverviewContext, sendThemeContext,
+    defaultDashboardLayout, sendContext, sendSettingsContext, sendThemeContext,
     toggleModule, ensureSelectedSettingsModule,
     nativeDisconnect, nativeKeepScreenOn, nativeBackgroundKeepAlive,
     moduleKey, pageVisible, openPermissions,
@@ -545,6 +544,11 @@
       returnLauncher: null, peerEnded: { name, reason },
     });
     Store.storage().setItem("orqella.node", "local");
+    if (!state.app && dashboardIdFromView(state.view)) {
+      render();
+      saveViewState();
+      return;
+    }
     selectView("peer-ended");
   }
 
@@ -565,6 +569,7 @@
       } else if (state.view === "home" && !state.app) {
         Ecosystem.nodesChanged(previous);
       }
+      if (!state.app && dashboardIdFromView(state.view)) Dashboard.nodesChanged(previous);
     } catch {
       // A transient failure is not evidence the selected machine went offline.
     } finally {
@@ -916,6 +921,7 @@
 
   function selectView(view, settingsTab = "general") {
     cancelSwitch();
+    $("cardReturn").hidden = true;
     microphone?.cancelAll();
     const dashboardId = dashboardIdFromView(view);
     if (dashboardId) {
@@ -923,7 +929,7 @@
         view = "home";
       } else {
         activateDashboard(dashboardId);
-        window.OrqellaSearch.record("dashboard", dashboardId, state.node);
+        window.OrqellaSearch.record("dashboard", dashboardId, "local");
       }
     }
     state.view = view;
@@ -973,6 +979,7 @@
       toast("Invalid module path", "The module link is not a safe in-module path.", "bad");
       return false;
     }
+    $("cardReturn").hidden = true;
     state.module = id;
     state.modulePath = path;
     window.OrqellaSearch.record("module", id, state.node);
@@ -1089,8 +1096,9 @@
     const owner = state.node;
     const key = frameKey(surface, id);
     const channel = state.framePorts.get(key);
-    const current = () => !signal.aborted && state.node === owner && !pendingSwitch &&
-      channel && state.framePorts.get(key) === channel && frameNonceMatches(frame, surface, id, nonce);
+    const current = () => !signal.aborted && !pendingSwitch && (surface === "overview"
+      ? frame.isConnected && frame.closest("[data-overview-card]")?.dataset.overviewCard === id
+      : state.node === owner && channel && state.framePorts.get(key) === channel && frameNonceMatches(frame, surface, id, nonce));
     const machine = state.nodes.find(entry => entry.id === node);
     if (!machine) throw new Error("Unknown machine.");
     if (generation !== pickerGeneration || !current()) return { cancelled: true };
@@ -1242,6 +1250,38 @@
     } });
   }
 
+  function openCard(module, path = "", signal) {
+    return openCardPage({ node: module.remote_node || "local", module: module.id, path }, signal);
+  }
+
+  async function openCardPage(link, signal) {
+    const dashboard = dashboardIdFromView(state.view);
+    const scroll = $("coreView").scrollTop;
+    const result = await openModuleOnNode(link, signal);
+    if (dashboard && result.ok) {
+      const back = $("cardReturn");
+      back.hidden = false;
+      back.textContent = `‹ ${state.dashboards.find(item => item.id === dashboard)?.name || "Dashboard"}`;
+      back.onclick = () => {
+        selectDashboard(dashboard);
+        $("coreView").scrollTop = scroll;
+      };
+    }
+    return result;
+  }
+
+  // The kit owns the nonce, grant lease, broker and permission monitor for
+  // each overview. Never dispatch these frames through the selected page.
+  function mountCard(container, node, module, id, onEvent) {
+    const target = { surface: "overview", id };
+    const view = window.OrqellaApi.mountCard(surfaceHost, container, {
+      node, module, microphone, theme: Frames.currentTheme(), onEvent,
+      handlers: frameHandlers(target, module, () => target.frame?.isConnected, surfaceHost.createDownload()),
+    });
+    target.frame = view.frame;
+    return view;
+  }
+
   async function handleFrameRequest(target, message, signal) {
     if (message.type !== "orqella:request") return;
     if (!frameNonceMatches(target.frame, target.surface, target.id, message.nonce)
@@ -1255,10 +1295,16 @@
     const download = message.method === "download.prepare" && surfaceHost.createDownload();
     return surfaceHost.dispatchModuleRequest({
       target: window.OrqellaApi.target(owner), module, request: message, signal, microphone,
-      handlers: {
-        "system.pick_directory": (params, { signal }) => directoryPicker(target, message.nonce, params, generation, signal),
-        "module.open": params => openModulePath(target.id, params),
-        "modules.open": (params, { signal }) => openModuleOnNode(params, signal),
+      handlers: frameHandlers(target, module, current, download, message.nonce, generation),
+    });
+  }
+
+  function frameHandlers(target, module, current, download, nonce, generation) {
+    const card = target.surface === "overview";
+    return {
+        "system.pick_directory": (params, { signal }) => directoryPicker(target, nonce, params, generation ?? ++pickerGeneration, signal),
+        "module.open": (params, { signal }) => card ? openCard(module, params.path, signal) : openModulePath(target.id, params),
+        "modules.open": (params, { signal }) => card ? openCardPage(params, signal) : openModuleOnNode(params, signal),
         "modules.wake": ({ node, start }, { signal }) => {
           const destination = state.nodes.find(item => item.id === node);
           if (!destination?.wake) throw new Error("Select the destination machine manually.");
@@ -1276,12 +1322,13 @@
           const view = state.view;
           return openApp(result, {
             caller: signal,
-            retry: () => module.has_page ? chooseModule(module.id) : selectView(view),
+            retry: () => card || !module.has_page ? selectView(view) : chooseModule(module.id),
           });
         },
-        "hook.open": (payload, { signal }) => current() && openConversationPayload(payload, signal, target.frame),
-      },
-    });
+        "hook.open": (payload, { signal }) => current() && (card && payload.module
+          ? openCardPage({ ...payload, node: payload.node || module.remote_node || "local" }, signal)
+          : openConversationPayload(payload, signal, target.frame)),
+    };
   }
 
   state.frameMessage = (frame, surface, id, message, signal) =>
@@ -1355,8 +1402,7 @@
         state.framePorts?.delete(key);
       }
       state.readyFrames.add(key);
-      if (target.surface === "overview") sendOverviewContext(target.id);
-      else if (target.surface === "settings") sendSettingsContext(target.id);
+      if (target.surface === "settings") sendSettingsContext(target.id);
       else sendContext();
     }
   });
@@ -1386,6 +1432,11 @@
     if (preserveModule) {
       const match = state.modules.find(module => module.id === previousModule.id && module.enabled && module.has_page);
       if (match) return selectModule(match.id);
+    }
+    if (!state.app && dashboardIdFromView(state.view)) {
+      render();
+      saveViewState();
+      return true;
     }
     selectView(preserveBuild ? "build" : "home");
     return true;

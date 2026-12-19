@@ -78,7 +78,7 @@
   function releaseFrame(surface, id) {
     const key = frameKey(surface, id);
     const frame = surface === "page" ? $("moduleFrame")
-      : (surface === "overview" ? state.overviewFrames : state.settingsFrames).get(id);
+      : state.settingsFrames.get(id);
     frameOrigins.delete(frame?.dataset.frameNonce);
     const binding = bindings.get(key);
     binding?.stop();
@@ -192,7 +192,7 @@
   // Detaching an iframe alone does not close the shell's end of its ports,
   // in-flight broker requests, or WebSockets. Release them before replacing DOM.
   function releaseSurface(surface) {
-    const frames = surface === "overview" ? state.overviewFrames : state.settingsFrames;
+    const frames = state.settingsFrames;
     for (const id of frames.keys()) releaseFrame(surface, id);
     frames.clear();
   }
@@ -293,7 +293,7 @@
     if (!nonce || !frame?.isConnected || frame.dataset.frameNonce !== nonce) return false;
     if (bindings.get(frameKey(surface, id))?.current === null) return false;
     if (surface === "page") return frame === $("moduleFrame") && frame.dataset.frameId === id;
-    return (surface === "overview" ? state.overviewFrames : state.settingsFrames).get(id) === frame;
+    return surface === "settings" && state.settingsFrames.get(id) === frame;
   }
 
   function moduleContext(id, surface) {
@@ -302,12 +302,15 @@
     const target = module.remote_node || "local";
     const node = state.nodes.find(entry => entry.id === target);
     if (!node) return null;
+    const client = window.OrqellaClient?.client || "browser";
+    return host.moduleContext({ module, node, surface, client, theme: currentTheme(), isolated: Boolean(moduleOriginFor(module)) });
+  }
+
+  function currentTheme() {
     const selectedTheme = state.info?.themes?.find((theme) => theme.id === state.info?.config?.theme)
       || state.info?.themes?.[0]
       || { id: "nocturne", color_scheme: "dark" };
-    const client = window.OrqellaClient?.client || "browser";
-    const theme = { ...selectedTheme, stamp: state.info?.theme_stamp };
-    return host.moduleContext({ module, node, surface, client, theme, isolated: Boolean(moduleOriginFor(module)) });
+    return { ...selectedTheme, stamp: state.info?.theme_stamp };
   }
 
   function sendContextTo(frame, id, surface) {
@@ -352,12 +355,6 @@
     sendContextTo(frame, state.module, "page");
   }
 
-  function sendOverviewContext(id) {
-    const frame = state.overviewFrames.get(id);
-    if (!frame) return;
-    sendContextTo(frame, id, "overview");
-  }
-
   function sendSettingsContext(id) {
     const frame = state.settingsFrames.get(id);
     if (!frame) return;
@@ -366,7 +363,7 @@
 
   function sendThemeContext() {
     if (state.module) sendContextTo($("moduleFrame"), state.module, "page");
-    for (const [id, frame] of state.overviewFrames) sendContextTo(frame, id, "overview");
+    global.OrqellaDashboard.updateTheme(currentTheme());
     for (const [id, frame] of state.settingsFrames) sendContextTo(frame, id, "settings");
   }
 
@@ -449,13 +446,12 @@
 
   function retireSession() {
     if (!state) return;
+    global.OrqellaDashboard.unmount();
     unloadAppFrame();
     unloadModuleFrame();
-    for (const [surface, frames] of [["overview", state.overviewFrames], ["settings", state.settingsFrames]]) {
-      const mounted = [...frames.values()];
-      releaseSurface(surface);
-      for (const frame of mounted) frame.remove();
-    }
+    const mounted = [...state.settingsFrames.values()];
+    releaseSurface("settings");
+    for (const frame of mounted) frame.remove();
   }
 
   async function openApp(payload, { retry, caller } = {}) {
@@ -539,11 +535,6 @@
         frame: $("moduleFrame"),
       };
     }
-    for (const [id, frame] of state.overviewFrames) {
-      if (frame.contentWindow === source) {
-        return { id, surface: "overview", nonce: frame.dataset.frameNonce || "", frame };
-      }
-    }
     for (const [id, frame] of state.settingsFrames) {
       if (frame.contentWindow === source) {
         return { id, surface: "settings", nonce: frame.dataset.frameNonce || "", frame };
@@ -561,7 +552,7 @@
     frameNonceMatches,
     moduleFrameSrc,
     moduleFrameSandbox,
-    moduleUsable,
+    moduleUsable, currentTheme,
     cleanModuleInnerPath,
     moduleMessageAllowed,
     configureModuleFrame,
@@ -573,7 +564,6 @@
     moduleContext,
     sendContextTo,
     sendContext,
-    sendOverviewContext,
     sendSettingsContext,
     sendThemeContext,
     openApp,

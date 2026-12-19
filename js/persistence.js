@@ -560,7 +560,7 @@
       return !!(draft || dashboardsPushInFlight || layoutPushRunning || pendingLayoutPushes.size || dirtyProfiles.size);
     }
 
-    async function syncDashboard(id, previous) {
+    async function syncDashboard(id, previous, template = false) {
       if (!state.info.platform?.features?.includes("dashboards.sync.checked")) {
         throw new Error("Update this hub before syncing dashboards.");
       }
@@ -577,6 +577,21 @@
         throw new Error("Dashboard changed. Refresh and review before syncing.");
       }
       const hub = { describe: () => state.info, request: global.OrqellaApi.request };
+      if (!previous && !template) {
+        if (!state.info.platform.features.includes("dashboards.sync.fleet")) {
+          throw new Error("Update this hub to sync machine assignments.");
+        }
+        // The pinned kit predates fleet sync. Use the separate route so
+        // an older hub can never silently project a fleet into a template.
+        const result = await hub.request(`/api/v1/dashboards/${encodeURIComponent(id)}/sync/fleet`, {
+          method: "POST", body: { revision: latest.revision }, timeoutMs: 60000,
+        });
+        if (result?.local?.ok !== true || result.revision !== latest.revision || !Array.isArray(result.peers)
+          || result.peers.some(peer => typeof peer?.id !== "string" || typeof peer.ok !== "boolean")) {
+          throw new Error("Unconfirmed sync. Check destination machines.");
+        }
+        return result;
+      }
       return previous
         ? global.OrqellaWorkspace.retryDashboardSync(hub, id, previous)
         : global.OrqellaWorkspace.syncDashboard(hub, latest, id);

@@ -38,11 +38,23 @@ to conversations, files or other pages inside it. After a reload choose
 
 ## Dashboards
 
-Edit a dashboard from the dashboard toolbar to choose cards and arrange desktop
-and mobile layouts. **Settings → Dashboards** creates, renames, deletes,
-exports and imports dashboards. **Sync** pushes one dashboard's card selection
-and both layout profiles to every paired or discovered machine best-effort;
-each machine keeps only modules it has installed.
+Choose **Edit** to search for cards by machine or module. Add a module once
+per machine and arrange each copy independently. Switching machines changes
+the module pages and settings, not the board. A disconnected card keeps its
+place. Use **Wake** when offered. **Open** goes to that card's own machine.
+
+**Settings → Dashboards** creates, renames, deletes, exports and imports
+dashboards. **Sync** sends a snapshot with the original machine assignments
+and both layout profiles. Every destination needs its own access to the
+sources; missing cards remain in place. Update older hubs to use this mode.
+**Use local modules** instead sends a template that keeps only installed
+local copies, preferring any destination-specific layout. Both replace
+matching dashboards. Review failures before retrying. Neither copies module
+data or permissions. Portable recipes ask you to map anonymous machine slots.
+
+Home Screen dashboards only include reviewed cards. Remote cards there
+require a verified Tailscale fleet route; paired-only cards can still run in
+the normal dashboard.
 If another device rearranged your dashboard list while you were offline,
 the hub's order stays in place. **Compare orders** previews the change.
 Choose **Apply my order** to move the surviving dashboards, or **Dismiss**

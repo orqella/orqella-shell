@@ -48,6 +48,7 @@ test("recipe export names no machines and projects only visible module releases 
   const { machines, ...rest } = recipe;
   assert.deepEqual({ ...rest, machines: machines.map(({ modules }) => ({ modules })) }, {
     format: "orqella.dashboard-recipe", version: 1,
+    order: { desktop: [2, 0, 1], mobile: [0, 2] },
     machines: [
       { modules: [{ id: "cpu", version: "1.2.3" }] },
       { modules: [{ id: "cpu", version: "2.0.0-rc.1" }, { id: "disk", version: "1.0.0" }] },
@@ -178,7 +179,7 @@ test("JSON download, preview, machine mapping and ordered hub-only saves", {
     id, name: "My imported grid", defaultVisible: false,
     layout: { profiles: {
       desktop: {
-        columns: 6, order: ["cpu", "target:disk", "target:cpu"], fullWidth: [],
+        columns: 6, order: ["target:disk", "cpu", "target:cpu"], fullWidth: [],
         sizes: { cpu: { width: 0, height: 3 } },
         positions: { "target:disk": { x: 1, y: 3 }, "target:cpu": { x: 2, y: 1 } },
       },

@@ -251,7 +251,7 @@
             name: typeof dashboard.name === "string" && dashboard.name.trim()
               ? Array.from(dashboard.name.trim()).slice(0, 60).join("")
               : `Dashboard ${index + 1}`,
-            defaultVisible: dashboard.id === DEFAULT_DASHBOARD_ID,
+            defaultVisible: dashboard.id === DEFAULT_DASHBOARD_ID && dashboard.fixedCards !== true,
             layout: normalizeDashboardLayout(dashboard.layout),
             visible: normalizeDashboardVisible(dashboard.visible),
           }];
@@ -311,7 +311,7 @@
         ...entry,
         id: entry.id,
         name,
-        defaultVisible: entry.id === DEFAULT_DASHBOARD_ID,
+        defaultVisible: entry.id === DEFAULT_DASHBOARD_ID && entry.fixedCards !== true,
         layout: normalizeDashboardLayout(localById.get(entry.id)?.layout),
         visible: normalizeDashboardVisible(entry.visible),
       });
