@@ -226,11 +226,11 @@ after standalone verification. The packager sets gzip level 9 explicitly.
 Use `bash tests/release.sh` to check that different host compression defaults
 produce identical archives and to exercise rejection paths with disposable keys.
 
-When dispatching an existing tag from a newer workflow, run that workflow
-revision's `scripts/check-candidate.sh` from the tagged shell directory.
-Only the test harness and fixture commit come from the workflow revision.
-The Connect source revision, core, SDK, kit, tests, packager and product
-revision come from the tag.
+The `dashboard-signing` environment requires review and accepts only
+`shell-v*` tags. Store `MINISIGN_SECRET_KEY` and `MINISIGN_PASSWORD` there.
+For a manual release rerun, select the same tag as both the workflow ref
+and the input. The signing job verifies that the tested commit matches
+that workflow revision. Rehearse newer test harnesses locally.
 
 ## License
 

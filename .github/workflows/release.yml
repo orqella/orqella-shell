@@ -20,15 +20,22 @@ jobs:
       tag: ${{ inputs.tag || github.ref_name }}
   release:
     needs: candidate
+    environment: dashboard-signing
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     env:
       TAG: ${{ inputs.tag || github.ref_name }}
     steps:
+      - name: Require the reviewed tag and tested commit
+        env:
+          COMMIT: ${{ needs.candidate.outputs.commit }}
+        run: |
+          test "$GITHUB_REF" = "refs/tags/$TAG"
+          test "$GITHUB_SHA" = "$COMMIT"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -130,7 +137,7 @@ jobs:
           else
             if ! output=$(minisign -S -s "$key" -m "$manifest" -x "$manifest.minisig" -t "$comment" 2>&1); then
               printf '%s\n' "$output" >&2
-              echo "If this signing key is password-protected, add a MINISIGN_PASSWORD repository secret." >&2
+              echo "Check MINISIGN_PASSWORD in the dashboard-signing environment." >&2
               exit 1
             fi
           fi
