@@ -83,7 +83,7 @@ fallback) and can additionally install signed shell bundles at runtime, so UI
 changes ship without rebuilding the daemon.
 
 Session bootstrap, JSON requests, module context, private channels and the module broker use
-Shell Kit 0.1.6. `kit.lock.json` pins its bytes. This branch tracks the
+Shell Kit 0.1.7. `kit.lock.json` pins its bytes. This branch tracks the
 local candidate; release CI must match the officially signed distribution.
 To upgrade, verify the
 official Minisign 2 SLH-DSA signature on the kit's `.sha256` file using the pinned
