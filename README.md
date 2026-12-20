@@ -10,6 +10,15 @@ Choose **Feed**, **Files** or **System** to find a first app in the catalog,
 or continue to **Home**. Coding agents and remote access are optional.
 You don't need to clone this repository.
 
+## Open in Focus
+
+On a module page, **Open in Focus** opens that machine's module entry
+without the dashboard navigation. The action appears on compatible hubs
+with one approved [Orqella Focus](https://github.com/orqella/orqella-focus)
+installation available to this client. Save edits first. Private paths and
+app sign-ins are not transferred. The shortcut lasts for one visit; choose
+**Use on this client** in **Shells and recovery** for a lasting change.
+
 ## Home
 
 Select the Orqella logo to return to **Home**. **Pinned** shows a card for

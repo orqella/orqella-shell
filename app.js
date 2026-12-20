@@ -7,7 +7,7 @@
   }[c]));
   // Must match package.json. The daemon refuses bundles outside its API range;
   // this is the shell's own half of the same contract.
-  const SHELL_VERSION = "0.8.4";
+  const SHELL_VERSION = "0.8.5";
   const SHELL_API_MIN = "1.1";
   const SHELL_API_MAX = "1.1";
 
@@ -426,6 +426,7 @@
       });
       window.dispatchEvent(new Event("orqella:shell-ready"));
       watchDashboard(state.info, pendingSaves);
+      if (state.info.platform?.features?.includes("shell.focus")) void discoverFocus();
       void watchTheme().catch(error => toast("Theme refresh unavailable", error.message, "bad"));
     } catch (error) {
       showStartupError("Could not open the dashboard", error.message);
@@ -668,6 +669,7 @@
       return navItem(`data-mobile-module="${esc(module.id)}" data-page-key="${esc(entry.key)}" title="${esc(module.name)}"`, glyph, module.name, active, pageDragHandle(entry.key));
     }).join("");
     const utility = [
+      ...(canFocus() ? [["focus", "◎", "Open in Focus", false]] : []),
       ...(canAddPage() ? [["home-screen", "⊞", "Add to Home Screen", false]] : []),
       ...(state.module && !state.app ? [["edit-current", "✎", `Edit ${currentModule()?.name || "module"} with AI`, false]] : []),
       ["search", "⌕", "Search", false],
@@ -686,6 +688,7 @@
         button.onclick = () => {
           setMobileMenu(false);
           if (button.dataset.mobileView === "search") return $("searchButton").click();
+          if (button.dataset.mobileView === "focus") return openFocus();
           if (button.dataset.mobileView === "home-screen") return addPage();
           if (button.dataset.mobileView === "edit-current") return Build.edit(state.module);
           selectView(button.dataset.mobileView);
@@ -785,6 +788,37 @@
 
   let navSignature = "";
 
+  let focusInstalled = false;
+  async function discoverFocus() {
+    try {
+      const registry = await read("/api/v1/shell/products");
+      const client = window.OrqellaClient || { client: "browser" };
+      if (registry.hub !== state.info.config.machine_id || !window.__orqellaSessionReady) return;
+      focusInstalled = registry.products.filter(item => {
+        const release = item.releases[0];
+        return !item.revoked && (registry.overrides || item.key === registry.default) &&
+          release?.approved && release.compatible && release.product.id === "io.orqella.focus" &&
+          release.product.clients.includes(client.client) &&
+          (!client.sharedOrigin || release.connect_attested);
+      }).length === 1;
+      if (focusInstalled) renderNav();
+    } catch { /* Optional product. The chooser rechecks before opening. */ }
+  }
+  function canFocus() {
+    const module = currentModule();
+    return focusInstalled && !state.app && module?.enabled && module.has_page &&
+      state.view === `module:${module.id}` && !pendingSwitch;
+  }
+  function openFocus() {
+    if (!canFocus()) return;
+    const focusNode = instanceTabs?.activeNode() || state.node;
+    const query = new URLSearchParams({ focus: state.module, focusNode, focusHub: state.info.config.machine_id });
+    if (pendingSaves()) return toast("Save pending", "Finish saving before opening Focus.", "bad");
+    if (!window.confirm("Open this page in Orqella Focus? Unsaved work and application windows may be lost.")) return;
+    const path = `/?${query}`;
+    location.assign(window.OrqellaClient?.documentUrl?.(path) ?? path);
+  }
+
   function canAddPage() {
     if (state.app || typeof window.OrqellaClient?.resolveApp !== "function" ||
         typeof window.OrqellaClient.openApp !== "function") return false;
@@ -844,6 +878,8 @@
   }
 
   function renderNav() {
+    $("focusModule").hidden = !canFocus();
+    $("focusModule").onclick = openFocus;
     const homeScreen = $("homeScreenModule");
     homeScreen.hidden = !canAddPage();
     homeScreen.onclick = addPage;

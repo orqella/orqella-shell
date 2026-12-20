@@ -2452,6 +2452,31 @@ test("Dashboards settings syncs a dashboard to every machine and reports omitted
   });
 });
 
+test("Open in Focus uses the chooser and forwards only the current page and machine", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.click("[data-module='demo-page']");
+    assert.ok(await page.locator("#focusModule").isHidden());
+    await page.route("**/api/v1/info", route => {
+      const data = info(new URL(route.request().url()).origin);
+      data.platform.features.push("shell.focus");
+      return route.fulfill({ json: data });
+    });
+    await page.route("**/api/v1/shell/products", route => route.fulfill({ json: {
+      hub: "fixture", overrides: true, products: [{ releases: [{ compatible: true, approved: true,
+        product: { id: "io.orqella.focus", clients: ["browser"] } }] }],
+    } }));
+    await page.reload();
+    await page.click("[data-module='demo-page']");
+    page.once("dialog", dialog => dialog.dismiss());
+    await page.click("#focusModule");
+    await page.route("**/?focus=*", route => route.fulfill({ body: "Chooser" }));
+    page.once("dialog", dialog => dialog.accept());
+    await page.click("#focusModule");
+    await page.waitForURL("**/?focus=demo-page&focusNode=local&focusHub=fixture");
+    assert.deepEqual(errors, []);
+  }, { modules: [demoModule, demoPage] });
+});
+
 test("dashboard installation reviews saved cards and scopes the native launch", { skip: domSkip }, async () => {
   await withPage(async (page, errors) => {
     await page.locator("[data-page-key='dashboard:dashboard-home']").first().waitFor({state:"attached"});

@@ -1,8 +1,8 @@
 {
   "suite": 1,
   "product_id": "io.orqella.shell",
-  "version": "0.8.4",
-  "tree_sha256": "e71419d049a24ec572cb294b7b953655566c59b04cff3b5e959f9760ea0ee748",
+  "version": "0.8.5",
+  "tree_sha256": "c8dd4eba3c0e0211e05583fd1746380ca8d99218d1107ae1ef8d3d15bf8bd797",
   "status": "passed",
   "checks": [
     "startup",

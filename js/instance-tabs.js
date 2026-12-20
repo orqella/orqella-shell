@@ -2,6 +2,7 @@
 // RPCs and sockets. Only this dashboard sees the combined tab strip.
 export function createInstanceTabs(global = window) {
   let attached;
+  let activeNode;
   function element(tag, className, text) {
     const el = document.createElement(tag);
     el.className = className;
@@ -94,6 +95,7 @@ export function createInstanceTabs(global = window) {
       send(pane, close ? "close" : "select", id);
     }
     function render() {
+      activeNode = active.node || owner;
       actions.disabled = !!active.paused;
       strip.replaceChildren();
       for (const { pane, id } of order) {
@@ -267,6 +269,7 @@ export function createInstanceTabs(global = window) {
     }
     channel.signal.addEventListener("abort", () => {
       attached = null;
+      activeNode = undefined;
       bar.remove();
       frame.hidden = false;
       for (const pane of panes.values()) {
@@ -278,6 +281,7 @@ export function createInstanceTabs(global = window) {
   }
   return {
     attach,
+    activeNode: () => activeNode,
     updateTheme(theme) {
       if (attached) for (const pane of attached.values()) pane.view?.update({ theme });
     },
