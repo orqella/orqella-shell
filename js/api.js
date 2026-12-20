@@ -19,6 +19,7 @@
 
   global.OrqellaApi = Object.freeze({
     mountCard: (host, container, options) => host.mount(container, { ...options, hub, surface: "overview" }),
+    mountPage: (host, container, options) => host.mount(container, { ...options, hub, surface: "page" }),
     api, read: api, target: id => hub.target(id), nodes: signal => hub.nodes(signal),
     updates(kind, info) {
       const session = hub;

@@ -303,8 +303,10 @@
     const node = state.nodes.find(entry => entry.id === target);
     if (!node) return null;
     const client = window.OrqellaClient?.client || "browser";
-    return host.moduleContext({ module, node, surface, client, theme: currentTheme(), isolated: Boolean(moduleOriginFor(module)),
+    const context = host.moduleContext({ module, node, surface, client, theme: currentTheme(), isolated: Boolean(moduleOriginFor(module)),
       instances: state.info?.platform?.features?.includes("modules.instances") });
+    if (context.instances && global.OrqellaInstanceTabs) context.instances.tabs = 1;
+    return context;
   }
 
   function currentTheme() {
@@ -364,6 +366,7 @@
 
   function sendThemeContext() {
     if (state.module) sendContextTo($("moduleFrame"), state.module, "page");
+    global.OrqellaInstanceTabs?.updateTheme(currentTheme());
     global.OrqellaDashboard.updateTheme(currentTheme());
     for (const [id, frame] of state.settingsFrames) sendContextTo(frame, id, "settings");
   }

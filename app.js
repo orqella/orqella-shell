@@ -1375,6 +1375,21 @@
     if (!moduleMessageAllowed(module, event.origin, target.nonce)) return;
     const message = event.data;
     if (!message || typeof message !== "object") return;
+    if (message.type === "orqella:instance-tabs" && target.surface === "page") {
+      const channel = state.framePorts.get(frameKey("page", target.id));
+      if (!channel || channel.nonce !== message.nonce || !event.ports[0] ||
+          !frameNonceMatches(target.frame, "page", target.id, message.nonce) ||
+          module.instances?.navigation !== 1 || !state.info?.platform?.features?.includes("modules.instances")) return;
+      window.OrqellaInstanceTabs.attach({
+        frame: target.frame, channel, port: event.ports[0], host: surfaceHost,
+        source: () => Frames.frameModule("page", target.id),
+        node: id => state.nodes.find(item => item.id === id && item.online !== false),
+        theme: Frames.currentTheme, toast, openExternalUrl,
+        current: () => !pendingSwitch && state.node === (module.remote_node || "local") &&
+          frameNonceMatches(target.frame, "page", target.id, message.nonce),
+      });
+      return;
+    }
     if (message.type === "orqella:module-bootstrap" || message.type === "orqella:module-broker" ||
         message.type === "orqella:module-bootstrap-error") {
       handleModuleTransport(target, message, event.ports?.[0]);

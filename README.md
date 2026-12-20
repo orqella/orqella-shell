@@ -36,6 +36,43 @@ The shell remembers a module's start page, but doesn't save private links
 to conversations, files or other pages inside it. After a reload choose
 **Reopen module** to start at the module's main page or **Home** to leave.
 
+## Machine tabs
+
+In a participating module such as Terminal, **＋** lets you choose a machine
+without leaving your other tabs. With a single installation it opens a tab
+directly. The machine in each tab is the one running that session. The
+sidebar stays on the machine where you opened the page.
+
+### Opting in as a module author
+
+Declare `[instances] navigation = 1` on each installation. This Dashboard
+advertises `context.instances.tabs === 1` on the primary page. Other hosts
+can keep the module's own tab strip. The optional presentation protocol
+does not give either module a list of machines, a peer RPC or a socket.
+
+1. After SDK readiness, offer a fresh `MessageChannel` port to the parent
+   at `context.origin` with `{type:"orqella:instance-tabs", nonce}` using
+   the frame's `__orqella_frame` fragment. The Dashboard checks the frame,
+   origin and nonce. Wait for `{type:"join", secondary:boolean}` on the port.
+2. Secondary pages are mounted at `/?__orqella_pane=1` after a trusted
+   machine choice and a fresh instance/grant check. This flag means **wait**:
+   never auto-start, adopt existing tabs, or infer a request from a URL.
+   Each secondary page has its own Kit mount and permission monitor.
+3. Send `{type:"joined"}`, then `{type:"tabs", selected, tabs:[{id,title}]}`
+   whenever local tabs change. IDs are opaque strings scoped to this document
+   (128 characters max; 64 tabs max; 160 characters per title). The host
+   supplies the machine labels. Send `{type:"choose"}` to request the picker.
+4. Handle `new`, `menu`, `select` and `close` messages by `type`. The last
+   two carry an `id` from your own list. Keep close confirmation inside the
+   module, observe pauses, and never retry a creation or closure on reconnect.
+   The host discards the presentation channel when the page is replaced.
+
+For the two-daemon regression, set `ORQELLA_TEST_MODULES` to the parent of
+reviewed Files and Terminal source trees, `ORQELLA_SHELL_KIT` to the Kit
+directory and `ORQELLA_TEST_DAEMON` to a debug daemon build, then run
+`node --test tests/instance-tabs.test.mjs` with Playwright available.
+Set `TEST_ISOLATED=1` to exercise isolated module origins as well.
+
 ## Dashboards
 
 Choose **Edit** to search for cards by machine or module. Add a module once

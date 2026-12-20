@@ -265,6 +265,31 @@ a { color: inherit; }
 .content { flex: 1; min-height: 0; position: relative; overflow: hidden; }
 .core { height: 100%; overflow: auto; padding: 30px 34px 46px; }
 .module-host, .app-surface { position: absolute; inset: 0; background: var(--bg); }
+.module-host:has(.instance-bar):not([hidden]) { display: flex; flex-direction: column; }
+.module-host:has(.instance-bar) iframe { min-height: 0; flex: 1; }
+.instance-bar, .instance-strip, .instance-tab { display: flex; align-items: center; gap: 4px; }
+.instance-bar { flex: none; background: var(--panel); padding: 5px 7px; border-bottom: 1px solid var(--line); }
+.instance-bar > button { width: 36px; height: 36px; flex: none; font-size: 20px; }
+.instance-bar > button[aria-busy] { cursor: progress; opacity: .6; }
+.instance-strip { flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.instance-tab { flex: none; max-width: min(265px, 55vw); border-radius: var(--radius-sm); border: 1px solid transparent; }
+.instance-tab.active { background: var(--accent-soft); border-color: var(--accent-border); }
+.instance-tab:hover, .instance-close:hover { background: var(--bg-soft); }
+.instance-tab button { border: 0; background: transparent; color: var(--ink); min-width: 0; cursor: pointer; }
+.instance-pick { display: flex; align-items: center; gap: 8px; padding: 7px 0 7px 10px; font-size: 12px; }
+.instance-pick bdi { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.instance-pick bdi:first-child { flex-shrink: 0; max-width: 65%; font-weight: 600; }
+.instance-tab.active bdi:first-child { color: var(--mint); }
+.instance-close { flex: none; width: 30px; height: 32px; font-size: 16px; }
+.instance-menu {
+  position: fixed; margin: 0; left: auto; bottom: auto; width: min(290px, 92vw);
+  max-height: 55dvh; padding: 10px; background: var(--panel); color: var(--ink);
+  border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow);
+}
+.instance-menu::backdrop { background: transparent; }
+.instance-menu strong { display: block; padding: 4px 9px; }
+.instance-menu .button { display: block; width: 100%; height: auto; min-height: 42px; text-align: start; white-space: normal; overflow-wrap: anywhere; }
+.instance-menu small { display: block; }
 .module-disconnected {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
   padding: 8px 12px; color: var(--ink); background: var(--panel);
