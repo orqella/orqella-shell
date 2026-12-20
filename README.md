@@ -12,16 +12,18 @@ You don't need to clone this repository.
 
 ## Home
 
-Open **Home** from the sidebar, the mobile menu or the Orqella logo. Search
-for apps, dashboards and builds with **Ctrl/⌘ K**, or open one of the three
-most recent destinations. **History → Clear recents** clears the list for
-every device connected to this hub.
+Select the Orqella logo to return to **Home**. **Pinned** shows a card for
+each app and machine you’ve starred. Select a card to open it directly.
 
-**Apps** brings all your machines together. Star an app to pin it on that
-specific machine. Use **Pinned** or a machine name to narrow the list, or
-switch to **By machine** for separate lists. Home remembers the layout on
-this device. Expand **Offline machines** for cached apps and wake options.
+**All apps** lists each app once. If it’s installed on several machines,
+select the app, then choose a machine to open it or star that machine’s
+copy. Apps on just one machine open directly. Cached apps on sleeping
+machines can wake them when a wake route is available.
 **Add app** opens the catalog for the machine selected in the sidebar.
+
+Use **History** to revisit recent destinations. **Clear recents** clears
+the list for every device connected to this hub without changing your pins.
+Search for apps, dashboards and builds with **Ctrl/⌘ K**.
 
 Offline pin changes sync when you reconnect. If the same app’s pin changed
 on the hub, Home keeps the hub choice. Choose **Pin instead** or **Unpin

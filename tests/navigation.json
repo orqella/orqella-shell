@@ -2,7 +2,7 @@
   "recovery": [{ "click": "[data-view=settings]" }, { "click": "a[href*='/__orqella/recovery']:visible" }],
   "overview": [{ "click": "#moduleNav [data-dashboard]" }],
   "settings": [{ "click": "[data-view=settings]" }, { "click": "[data-settings-tab=modules]" }],
-  "remote": [{ "click": "#moduleNav [data-view=home]" }, { "click": "#ecoMachines [data-open-module=sample][data-node=peer]" }],
+  "remote": [{ "click": ".brand" }, { "click": "[data-choose-machine=sample]" }, { "click": "#ecoOverlay [data-open-module=sample][data-node=peer]" }],
   "appsReturn": [{ "button": "Reopen module" }],
   "workspace": [{ "click": "[data-view=settings]" }, { "click": "[data-settings-tab=dashboards]" },
     { "fill": "#newDashboardName", "value": "Fixture board" }, { "click": "#createDashboard" }],

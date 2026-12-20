@@ -28,7 +28,7 @@
   function restoreFocus(opener, id) {
     // A redraw can replace the opener while the dialog is open.
     if (opener && !opener.isConnected) {
-      for (const attr of ["data-machine-overlay", "data-review"]) {
+      for (const attr of ["data-choose-machine", "data-review"]) {
         if (!opener.hasAttribute(attr)) continue;
         const key = opener.getAttribute(attr);
         opener = [...document.querySelectorAll(`[${attr}]`)]

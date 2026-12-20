@@ -28,7 +28,7 @@
 }
 .eco-icon { flex: none; }
 .eco-head, .eco-row, .eco-tools, .eco-tools .button, .eco-summary, .eco-foot,
-.eco-filters, .eco-layout, .eco-filters button, .eco-foot button {
+.eco-foot button {
   display: flex;
   align-items: center;
   gap: 9px;
@@ -66,10 +66,10 @@
   border: 1px solid var(--line-strong);
   border-radius: 5px;
 }
-.eco button.eco-link { padding: 7px 0; color: var(--home-link); font-size: 13px; }
+.eco button.eco-link { margin-left: auto; padding: 7px 0; color: var(--home-link); font-size: 13px; }
 .eco button.eco-link:hover { text-decoration: underline; }
 
-/* Shared first-run, starter and recent cards. */
+/* Shared first-run, starter and pinned cards. */
 #onboarding .onboarding-box { width: min(900px, 100%); }
 #onboarding .lede { max-width: 64ch; overflow-wrap: anywhere; }
 #welcomeStarters { margin-top: 18px; }
@@ -83,8 +83,11 @@
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 14px;
 }
-#ecoRecent { margin-bottom: 32px; }
+#ecoPinned { margin-bottom: 32px; }
 #ecoCards { margin-top: 10px; }
+.eco-pin { position: relative; display: grid; min-width: 0; }
+.eco-pin button.app-pin { position: absolute; top: 4px; right: 4px; width: 44px; height: 44px; }
+.eco-pin .eco-feature { min-width: 0; padding-right: 48px; }
 .eco-cards:has(> :only-child) { grid-template-columns: minmax(0, 1fr); }
 .eco-cards:has(> :nth-child(2):last-child), .eco-choices { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .eco-feature {
@@ -150,20 +153,8 @@
 .eco-first .button { margin-top: 12px; }
 
 /* Unified launcher */
-.eco-layout { padding: 3px; gap: 3px; border: 1px solid var(--line-soft); background: var(--bg-soft); border-radius: 9px; }
-.eco .eco-layout button, .eco .eco-filters button {
-  padding: 5px 11px;
-  border-radius: 6px;
-  font-size: 13px;
-  min-height: 31px;
-  color: var(--muted);
-}
-.eco-filters { flex-wrap: wrap; margin-top: 12px; gap: 5px; }
-.eco .eco-filters button { border-radius: 20px; overflow-wrap: anywhere; }
-.eco :is(.eco-layout, .eco-filters) button:hover { background: var(--hover); color: var(--ink); }
-.eco :is(.eco-layout, .eco-filters) button[aria-pressed="true"] { background: var(--panel-3); color: var(--ink); }
 .machines { margin-top: 14px; }
-.eco .eco-note, .eco .app-empty { color: var(--muted); padding: 12px 0; }
+.eco .eco-note { color: var(--muted); padding: 12px 0; }
 .eco .apps {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 208px), 1fr));
@@ -190,7 +181,8 @@
   padding: 13px 0 13px 13px;
   border-radius: var(--radius);
 }
-.eco button.app-open:hover { background: var(--hover); }
+.eco button.app-open:hover:not(:disabled) { background: var(--hover); }
+.app-chevron { margin-left: auto; padding-right: 14px; color: var(--muted); font-size: 20px; }
 .app-mark {
   display: grid;
   place-items: center;
@@ -239,38 +231,7 @@
 .app-pin svg { width: 16px; height: 16px; }
 .eco button.app-pin:hover, .eco button.app-pin[aria-pressed="true"] { color: var(--amber); }
 .app-pin[aria-pressed="true"] svg { fill: currentColor; }
-@media (hover: hover) and (pointer: fine) {
-  .app-tile:not(:hover, :focus-within, .is-pinned) .app-pin { opacity: 0; }
-}
-
-/* By machine keeps long lists independently scrollable on wide screens. */
-.host-measure {
-  position: absolute;
-  left: 0;
-  top: 0;
-  max-width: 100%;
-  visibility: hidden;
-  pointer-events: none;
-  display: inline-block;
-  white-space: pre;
-  height: 0;
-  -webkit-line-clamp: unset;
-}
-.host-board, .machines.is-list { display: flex; flex-direction: column; gap: 10px; }
-.host-row { display: flex; gap: 10px; align-items: flex-start; }
-.machine { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-.host-row .machine { width: var(--host-width); max-height: var(--row-max-height); }
-.host-row .machine .apps {
-  grid-template-columns: minmax(0, 1fr);
-  grid-auto-rows: auto;
-  overflow: auto;
-  scrollbar-width: thin;
-  padding: 3px;
-  gap: 8px;
-}
-.machine .app-tile { min-height: 64px; }
-.machines > .machine + .machine { margin-top: 20px; }
-.machine-head, .eco button.machine-row, .offline-machine-head, .eco button.offline-toggle {
+.offline-machine-head, .eco button.offline-toggle {
   display: flex;
   align-items: center;
   gap: 9px;
@@ -278,27 +239,26 @@
 }
 .machine-name { font-weight: 600; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .machine-spacer { flex: 1; }
-.machine-count, .offline-meta, .offline-hint, .machine-tag { color: var(--muted); font-size: 12px; }
-.eco button.machine-row { padding: 12px; background: var(--panel-2); border-radius: var(--radius-sm); }
-.eco-sheet .apps { padding: 4px; overflow: auto; }
+.offline-meta, .offline-hint { color: var(--muted); font-size: 12px; }
 .offline { margin-top: 24px; }
 .eco button.offline-toggle { min-height: 44px; color: var(--muted); }
 .offline-count { padding: 2px 7px; border-radius: 12px; background: var(--panel); font-size: 12px; }
 .offline-machine { padding: 10px 0; }
 .offline-machine-head { flex-wrap: wrap; margin-bottom: 6px; }
 .offline-hint { display: block; margin-top: 8px; }
-.offline-machine[data-state="warn"] .offline-meta, .machine[data-state="warn"] .machine-count { color: var(--amber); }
+.offline-machine[data-state="warn"] .offline-meta { color: var(--amber); }
 .eco-foot { margin-top: 26px; border-top: 1px solid var(--line-soft); padding: 12px 0; gap: 4px 24px; flex-wrap: wrap; color: var(--muted); font-size: 13px; }
 .eco-foot button, .eco-foot a { display: inline-flex; align-items: center; min-height: 40px; text-decoration: none; color: inherit; }
 .eco .eco-foot button:hover, .eco-foot a:hover, .eco button.offline-toggle:hover { color: var(--home-link); }
 .eco-overlay { position: fixed; inset: 0; z-index: 25; display: grid; place-items: center; padding: 12px; background: var(--overlay-bg); }
-.eco-sheet { width: min(760px, 100%); min-width: 0; max-height: 100%; display: flex; flex-direction: column; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--panel); box-shadow: var(--shadow); }
+.eco-sheet { width: min(420px, 100%); min-width: 0; max-height: 100%; display: flex; flex-direction: column; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--panel); box-shadow: var(--shadow); }
 .eco-sheet-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px; overflow-wrap: anywhere; }
-.eco-sheet-body { overflow: auto; padding: 8px; }
+.eco-sheet-body { display: grid; gap: 8px; overflow: auto; padding: 10px; }
+.eco-sheet-body button.app-pin { width: 48px; }
+.eco-sheet-body .app-machine { white-space: normal; }
 
 @media (max-width: 680px) {
   .eco { padding: 20px 16px; }
-  .eco .app-pin { opacity: 1 !important; }
 }
 @container (max-width: 665px) {
   .eco h1 { font-size: 26px; }
@@ -327,9 +287,10 @@
   .eco-starters .eco-icon { grid-row: span 3; align-self: start; }
   .eco-starters .eco-feature b { padding-top: 4px; }
   .eco-choices { margin-top: 22px; }
-  #ecoRecent { margin-bottom: 24px; }
-  .eco-filters { gap: 2px; }
-  .eco .eco-filters button, .eco .eco-layout button { min-height: 40px; padding: 5px 9px; }
+  #ecoPinned { margin-bottom: 24px; }
+  .eco-pin .eco-feature { padding-right: 48px; }
+  .eco-pin button.app-pin { top: 50%; transform: translateY(-50%); }
+  .app-chevron { position: absolute; top: 10px; right: 0; }
   .eco .eco-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .eco-grid button.app-open { flex-direction: column; align-items: flex-start; padding: 13px; gap: 9px; font-size: 13px; }
   .eco-grid button.app-pin { position: absolute; top: 0; right: 0; width: 44px; height: 44px; }

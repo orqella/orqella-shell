@@ -251,6 +251,7 @@ async function withPage(fn, {
   localStorage: localStorageSeed = null,
   modules = [demoModule],
   modulesByNode = null,
+  pins = {},
   nativeBridge = false,
   nodes = null,
   visualViewport = false,
@@ -333,7 +334,7 @@ async function withPage(fn, {
     }, initialDashboardId);
   }
   let linkConnected = false;
-  let pinsStore = {};
+  const pinsStore = { ...pins };
   let pinRevision = crypto.randomUUID();
   const nodeList = nodes ?? [
     { id: "local", name: "test", online: true, local: true, latency_ms: 0 },
@@ -801,40 +802,44 @@ test("Home offers a first app, permission review and a working dashboard shortcu
     await page.click("#cancelPermissions");
     await page.click('[data-home-action="dashboard"]');
     await page.waitForSelector("#moduleNav [data-dashboard].active");
-    await page.click("#moduleNav [data-view='home']");
+    assert.equal(await page.locator("#moduleNav [data-view=home], [data-mobile-view=home]").count(), 0);
+    await page.click(".brand");
+    await page.waitForSelector(".eco-first");
+    assert.equal(await page.locator(".rail .active").count(), 0);
     await page.click(".eco-first [data-open-module]");
     await page.waitForSelector('#moduleFrame[src^="/m/demo-page/"]');
     assert.deepEqual(errors, []);
   }, { dashboardHome: false, modules: [{ ...demoPage, has_overview: true, permissions: ["backend"], pending_permissions: ["backend"] }] });
 });
 
-test("Home filters exact machine pins, keeps keyboard focus and remembers grouped layout", { skip: domSkip }, async () => {
+test("Home lists an app once and opens the exact pinned machine without another choice", { skip: domSkip }, async () => {
   await withPage(async (page, errors) => {
-    await page.click('[data-filter="node:peer"]');
-    await page.waitForSelector('.eco-grid [data-node="peer"]');
+    await page.click('[data-choose-machine="demo-page"]');
     assert.equal(await page.locator(".eco-grid .app-tile").count(), 1);
-    await page.locator('.eco-grid [data-pin-module]').press("Enter");
-    await page.waitForSelector('.app-pin[aria-pressed="true"]:focus');
-    await page.click('[data-filter="pinned"]');
-    assert.equal(await page.locator(".eco-grid .app-open").getAttribute("data-node"), "peer");
-    await page.click('[data-filter="all"]');
-    assert.equal(await page.locator(".eco-grid .app-open").count(), 2);
-    assert.equal(await page.locator(".eco-grid .app-open").first().getAttribute("data-node"), "peer");
-    await page.click('[data-layout="machines"]');
+    assert.equal(await page.locator("[data-filter], [data-layout]").count(), 0);
+    assert.deepEqual(await page.locator("#ecoOverlay .app-name").allTextContents(), ["Here", "Peer"]);
+    const saved = page.waitForResponse(r => r.url().endsWith("/ecosystem/pins/checked") && r.request().method() === "PUT");
+    await page.locator('#ecoOverlay [data-pin-module][data-node="peer"]').press("Enter");
+    await saved;
+    await page.waitForSelector('#ecoOverlay [data-node="peer"][aria-pressed="true"]:focus');
+    await page.keyboard.press("Escape");
     await page.reload();
-    await page.waitForSelector('[data-layout="machines"][aria-pressed="true"]');
-    await page.waitForSelector('.machine .is-pinned [data-node="peer"]');
-    await page.click('[data-layout="apps"]');
+    await page.click('#ecoCards [data-open-module="demo-page"][data-node="peer"]');
+    await page.waitForSelector('#moduleFrame[src*="/n/peer/m/demo-page/"]');
+    await page.click(".brand");
+    await page.click("#ecoCards .app-pin");
+    await page.waitForSelector("#ecoPinHint");
+    assert.equal(await page.locator("#ecoCards .eco-feature").count(), 0);
     await page.click("#ecoSearch");
     await page.waitForSelector("#destinationSearch input:focus");
     await page.fill("#destinationSearch input", "Here Demo");
     await page.waitForSelector('[data-destination="module:local:demo-page"]');
     assert.equal(await page.locator('[data-destination="module:peer:demo-page"]').count(), 0);
     assert.deepEqual(errors, []);
-  }, { dashboardHome: false, modules: [demoPage], nodes: launchNodes });
+  }, { dashboardHome: false, modules: [demoPage], nodes: launchNodes, localStorage: { "orqella.home.grouped": "true" } });
 });
 
-test("Home resumes valid destinations, omits removed entries and clears history across surfaces", { skip: domSkip }, async () => {
+test("Home reads recent destinations only on demand and clearing history preserves pins", { skip: domSkip }, async () => {
   await withPage(async (page, errors) => {
     const at = Date.now();
     let recent = [
@@ -844,7 +849,9 @@ test("Home resumes valid destinations, omits removed entries and clears history 
       { kind: "module", id: "bad/path", node: "peer", at: at + 3 },
       { kind: "dashboard", id: "dashboard-home", node: "local", at: at - 80000 },
     ];
+    let reads = 0;
     await page.route("**/api/v1/recents", route => {
+      if (route.request().method() === "GET") reads++;
       if (route.request().method() === "DELETE") recent = [];
       return route.fulfill({ json: { recent } });
     });
@@ -856,23 +863,24 @@ test("Home resumes valid destinations, omits removed entries and clears history 
       if (request.url().endsWith("/nodes/peer/build")) unrelated.push(request.url());
     });
     await page.reload();
-    await page.waitForSelector('#ecoCards [data-recent="2"]');
-    await page.locator('#ecoCards [data-recent="1"] strong', { hasText: "Podcast player" }).waitFor();
-    assert.deepEqual(await page.locator("#ecoCards strong").allTextContents(), ["Demo page", "Podcast player", "Home"]);
-    assert.doesNotMatch(await page.innerText("#ecoCards"), /Private prompt|deleted|bad\/path/);
-    await page.click('[data-recent="0"]');
+    await page.waitForSelector('#ecoCards [data-node="local"]');
+    assert.equal(reads, 0);
+    await page.click('[data-home-action="history"]');
+    await page.click('[data-destination="module:peer:demo-page"] .pick-dir-row');
     await page.waitForSelector('#moduleFrame[src*="/n/peer/m/demo-page/"]');
     await page.click(".brand");
     await page.click('[data-home-action="history"]');
     await page.waitForSelector('[data-destination="build:local:00000014000040008000000000000000"]');
+    assert.doesNotMatch(await page.innerText("#destinationSearch"), /Private prompt|deleted|bad\/path/);
     assert.equal(await page.locator('[data-destination="module:local:demo-page"]').count(), 0);
     await page.getByRole("button", { name: "Clear recents" }).click();
-    await page.waitForSelector("#ecoRecent", { state: "hidden" });
+    await page.waitForSelector("#destinationSearch", { state: "hidden" });
+    await page.waitForSelector('#ecoCards [data-open-module][data-node="local"]');
     assert.deepEqual(recent, []);
     assert.deepEqual(unrelated, []);
-    assert.equal(await page.locator(".eco-grid .app-tile").count(), 2);
+    assert.equal(await page.locator(".eco-grid .app-tile").count(), 1);
     assert.deepEqual(errors, []);
-  }, { dashboardHome: false, modules: [demoPage], nodes: launchNodes, viewport: { width: 390, height: 844 } });
+  }, { dashboardHome: false, modules: [demoPage], nodes: launchNodes, pins: { "local\0demo-page": 1 }, viewport: { width: 390, height: 844 } });
 });
 
 test("Home still launches apps without history and can cancel an offline machine wake", { skip: domSkip }, async () => {
@@ -924,9 +932,14 @@ test("Serve denial explains the hub policy and never asks a remote visitor for a
   }, { dashboardHome: false });
 });
 
+async function chooseMachine(page, node, module = "demo-page") {
+  await page.click(`[data-choose-machine="${module}"]`);
+  await page.click(`#ecoOverlay [data-open-module="${module}"][data-node="${node}"]`);
+}
+
 test("Home shares launch inventory and opens a peer with one fresh read", { skip: domSkip }, async () => {
   await withPage(async (page, errors) => {
-    const peer = '#ecoMachines [data-open-module="demo-page"][data-node="peer"]';
+    const peer = '[data-choose-machine="demo-page"]';
     await page.waitForSelector(peer);
     const reads = [];
     page.on("request", request => {
@@ -935,9 +948,9 @@ test("Home shares launch inventory and opens a peer with one fresh read", { skip
     });
     await page.reload();
     await page.waitForSelector(peer);
-    assert.deepEqual(reads.sort(), ["dashboards", "ecosystem/pins", "info", "nodes", "nodes/local/modules", "nodes/peer/modules", "recents"]);
+    assert.deepEqual(reads.sort(), ["dashboards", "ecosystem/pins", "info", "nodes", "nodes/local/modules", "nodes/peer/modules"]);
     reads.length = 0;
-    await page.click(peer);
+    await chooseMachine(page, "peer");
     await page.waitForSelector('#moduleFrame[src*="/n/peer/m/demo-page/"]');
     assert.deepEqual(reads, ["nodes/peer/modules"]);
     assert.equal(await page.textContent("#railNode"), "Peer");
@@ -947,8 +960,7 @@ test("Home shares launch inventory and opens a peer with one fresh read", { skip
 
 test("a newer Home choice supersedes a slow peer without changing the selected machine", { skip: domSkip }, async () => {
   await withPage(async (page, errors) => {
-    const peer = '#ecoMachines [data-open-module="demo-page"][data-node="peer"]';
-    await page.waitForSelector(peer);
+    await page.waitForSelector('[data-choose-machine="demo-page"]');
     let release;
     const blocked = new Promise(resolve => { release = resolve; });
     await page.route("**/api/v1/nodes/peer/modules", async route => {
@@ -958,9 +970,9 @@ test("a newer Home choice supersedes a slow peer without changing the selected m
     const aborted = page.waitForEvent("requestfailed", {
       predicate: request => request.url().endsWith("/nodes/peer/modules"), timeout: 5000,
     });
-    await page.click(peer);
+    await chooseMachine(page, "peer");
     await page.waitForSelector('#nodeButton[aria-busy="true"]');
-    await page.click('#ecoMachines [data-open-module="demo-page"][data-node="local"]');
+    await chooseMachine(page, "local");
     release();
     await aborted;
     await page.waitForSelector('#moduleFrame[src^="/m/demo-page/"]');
@@ -1025,7 +1037,7 @@ test("restoring a sleeping peer stays passive; direct selection requires a match
 
 test("switching refuses a peer snapshot without target identity and keeps the current document", { skip: domSkip }, async () => {
   await withPage(async (page, errors) => {
-    await page.click('.eco-grid [data-node="local"].app-open');
+    await chooseMachine(page, "local");
     await page.waitForSelector('#moduleFrame[src^="/m/demo-page/"]');
     await page.locator("#moduleFrame").evaluate(frame => { frame.dataset.draft = "kept"; });
     await page.route("**/api/v1/nodes/peer/modules", route => route.fulfill({ json: [demoPage] }));
@@ -1045,7 +1057,7 @@ test("switching from a page uses the exact enabled ID or Home, never a namesake"
       await page.click("#nodeButton");
       await page.click(`[data-node-id="${id}"]`);
     };
-    await page.click('.eco-grid [data-node="local"].app-open');
+    await chooseMachine(page, "local");
     await page.waitForSelector('#moduleFrame[src^="/m/demo-page/"]');
     await select("peer");
     await page.waitForSelector('#moduleFrame[src^="/n/peer/m/demo-page/"]');
@@ -1117,147 +1129,60 @@ test("Home shows every app and wraps long names without widening the page", { sk
   });
 });
 
-test("ecosystem host columns share a width from the longest module name", { skip: domSkip }, async () => {
-  const longName = "A much longer module name that sets the shared host column width";
-  const nodes = [
-    { id: "local", name: "Host A", online: true, local: true, latency_ms: 0 },
-    { id: "host-b", name: "Host B", online: true, latency_ms: 0 },
-  ];
-  const modulesByNode = {
-    local: [{ ...demoPage, id: "alpha", name: "Alpha" }],
-    "host-b": [{ ...demoPage, id: "beta", name: longName }],
-  };
+test("Pinned wraps every shortcut, including two installations of one app, on desktop and phone", { skip: domSkip }, async () => {
+  const modules = pageModules.slice(0, 6);
+  const pins = Object.fromEntries(modules.map(m => [`local\0${m.id}`, 1]));
+  pins[`peer\0${modules[0].id}`] = 2;
   await withPage(async (page, errors) => {
-    await page.click('[data-layout="machines"]');
-    await page.waitForSelector('#ecoMachines[aria-busy="false"] .host-row .machine');
-    const state = await page.evaluate(() => {
-      const hosts = [...document.querySelectorAll(".host-row .machine")];
-      return {
-        board: document.querySelector("#ecoMachines")?.classList.contains("host-board"),
-        widths: hosts.map((host) => Math.round(host.getBoundingClientRect().width)),
-        modules: hosts.map((host) => host.querySelectorAll(".app-tile").length),
-      };
-    });
-    assert.equal(state.board, true);
-    assert.equal(state.widths.length, 2);
-    assert.equal(new Set(state.widths).size, 1);
-    assert.ok(state.widths[0] > 200, "the shared width should grow for the long name");
-    assert.deepEqual(state.modules, [1, 1]);
+    await page.waitForSelector('#ecoCards [data-open-module][data-node="peer"]');
+    const cards = page.locator("#ecoCards .eco-feature");
+    assert.equal(await cards.count(), 7);
+    assert.equal(await page.locator(".eco-grid .app-tile").count(), 6);
+    assert.equal(await page.locator("#ecoCards .eco-art > :first-child").count(), 7);
+    for (const [width, expected] of [[1280, 3], [390, 7]]) {
+      await page.setViewportSize({ width, height: 720 });
+      await page.waitForFunction(w => document.getElementById("app").clientWidth === w, width);
+      const rows = await cards.evaluateAll(items => items.map(el => el.getBoundingClientRect().top));
+      assert.equal(new Set(rows).size, expected);
+      assert.equal(await page.locator("#coreView").evaluate(el => el.scrollWidth - el.clientWidth), 0);
+    }
+    await page.click(`[data-choose-machine="${modules.at(-1).id}"]`);
+    await page.waitForSelector("#ecoOverlayClose:focus");
+    const sheet = await page.locator(".eco-sheet").boundingBox();
+    assert.ok(sheet.y >= 0 && sheet.y + sheet.height <= 720, "picker fits after scrolling past pins");
+    await page.click("#ecoOverlayClose");
+    assert.deepEqual(errors, []);
+  }, { dashboardHome: false, modules, nodes: launchNodes, pins });
+});
+
+test("All apps groups by ID, excludes disabled pages and opens a unique peer app directly", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.waitForSelector('.eco-grid [data-open-module="demo-page"][data-node="peer"]');
+    assert.deepEqual(await page.locator(".eco-grid .app-name").allTextContents(), ["Demo page", "Demo page"]);
+    await page.click('.eco-grid [data-open-module="demo-page"]');
+    await page.waitForSelector('#moduleFrame[src*="/n/peer/m/demo-page/"]');
     assert.deepEqual(errors, []);
   }, {
-    dashboardHome: false,
-    dashboards: false,
-    nodes,
-    modulesByNode,
-    localStorage: { "orqella.rail.collapsed": "1" },
-    viewport: { width: 1200, height: 800 },
+    dashboardHome: false, nodes: launchNodes,
+    modules: [{ ...demoPage, id: "different" }, { ...demoPage, enabled: false }],
+    modulesByNode: { peer: [demoPage] },
   });
 });
 
-test("ecosystem balances host columns across rows", { skip: domSkip }, async () => {
-  const nodes = Array.from({ length: 10 }, (_, index) => ({
-    id: index === 0 ? "local" : `host-${index}`,
-    name: `Host ${index + 1}`,
-    online: true,
-    local: index === 0,
-    latency_ms: 0,
-  }));
-  const modulesByNode = Object.fromEntries(nodes.map((node, index) => [
-    node.id,
-    [{ ...demoPage, id: `${node.id}-module`, name: `Module ${index + 1}` }],
-  ]));
+test("the shared app chooser includes cached sleeping machines and wakes only on selection", { skip: domSkip }, async () => {
   await withPage(async (page, errors) => {
-    await page.click('[data-layout="machines"]');
-    await page.waitForSelector('#ecoMachines[aria-busy="false"] .host-row .machine');
-    const rows = await page.evaluate(() =>
-      [...document.querySelectorAll(".host-row")]
-        .map((row) => row.querySelectorAll(".machine").length)
-    );
-    assert.deepEqual(rows, [5, 5]);
+    await page.click('[data-choose-machine="demo-page"]');
+    assert.match(await page.innerText("#ecoOverlay"), /Offline · Wake to open/);
+    const wake = page.waitForRequest(r => r.url().endsWith("/nodes/peer/wake"));
+    await page.click('#ecoOverlay [data-open-module][data-node="peer"]');
+    await wake;
+    await page.click("#cancelWake");
+    assert.equal(await page.textContent("#railNode"), "Here");
+    assert.equal(await page.isVisible("#ecoOverlay"), false);
     assert.deepEqual(errors, []);
   }, {
-    dashboardHome: false,
-    dashboards: false,
-    nodes,
-    modulesByNode,
-    localStorage: { "orqella.rail.collapsed": "1" },
-    viewport: { width: 1400, height: 800 },
-  });
-});
-
-test("ecosystem adds host rows below the fold instead of shrinking past three modules", { skip: domSkip }, async () => {
-  const nodes = Array.from({ length: 10 }, (_, index) => ({
-    id: index === 0 ? "local" : `host-${index}`,
-    name: `Host ${index + 1}`,
-    online: true,
-    local: index === 0,
-    latency_ms: 0,
-  }));
-  const modulesByNode = Object.fromEntries(nodes.map((node, nodeIndex) => [
-    node.id,
-    Array.from({ length: 12 }, (_, moduleIndex) => ({
-      ...demoPage,
-      id: `${node.id}-module-${moduleIndex}`,
-      name: `Module ${nodeIndex + 1}.${moduleIndex + 1}`,
-    })),
-  ]));
-  await withPage(async (page, errors) => {
-    await page.click('[data-layout="machines"]');
-    await page.waitForSelector('#ecoMachines[aria-busy="false"] .host-row .machine');
-    const state = await page.evaluate(() => {
-      const machines = document.querySelector("#coreView");
-      const rows = [...document.querySelectorAll(".host-row")];
-      const apps = document.querySelector(".host-row .machine .apps");
-      const appsRect = apps.getBoundingClientRect();
-      const fullyVisible = [...apps.querySelectorAll(".app-tile")].filter((tile) => {
-        const rect = tile.getBoundingClientRect();
-        return rect.top >= appsRect.top - 0.5 && rect.bottom <= appsRect.bottom + 0.5;
-      }).length;
-      return {
-        rowCount: rows.length,
-        heights: rows.map((row) => Math.round(row.getBoundingClientRect().height)),
-        scrolls: machines.scrollHeight > machines.clientHeight + 1,
-        innerScrolls: apps.scrollHeight > apps.clientHeight + 1,
-        overflow: getComputedStyle(apps).overflowY,
-        fullyVisible,
-      };
-    });
-    assert.ok(state.rowCount >= 2);
-    assert.ok(state.heights[0] >= 240, `row height ${state.heights[0]}`);
-    assert.ok(state.fullyVisible >= 3, `only ${state.fullyVisible} module rows fit`);
-    assert.ok(state.scrolls, "the host area should scroll for extra rows");
-    assert.equal(state.innerScrolls, true);
-    assert.match(state.overflow, /auto|scroll/);
-    assert.deepEqual(errors, []);
-  }, {
-    dashboardHome: false,
-    dashboards: false,
-    nodes,
-    modulesByNode,
-    localStorage: { "orqella.rail.collapsed": "1" },
-    viewport: { width: 1200, height: 300 },
-  });
-});
-
-test("ecosystem keeps the mobile host layout", { skip: domSkip }, async () => {
-  await withPage(async (page, errors) => {
-    await page.click('[data-layout="machines"]');
-    await page.waitForSelector(".machine");
-    const state = await page.evaluate(() => ({
-      overflow: document.querySelector("#coreView").scrollWidth - document.querySelector("#coreView").clientWidth,
-      hostBoard: document.querySelector("#ecoMachines")?.classList.contains("host-board"),
-      hostRows: document.querySelectorAll(".host-row").length,
-    }));
-    assert.equal(state.overflow, 0);
-    assert.equal(state.hostBoard, false);
-    assert.equal(state.hostRows, 0);
-    assert.deepEqual(errors, []);
-  }, {
-    dashboardHome: false,
-    dashboards: false,
-    modules: [demoModule, demoPage, demoLauncher],
-    nodes: launchNodes,
-    viewport: { width: 390, height: 844 },
+    dashboardHome: false, modules: [demoPage], nodes: [launchNodes[0], { ...launchNodes[1], online: false, wake: true }],
+    localStorage: { "orqella.ecosystem.cache.v1": JSON.stringify({ nodes: { peer: { modules: [demoPage] } } }) },
   });
 });
 
@@ -1539,13 +1464,14 @@ test("older peer permission inventory is read-only and never falls back to an un
   });
 });
 
-test("ecosystem dialog returns focus to the redrawn machine row", { skip: domSkip }, async () => {
+test("machine picker returns focus to the app after a pin redraw on a narrow phone", { skip: domSkip }, async () => {
   await withPage(async (page, errors) => {
-    await page.click('[data-layout="machines"]');
-    await page.locator("[data-machine-overlay='local']").press("Enter");
+    await page.locator("[data-choose-machine='demo-page']").press("Enter");
     await page.waitForSelector("#ecoOverlayClose:focus");
+    await page.locator('#ecoOverlay .app-pin[data-node="local"]').press("Enter");
+    await page.waitForSelector('#ecoOverlay .app-pin[aria-pressed="true"]:focus');
     await page.keyboard.press("Escape");
-    await page.waitForSelector("[data-machine-overlay='local']:focus");
+    await page.waitForSelector("[data-choose-machine='demo-page']:focus");
     assert.equal(await page.locator("#ecoOverlay").isVisible(), false);
     assert.deepEqual(errors, []);
   }, { modules: [demoPage], nodes: launchNodes, dashboardHome: false, viewport: { width: 280, height: 600 } });
@@ -3587,7 +3513,7 @@ async function openPickerFixture(page, owner = "local") {
     listings.push(new URL(route.request().url()).pathname);
     return route.fulfill({ json: { path: "/work", parent: null, entries: [{ name: "private", path: "/work/private" }] } });
   });
-  await page.click(`#ecoMachines [data-open-module="demo-links"][data-node="${owner}"]`);
+  await chooseMachine(page, owner, "demo-links");
   const status = page.frameLocator("#moduleFrame").locator("#status", { hasText: "ready" });
   await status.waitFor();
   const pick = node => status.evaluate((_, node) =>
@@ -3792,7 +3718,7 @@ test("a blocked link offers only its host, waits for Open and expires with the m
     await offer.waitFor({ state: "detached" });
     assert.equal(await page.evaluate(() => document.activeElement.id), "moduleFrame");
     await page.evaluate(() => { window.open = url => { window.attempts.push(url); return null; }; });
-    await page.locator("button[data-view=home]").focus();
+    await page.locator(".brand").focus();
     await frame.locator("#status").evaluate(() => window.orqella.openExternal("https://example.com/unused"));
     await offer.waitFor();
     await page.click("[data-view=home]");

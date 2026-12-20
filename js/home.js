@@ -10,7 +10,6 @@
   ];
 
   const paths = {
-    home: "M3 10 12 3l9 7v10h-6v-7H9v7H3Z",
     dashboard: "M3 3h7v8H3zM14 3h7v4h-7zM3 15h7v6H3zM14 11h7v10h-7z",
     feed: "M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2M7 9h10M7 13h10M7 17h6",
     files: "M3 6h7l2 2h9v12H3zM3 11h18",
@@ -38,7 +37,7 @@
     }),
   ];
   function art(index) {
-    return `<svg class="eco-art" viewBox="0 0 200 85" preserveAspectRatio="none" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">${patterns[index]}</svg>`;
+    return `<svg class="eco-art" viewBox="0 0 200 85" preserveAspectRatio="none" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">${patterns[index % patterns.length]}</svg>`;
   }
 
   function tone(id) {

@@ -222,7 +222,6 @@
           if (items.get(id)?.recentOnly) items.delete(id);
         }
         recent.clear();
-        ecosystem?.clearRecent?.();
         if (historyOnly) return dialog.close();
         input.focus();
         render();

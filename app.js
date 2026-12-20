@@ -7,7 +7,7 @@
   }[c]));
   // Must match package.json. The daemon refuses bundles outside its API range;
   // this is the shell's own half of the same contract.
-  const SHELL_VERSION = "0.8.3";
+  const SHELL_VERSION = "0.8.4";
   const SHELL_API_MIN = "1.1";
   const SHELL_API_MAX = "1.1";
 
@@ -668,7 +668,6 @@
       return navItem(`data-mobile-module="${esc(module.id)}" data-page-key="${esc(entry.key)}" title="${esc(module.name)}"`, glyph, module.name, active, pageDragHandle(entry.key));
     }).join("");
     const utility = [
-      ["home", window.OrqellaHome.icon("home"), "Home", state.view === "home" && !state.app],
       ...(canAddPage() ? [["home-screen", "⊞", "Add to Home Screen", false]] : []),
       ...(state.module && !state.app ? [["edit-current", "✎", `Edit ${currentModule()?.name || "module"} with AI`, false]] : []),
       ["search", "⌕", "Search", false],
@@ -854,8 +853,7 @@
     edit.onclick = () => Build.edit(state.module);
     Build.updateReturnLink();
     const nav = $("moduleNav");
-    const home = `<button type="button" class="nav-item" data-view="home" title="Home"><span class="nav-glyph">${window.OrqellaHome.icon("home")}</span><span class="nav-label">Home</span></button>`;
-    const items = home + orderedPageEntries().map((entry) => {
+    const items = orderedPageEntries().map((entry) => {
       if (entry.kind === "dashboard") {
         const active = state.view === dashboardView(entry.dashboard.id) && !state.app ? " active" : "";
         const label = esc(dashboardLabel(entry.dashboard));
@@ -880,8 +878,13 @@
       });
     }
     document.querySelectorAll("[data-view]").forEach((button) => {
-      button.classList.toggle("active", button.dataset.view === state.view && !state.app);
-      if (button.dataset.view) button.onclick = () => selectView(button.dataset.view);
+      if (button.classList.contains("nav-item")) {
+        button.classList.toggle("active", button.dataset.view === state.view && !state.app);
+      }
+      button.onclick = event => {
+        event.preventDefault();
+        selectView(button.dataset.view);
+      };
     });
     renderMobileMenu();
   }
