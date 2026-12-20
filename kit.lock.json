@@ -1,11 +1,11 @@
 {
-  "version": "0.1.5",
-  "archive_sha256": "53782329a01289fb9b74963b40636729eac72acba5d1180274b7081c7e8e92b8",
+  "version": "0.1.6",
+  "archive_sha256": "c7058203dde23dad01555388b881ab960456e9be6c03581457a62dad8f6d2744",
   "files": {
     "js/admin.js": "4743b46c1df585018d63ec957beb22a205b6ac03b8129322d4603173962c063b",
     "js/workspace.js": "f876da936e878bf30a24392477c162700bf3dec9afd2bf592e829100a5ee1ce8",
-    "js/kit.js": "846301bcfec8820814d524d192a7daf40d3b01516d126af657725c2b6ab2c552",
-    "js/surfaces.js": "9cacbc1fbbc82cd62b6fff7ae4ffb922b4cf74300190087c8c5404cbc82f7d86",
+    "js/kit.js": "0d9c459b83e9814d921b3aae81886f173a9f9f5ee3fb372bdc96cd71d986ae4f",
+    "js/surfaces.js": "6b9f46d018052a871c4ae56e6280e6b43dbfe127f2fe1c4736001c4718d52b55",
     "js/apps.js": "6d19527d9fcdb13036316c0630048a627443b63091390615cd6cebf0f163a275",
     "js/recording.js": "5e2732f6bf5997b164ed2bb7f879bf5bdd32fe1acd97d4c41f4c18bebb6deaca",
     "js/origins.js": "3b9cb4a3fa05e98a456d02ae599c6a6ee87f839ef6f134436524543fc9e8e494",

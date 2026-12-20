@@ -303,7 +303,8 @@
     const node = state.nodes.find(entry => entry.id === target);
     if (!node) return null;
     const client = window.OrqellaClient?.client || "browser";
-    return host.moduleContext({ module, node, surface, client, theme: currentTheme(), isolated: Boolean(moduleOriginFor(module)) });
+    return host.moduleContext({ module, node, surface, client, theme: currentTheme(), isolated: Boolean(moduleOriginFor(module)),
+      instances: state.info?.platform?.features?.includes("modules.instances") });
   }
 
   function currentTheme() {

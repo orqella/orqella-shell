@@ -7,7 +7,7 @@
   }[c]));
   // Must match package.json. The daemon refuses bundles outside its API range;
   // this is the shell's own half of the same contract.
-  const SHELL_VERSION = "0.8.1";
+  const SHELL_VERSION = "0.8.2";
   const SHELL_API_MIN = "1.1";
   const SHELL_API_MAX = "1.1";
 
@@ -821,14 +821,20 @@
         if (grant.title !== review.title || grant.cards.length !== review.cards.length ||
             grant.approved.join(",") !== review.approved.join(",")) throw new Error();
         mount = `dashboard:${dashboard}:${review.approved.join(",")}`;
+      } else if (currentModule()?.instances?.navigation === 1 && state.info.platform.features.includes("instances.home")) {
+        const choice = await surfaceHost.reviewInstances(window.OrqellaApi.request, { machine, node, module }, AbortSignal.timeout(300000));
+        if (!choice || !current()) return;
+        if (choice === "single") grant = await access({ machine, node, module });
+        else ({ grant, mount } = choice);
       } else grant = await access({ machine, node, module });
       if (!current()) return;
       const host = new URL(grant.origin).hostname;
       if (grant.origin !== `http://${host}` || !/^[a-f0-9]{48}\.pages\.orqella\.invalid$/.test(host) ||
           !/^[a-f0-9]{32}$/.test(grant.code)) throw new Error();
-      const base = await window.OrqellaClient.resolveApp({ host, node: dashboard ? "local" : node, mount }, AbortSignal.timeout(10000));
+      const grouped = mount.startsWith("instances:");
+      const base = await window.OrqellaClient.resolveApp({ host, node: dashboard || grouped ? "local" : node, mount }, AbortSignal.timeout(10000));
       if (!current()) return;
-      if (!await window.OrqellaClient.openApp({ title: dashboard ? grant.title : `${grant.title} · ${node}`,
+      if (!await window.OrqellaClient.openApp({ title: grouped ? currentModule().name : dashboard ? grant.title : `${grant.title} · ${node}`,
         url: `${base}/?__orqella_access=${grant.code}` })) throw new Error();
     } catch {
       toast("Could not open the Home Screen preview", dashboard
@@ -1012,7 +1018,7 @@
 
   // The current machine remains authoritative until the target's own inventory
   // arrives. Never render an old module or deliver its RPC on the new machine.
-  async function switchNode(nodeId, requiredPage = "", caller, reload = false) {
+  async function switchNode(nodeId, requiredPage = "", caller, reload = false, expected) {
     caller?.throwIfAborted();
     cancelSwitch();
     if (!reload && state.node === nodeId && !state.modulesError &&
@@ -1026,7 +1032,8 @@
     try {
       const modules = await fetchModules(nodeId, controller.signal);
       if (controller.signal.aborted) return false;
-      if (requiredPage && !modules.some(m => m.id === requiredPage && m.enabled && m.has_page)) {
+      if (requiredPage && !modules.some(m => m.id === requiredPage && m.enabled && m.has_page &&
+          (!expected || surfaceHost.matchesInstance(m, expected)))) {
         throw new Error("This app isn't available on the selected machine.");
       }
       inventoryGeneration++;
@@ -1213,7 +1220,7 @@
       woke = await wakeAndSelect(target, { signal, deferSelection: true });
       if (!woke) throw new Error("machine did not come online");
     }
-    if (!(await switchNode(node, moduleId, signal, woke))) {
+    if (!(await switchNode(node, moduleId, signal, woke || !!params.expected, params.expected))) {
       throw new Error("machine unavailable");
     }
     signal.throwIfAborted();
@@ -1299,9 +1306,19 @@
     });
   }
 
+  const instanceHosts = new WeakMap();
   function frameHandlers(target, module, current, download, nonce, generation) {
     const card = target.surface === "overview";
+    let instances;
+    if (target.surface === "page" && module.instances?.navigation === 1 && state.info?.platform?.features?.includes("modules.instances")) {
+      instances = instanceHosts.get(target.frame);
+      if (!instances) {
+        instances = surfaceHost.createInstanceHost(window.OrqellaApi.request, (link, { signal }) => openModuleOnNode(link, signal));
+        instanceHosts.set(target.frame, instances);
+      }
+    }
     return {
+        instances,
         "system.pick_directory": (params, { signal }) => directoryPicker(target, nonce, params, generation ?? ++pickerGeneration, signal),
         "module.open": (params, { signal }) => card ? openCard(module, params.path, signal) : openModulePath(target.id, params),
         "modules.open": (params, { signal }) => card ? openCardPage(params, signal) : openModuleOnNode(params, signal),
