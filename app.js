@@ -7,7 +7,7 @@
   }[c]));
   // Must match package.json. The daemon refuses bundles outside its API range;
   // this is the shell's own half of the same contract.
-  const SHELL_VERSION = "0.8.2";
+  const SHELL_VERSION = "0.8.3";
   const SHELL_API_MIN = "1.1";
   const SHELL_API_MAX = "1.1";
 
@@ -236,6 +236,7 @@
 
   const Frames = window.OrqellaFrames;
   let surfaceHost;
+  let instanceTabs;
   let targetWithdrawal, createPreferences;
   let microphone;
   const {
@@ -1380,7 +1381,7 @@
       if (!channel || channel.nonce !== message.nonce || !event.ports[0] ||
           !frameNonceMatches(target.frame, "page", target.id, message.nonce) ||
           module.instances?.navigation !== 1 || !state.info?.platform?.features?.includes("modules.instances")) return;
-      window.OrqellaInstanceTabs.attach({
+      instanceTabs.attach({
         frame: target.frame, channel, port: event.ports[0], host: surfaceHost,
         source: () => Frames.frameModule("page", target.id),
         node: id => state.nodes.find(item => item.id === id && item.online !== false),
@@ -1847,14 +1848,17 @@
 
   (async () => {
     if (!(await bootstrapSession())) return showLockedShell();
-    [surfaceHost, window.OrqellaWorkspace, { targetWithdrawal, createPreferences }] = await Promise.all([
+    let createInstanceTabs;
+    [surfaceHost, window.OrqellaWorkspace, { targetWithdrawal, createPreferences }, { createInstanceTabs }] = await Promise.all([
       import("./js/surfaces.js"), import("./js/workspace.js"), import("./js/kit.js"),
+      import("./js/instance-tabs.js"),
     ]);
+    instanceTabs = createInstanceTabs();
     microphone = surfaceHost.createMicrophone();
     fullscreen = surfaceHost.createFullscreen({
       changed: enabled => document.documentElement.classList.toggle("shell-fullscreen", enabled),
     });
-    Frames.install({ state, $, host: surfaceHost, releaseInactiveViews, returnFromApp, peerEnded });
+    Frames.install({ state, $, host: surfaceHost, instanceTabs, releaseInactiveViews, returnFromApp, peerEnded });
     window.__orqellaSessionReady = true;
     installNativePullRefresh();
     window.addEventListener("focus", () => checkSessionExpiry().catch(() => {}));

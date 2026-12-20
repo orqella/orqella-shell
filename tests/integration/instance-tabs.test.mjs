@@ -7,13 +7,14 @@ import test from "node:test";
 // Only run real sidecars from explicitly supplied, locally reviewed sources.
 const { ORQELLA_TEST_MODULES: modules, ORQELLA_SHELL_KIT: kit } = process.env;
 test("Files switches installations; Terminal keeps local and peer PTYs in one strip", {
-  skip: !modules || !kit, timeout: 90000,
+  timeout: 90000,
 }, async t => {
+  assert.ok(modules && kit, "Set ORQELLA_TEST_MODULES and ORQELLA_SHELL_KIT to reviewed local sources");
   const { machine, daemon } = await import(resolve(kit, "conformance/fleet.mjs"));
   const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || "playwright");
   const peer = await machine(t, { machineId: "studio" });
   const hub = await machine(t, { machineId: "hub", routes: [peer.routeAs("studio")],
-    web: new URL("..", import.meta.url).pathname });
+    web: new URL("../..", import.meta.url).pathname });
   const ids = ["files", "terminal"];
   for (const [instance, name] of [[peer, "studio"], [hub, "local"]]) {
     await instance.stop();
@@ -40,7 +41,12 @@ test("Files switches installations; Terminal keeps local and peer PTYs in one st
   page.on("pageerror", error => t.diagnostic(error.message));
   const isolated = process.env.TEST_ISOLATED === "1";
   await hub.unlock(page, `/?module=sample&moduleOrigins=${Number(isolated)}`, isolated);
-  const open = id => page.locator(`[data-module="${id}"]`).first().click();
+  const open = async id => {
+    const button = page.locator(`#moduleNav button[data-module="${id}"]`);
+    await button.waitFor();
+    await button.press("Enter");
+    await page.locator(`#moduleFrame[data-frame-id="${id}"]`).waitFor();
+  };
   await page.locator('[data-module="files"]').first().waitFor();
   const headers = { "X-Orqella": "1" };
   for (const node of ["local", "studio"]) {
@@ -51,7 +57,8 @@ test("Files switches installations; Terminal keeps local and peer PTYs in one st
       const result = await page.request.post(`${url}/${id}/permissions/reviewed`, {
         headers, data: { permissions, permission_revision, sandbox_acknowledged: true },
       });
-      assert.ok(result.ok() && !(await result.json()).sidecar_error);
+      assert.ok(result.ok(), `${node}/${id}: permission review HTTP ${result.status()}`);
+      assert.equal((await result.json()).sidecar_error, undefined, `${node}/${id}: sidecar startup failed`);
     }
   }
   await page.reload();
@@ -89,7 +96,17 @@ test("Files switches installations; Terminal keeps local and peer PTYs in one st
     await page.keyboard.press("Enter");
     await terminal.filter({ hasText: `machine-${expected}` }).waitFor();
   };
-  await tabs.first().waitFor();
+  try {
+    await tabs.first().waitFor();
+  } catch (error) {
+    t.diagnostic(JSON.stringify(await main.locator("body").evaluate(() => ({
+      context: window.orqella?.context?.instances,
+      version: window.orqella?.context?.module?.version,
+      localStrip: !document.querySelector(".topbar")?.hidden,
+      banner: document.querySelector("#banner:not([hidden])")?.innerText,
+    }))));
+    throw error;
+  }
   assert.equal(await page.locator("#moduleFrame").evaluate(el => el.sandbox.contains("allow-same-origin")), isolated);
   await checkShell(main, "local");
   await plus.click();

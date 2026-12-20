@@ -4,6 +4,7 @@
   let state;
   let $;
   let host;
+  let instanceTabs;
   let releaseInactiveViews;
   let returnFromApp;
   let peerEnded;
@@ -14,7 +15,7 @@
   const startups = new Map();
 
   function install(ctx) {
-    ({ state, $, host, releaseInactiveViews, returnFromApp, peerEnded } = ctx);
+    ({ state, $, host, instanceTabs, releaseInactiveViews, returnFromApp, peerEnded } = ctx);
     ModuleOrigins = host.createOriginPolicy(global.OrqellaClient);
     if (!state.moduleBrokers) state.moduleBrokers = new Map();
   }
@@ -305,7 +306,7 @@
     const client = window.OrqellaClient?.client || "browser";
     const context = host.moduleContext({ module, node, surface, client, theme: currentTheme(), isolated: Boolean(moduleOriginFor(module)),
       instances: state.info?.platform?.features?.includes("modules.instances") });
-    if (context.instances && global.OrqellaInstanceTabs) context.instances.tabs = 1;
+    if (context.instances && instanceTabs) context.instances.tabs = 1;
     return context;
   }
 
@@ -366,7 +367,7 @@
 
   function sendThemeContext() {
     if (state.module) sendContextTo($("moduleFrame"), state.module, "page");
-    global.OrqellaInstanceTabs?.updateTheme(currentTheme());
+    instanceTabs?.updateTheme(currentTheme());
     global.OrqellaDashboard.updateTheme(currentTheme());
     for (const [id, frame] of state.settingsFrames) sendContextTo(frame, id, "settings");
   }

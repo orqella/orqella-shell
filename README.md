@@ -70,7 +70,7 @@ does not give either module a list of machines, a peer RPC or a socket.
 For the two-daemon regression, set `ORQELLA_TEST_MODULES` to the parent of
 reviewed Files and Terminal source trees, `ORQELLA_SHELL_KIT` to the Kit
 directory and `ORQELLA_TEST_DAEMON` to a debug daemon build, then run
-`node --test tests/instance-tabs.test.mjs` with Playwright available.
+`node --test tests/integration/instance-tabs.test.mjs` with Playwright available.
 Set `TEST_ISOLATED=1` to exercise isolated module origins as well.
 
 ## Dashboards

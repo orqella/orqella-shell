@@ -1,8 +1,6 @@
 // Optional page chrome. Each installation owns its own tab IDs, document,
 // RPCs and sockets. Only this dashboard sees the combined tab strip.
-(function (global) {
-  "use strict";
-
+export function createInstanceTabs(global = window) {
   let attached;
   function element(tag, className, text) {
     const el = document.createElement(tag);
@@ -278,10 +276,10 @@
     }, { once: true });
     listen(main);
   }
-  global.OrqellaInstanceTabs = {
+  return {
     attach,
     updateTheme(theme) {
       if (attached) for (const pane of attached.values()) pane.view?.update({ theme });
     },
   };
-})(window);
+}
