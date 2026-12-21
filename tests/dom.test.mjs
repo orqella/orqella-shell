@@ -1268,6 +1268,116 @@ test("a failed pin save is retried from the local pending state", { skip: domSki
   });
 });
 
+test("index picker manages Git sources and keeps the reviewed peer release on both requests", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    const support = { api: "1.1", sdk: 1, broker: 1, features: ["modules.index.sources", "modules.lifecycle.release-review"] };
+    await page.route("**/api/v1/info", route => {
+      const data = info(new URL(route.request().url()).origin);
+      data.platform.local = support;
+      return route.fulfill({ json: data });
+    });
+    await page.route("**/nodes/local/capabilities", route => route.fulfill({ json: { node: "local", state: "known", support } }));
+    const git = "git+https://example.test/catalog.git";
+    const peer = "machine:lab";
+    const signer = `ml-dsa-65:${"a".repeat(64)}`;
+    const digest = "b".repeat(64);
+    const release = { ...demoIndex.modules[0], official: false, change_action: "install", index_digest: digest };
+    const sources = [{ source: "", name: "Official" }, { source: "local", name: "Local" }, { source: peer, name: "Lab" }];
+    const writes = [];
+    await page.route("**/nodes/local/modules/lifecycle", route => {
+      const body = route.request().postDataJSON();
+      if (body.action === "index_catalog") {
+        if (body.index_source === git) return route.fulfill({ json: { index_url: git, modules: [{ ...release, name: "Git module" }] } });
+        if (body.index_source === "local") return route.fulfill({ json: { modules: [{ ...release, change_action: "installed", name: "Local build" }] } });
+        return route.fulfill({ json: { source: `${peer}#${signer}`, signer, trusted: true, modules: [{ ...release, name: "Shared build" }] } });
+      }
+      if (body.action !== "index_sources") writes.push(body);
+      if (body.action === "index_add") sources.push({ name: git, source: body.index_source, removable: true });
+      if (body.action === "index_remove") sources.pop();
+      if (body.action !== "install") return route.fulfill({ json: { sources } });
+      const plan = {
+        id: release.id, source: `index:${release.id}@${peer}#${signer}`, version: release.latest_version,
+        confirmation: "c".repeat(64), digest, action: "install", customized: false, source_changed: false,
+        signer_changed: false, added_permissions: ["backend"], removed_permissions: [], pending_permissions: ["backend"], changed_files: [],
+      };
+      return route.fulfill({ json: body.preview ? { plan } : { ok: true, module: plan } });
+    });
+    await page.reload();
+    await page.click("[data-view='settings']");
+    await page.selectOption("#indexPicker", "local");
+    await page.getByText("Local build", { exact: true }).waitFor();
+    assert.ok(await page.locator("[data-install-index]").isDisabled());
+    await page.click("#indexSources summary");
+    await page.selectOption("#indexKind", "git");
+    await page.fill("#indexAddress", git.slice(4));
+    await page.click("#indexAdd button");
+    await page.getByText("Git module", { exact: true }).waitFor();
+    assert.equal(await page.inputValue("#indexPicker"), git);
+    page.once("dialog", dialog => dialog.accept());
+    await page.click("#indexRemove");
+    await page.getByText("Demo index", { exact: true }).waitFor();
+    await page.selectOption("#indexPicker", peer);
+    await page.getByText("Shared build", { exact: true }).waitFor();
+    assert.ok(await page.locator("#moduleIndexSettings").evaluate(el => el.scrollWidth <= el.clientWidth));
+    page.once("dialog", dialog => dialog.accept());
+    await page.click("[data-install-index]");
+    await page.waitForSelector("#settingsModuleSelect");
+    assert.deepEqual(writes.map(body => body.action), ["index_add", "index_remove", "install", "install"]);
+    for (const body of writes.slice(2)) {
+      assert.equal(body.index_source, `${peer}#${signer}`);
+      assert.equal(body.index_digest, digest);
+      assert.equal(body.index_version, release.latest_version);
+    }
+    assert.equal(writes[2].preview, true);
+    assert.equal(writes[3].confirmation, "c".repeat(64));
+    assert.deepEqual(errors, []);
+  }, { viewport: { width: 390, height: 800 } });
+});
+
+test("a late or unavailable HTTPS index cannot replace the active catalog", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.click("[data-view='settings']");
+    await page.waitForSelector(".module-index-item");
+    assert.ok(await page.locator("#indexSources").isHidden(), "legacy hubs use their default catalog");
+    await page.route("**/api/v1/info", route => {
+      const data = info(new URL(route.request().url()).origin);
+      data.platform.local = { api: "1.1", features: ["modules.index.sources"] };
+      return route.fulfill({ json: data });
+    });
+    const endpoint = "https://example.org/api/modules";
+    let delayed;
+    let failed = false;
+    await page.route("**/nodes/local/modules/lifecycle", route => {
+      const body = route.request().postDataJSON();
+      if (body.action === "index_sources") return route.fulfill({ json: { sources: [
+        { source: "", name: "Official" }, { source: endpoint, name: "Team", removable: true },
+      ] } });
+      if (failed) return route.fulfill({ status: 400, body: "Index offline" });
+      delayed = route;
+    });
+    await page.reload();
+    await page.click("[data-view='settings']");
+    await page.waitForSelector("#indexPicker");
+    const pending = page.waitForRequest(req => req.url().endsWith("/modules/lifecycle") && req.postDataJSON().index_source === endpoint);
+    await page.selectOption("#indexPicker", endpoint);
+    await pending;
+    await page.selectOption("#indexPicker", "");
+    await page.waitForSelector(".module-index-item");
+    await delayed.fulfill({ json: { index_url: endpoint, modules: [] } });
+    failed = true;
+    await page.fill("#moduleSearch", "Demo");
+    assert.equal(await page.locator(".module-index-item").count(), 1);
+    await page.selectOption("#indexPicker", endpoint);
+    await page.getByText("Module index unavailable").waitFor();
+    assert.equal(await page.locator("[data-install-index]").count(), 0);
+    assert.ok(await page.locator("#indexRemove").isVisible());
+    await page.selectOption("#indexPicker", "");
+    await page.waitForSelector(".module-index-item");
+    assert.equal(await page.inputValue("#moduleSearch"), "Demo");
+    assert.deepEqual(errors, []);
+  });
+});
+
 test("settings shortcuts reuse General drafts and checks, loading change history only on request", { skip: domSkip }, async () => {
   await withPage(async (page, errors) => {
     const calls = [];

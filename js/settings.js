@@ -43,11 +43,27 @@
   let themeBusy = false;
   let moduleIndexData = null;
   let moduleIndexNode = null;
+  let indexLoad = 0;
+  const indexChoices = new Map();
   const dashboardSyncBusy = new Set();
   const dashboardRetries = new Map();
-  async function management(node) {
+  const lifecyclePath = node => `/api/v1/nodes/${encodeURIComponent(node)}/modules/lifecycle`;
+  async function management(node, selection) {
     const { moduleAdmin } = await import("./admin.js");
-    return moduleAdmin(global.OrqellaApi, node);
+    const hub = global.OrqellaApi;
+    if (!selection) return moduleAdmin(hub, node);
+    // Bind both halves of the Kit's single-use review to the same catalog.
+    // Never consult the live picker after a preview has been requested.
+    return moduleAdmin({
+      target: hub.target,
+      request(path, options) {
+        if (path !== lifecyclePath(node) || options?.body?.index_id !== selection.id) {
+          throw new Error("Unexpected module index request.");
+        }
+        const body = { ...options.body, index_source: selection.source, index_digest: selection.digest };
+        return hub.request(path, { ...options, body });
+      },
+    }, node);
   }
 
   function selectedModules() {
@@ -67,9 +83,16 @@
   }
 
   async function previewChange(node, request, bulk = false) {
-    const review = await (await management(node)).preview(request);
+    const review = await (await management(node, request.selection)).preview(request);
     if (bulk && !review.bulkEligible) return null;
     const { plan, approval } = review;
+    const selected = request.selection;
+    if (selected) {
+      const label = selected.source === "official" ? `index:${selected.id}` : `index:${selected.id}@${selected.source}`;
+      if (plan.source !== label || plan.digest !== selected.digest || plan.version !== request.index_version) {
+        throw new Error("The source or release changed. Refresh the index.");
+      }
+    }
     const lines = [
       `${request.action === "restore" ? "Restore code" : changeLabels[plan.action]} · ${plan.id} on ${machineName(node)} (${node})`,
       plan.signer_changed && `Git signer changed from ${plan.previous_signer || "unknown"} to ${plan.git_signer || "unknown"}.\nAll grants reset. Runtime data and storage stay. New code can read existing settings immediately.`,
@@ -95,7 +118,8 @@
 
   async function reviewChange(node, request) {
     const change = await previewChange(node, request);
-    if (!change || state.node !== node || !window.confirm(`${change.text}\n\nApply this change?`)) return null;
+    if (!change || state.node !== node || (request.catalog && request.catalog !== moduleIndexData) ||
+        !window.confirm(`${change.text}\n\nApply this change?`)) return null;
     return change.apply();
   }
 
@@ -289,6 +313,13 @@
 
   function openModuleIndex(query = "") {
     if (state.settingsTab !== "general") showSettingsTab("general");
+    const picker = $("indexPicker");
+    const requested = indexChoices.get(state.node);
+    const choice = requested === "official" && !picker?.querySelector('option[value="official"]') ? "" : requested;
+    if (picker && picker.value !== choice && [...picker.options].some(option => option.value === choice)) {
+      picker.value = choice;
+      picker.onchange();
+    }
     const search = $("moduleSearch");
     search.value = query;
     renderModuleIndex();
@@ -807,7 +838,7 @@
         </div>
         <div class="module-index-action">
           <button class="button ${action === "Update" || action === "Install" ? "" : "ghost"}" type="button" data-install-index="${esc(module.id)}" ${disabled ? "disabled" : ""}>${action}</button>
-          ${module.source_type ? `<span class="small muted">${module.source_type === "archive" ? "release" : "git"}</span>` : ""}
+          ${module.source_type ? `<span class="small muted">${module.source_type === "archive" ? "release" : module.source_type === "machine" ? "local code" : "git"}</span>` : ""}
         </div>
       </article>`;
     }).join("");
@@ -818,10 +849,91 @@
     });
   }
 
+  function catalogRequest(node, action, source = "") {
+    return global.OrqellaApi.request(lifecyclePath(node), {
+      method: "POST", body: { action, index_source: source }, timeoutMs: 130000,
+    });
+  }
+
+  async function setupIndexSources() {
+    const node = state.node || "local";
+    const controls = $("indexSources");
+    const picker = $("indexPicker");
+    const remove = $("indexRemove");
+    const address = $("indexAddress");
+    const form = $("indexAdd");
+    const current = () => controls.isConnected && (state.node || "local") === node;
+    const show = ({ sources }, choice) => {
+      if (!current()) return;
+      picker.replaceChildren(...sources.map(item => {
+        const option = new Option(`${item.name}${item.online === false ? " (offline)" : ""}`, item.source);
+        option.dataset.removable = String(item.removable === true);
+        return option;
+      }));
+      picker.value = sources.some(item => item.source === choice) ? choice : "";
+      controls.hidden = false;
+      picker.onchange();
+    };
+    picker.onchange = () => {
+      indexChoices.set(node, picker.value);
+      remove.hidden = picker.selectedOptions[0]?.dataset.removable !== "true";
+      void loadModuleIndex();
+    };
+    const edit = async (action, source) => {
+      const fields = [...controls.querySelectorAll("button, input, select")];
+      fields.forEach(el => { el.disabled = true; });
+      const status = $("indexEditStatus");
+      status.textContent = action === "index_add" ? "Checking index…" : "Removing index…";
+      try {
+        const result = await catalogRequest(node, action, source);
+        if (!current()) return;
+        status.textContent = "";
+        if (action === "index_add") {
+          address.value = "";
+          form.closest("details").open = false;
+        }
+        show(result, action === "index_add" ? source : "");
+      } catch (error) {
+        status.textContent = `${error.message} Check the source list before trying again.`;
+      } finally {
+        fields.forEach(el => { el.disabled = false; });
+      }
+    };
+    form.onsubmit = event => {
+      event.preventDefault();
+      const source = ($("indexKind").value === "git" ? "git+" : "") + address.value.trim();
+      void edit("index_add", source);
+    };
+    remove.onclick = () => {
+      if (confirm(`Remove ${picker.value} from ${machineName(node)}? Installed modules stay, but updates from this index will stop.`)) {
+        void edit("index_remove", picker.value);
+      }
+    };
+    try {
+      const supported = caps => /^1\.\d+$/.test(caps?.api) && caps.features?.includes("modules.index.sources");
+      const local = state.info?.platform?.local;
+      if (supported(local)) {
+        const caps = node === "local" ? { node, state: "known", support: local } : await global.OrqellaApi.target(node).capabilities();
+        if (caps?.node === node && caps.state === "known" && supported(caps.support)) {
+          const result = await catalogRequest(node, "index_sources");
+          return show(result, indexChoices.get(node));
+        }
+      }
+    } catch (error) {
+      if (current()) toast("Index sources unavailable", error.message, "bad");
+    }
+    if (current()) void loadModuleIndex();
+  }
+
   async function loadModuleIndex() {
     const list = $("moduleIndexList");
     const status = $("moduleIndexStatus");
-    if (!list || list.hasAttribute("aria-busy")) return;
+    if (!list) return;
+    const load = ++indexLoad;
+    const source = $("indexPicker").value;
+    const hint = $("indexHint");
+    hint.textContent = "";
+    list.replaceChildren();
     const node = state.node || "local";
     moduleIndexData = null;
     moduleIndexNode = node;
@@ -830,8 +942,18 @@
     refreshButton.disabled = true;
     if (status) status.textContent = "Loading…";
     try {
-      const data = await (await management(node)).catalog();
-      if (!list.isConnected || (state.node || "local") !== node) return;
+      const data = source ? await catalogRequest(node, "index_catalog", source) : await (await management(node)).catalog();
+      if (load !== indexLoad || !list.isConnected || (state.node || "local") !== node) return;
+      if (!Array.isArray(data?.modules)) throw new Error("Invalid catalog.");
+      if (source === "local") {
+        hint.textContent = "Installed local builds and edits appear here automatically. To copy code, switch to the destination machine and choose this machine’s index there.";
+      } else if (source.startsWith("machine:")) {
+        if (data.source !== `${source}#${data.signer}` || !/^ml-dsa-65:[a-f0-9]{64}$/.test(data.signer)) throw new Error("Unexpected machine index.");
+        hint.textContent = data.trusted
+          ? `Signed code only. Settings, data and permissions stay on the source machine. ${data.signer}`
+          : `Verify ${data.signer} with “orqella module key” on the source. On ${machineName(node)}, run “orqella module trust <public-key>”, then refresh.`;
+      } else if (source && source !== "official" && data.index_url !== source) throw new Error("Unexpected module index.");
+      if (data.skipped > 0) hint.textContent += ` Skipped ${data.skipped} unreadable or incomplete builds.`;
       moduleIndexData = data;
       renderModuleIndex();
       // This is the last section. While the list was empty the scroll position
@@ -842,25 +964,33 @@
         section.scrollIntoView({ block: "start" });
       }
     } catch (error) {
-      if (!list.isConnected || (state.node || "local") !== node) return;
-      list.innerHTML = `<div class="empty" style="padding:16px"><h3>Module index unavailable</h3><p>${esc(error.message)}</p><p class="small muted">Check the index URL in config.toml on ${esc(machineName(node))}.</p></div>`;
+      if (load !== indexLoad || !list.isConnected || (state.node || "local") !== node) return;
+      list.innerHTML = `<div class="empty" style="padding:16px"><h3>Module index unavailable</h3><p>${esc(error.message)}</p></div>`;
       if (status) status.textContent = "Unavailable";
     } finally {
-      list.removeAttribute("aria-busy");
-      refreshButton.disabled = false;
+      if (load === indexLoad) {
+        list.removeAttribute("aria-busy");
+        refreshButton.disabled = false;
+      }
     }
   }
 
   async function installIndexModule(module, button) {
     if (!module?.id) return;
     const node = state.node || "local";
-    if (moduleIndexNode !== node) return;
+    if (moduleIndexNode !== node || !moduleIndexData?.modules.includes(module) || !button.isConnected) return;
+    const source = $("indexPicker").value;
+    const peer = source.startsWith("machine:");
+    if (source === "local" || (peer && !moduleIndexData.trusted)) return;
+    if (source && !/^[a-f0-9]{64}$/.test(module.index_digest)) return toast("Refresh the index", "Missing module digest.", "bad");
     const original = button.textContent;
     button.disabled = true;
     button.textContent = "Installing…";
     try {
       const result = await reviewChange(node, {
         action: "install", index_id: module.id, index_version: module.latest_version || "",
+        catalog: moduleIndexData,
+        selection: source ? { id: module.id, source: peer ? moduleIndexData.source : source, digest: module.index_digest || "" } : null,
       });
       if (!result) return;
       fleet.invalidate();
@@ -1006,6 +1136,24 @@
             <p class="small muted">Only trusted signatures are accepted. Imports add code without permissions or data and cannot replace installed modules.</p>
             <div class="row wrap"><input class="field" type="file" accept=".zip,application/zip" id="moduleZip" aria-label="Signed module ZIP"><button type="button" class="button ghost" id="importModule" disabled>Import code</button></div>
           </details>` : ""}
+          <div id="indexSources" hidden>
+            <div class="install-bar">
+              <label for="indexPicker">Module index</label>
+              <select class="field" id="indexPicker"></select>
+              <button class="button ghost small-button" type="button" id="indexRemove" hidden>Remove index</button>
+            </div>
+            <details class="module-install-advanced">
+              <summary>Add another index</summary>
+              <p class="small muted">Choose a Git repository with index.json at the root of its default branch, or an HTTPS endpoint serving the same JSON. Only add sources you trust.</p>
+              <form class="install-bar" id="indexAdd">
+                <select class="field install-branch" aria-label="Index type" id="indexKind"><option value="https">HTTPS endpoint</option><option value="git">Git repository</option></select>
+                <input class="field" type="url" id="indexAddress" aria-label="Index URL" required pattern="https://.+" autocomplete="off" placeholder="https://example.org/modules/index.json">
+                <button class="button" type="submit">Add index</button>
+              </form>
+            </details>
+            <div class="small muted" role="status" id="indexEditStatus"></div>
+          </div>
+          <p class="small muted" id="indexHint"></p>
           <div class="module-index-toolbar"><input type="search" class="field" id="moduleSearch" aria-label="Search modules" placeholder="Search modules" autocomplete="off"><span class="small muted" id="moduleIndexStatus" role="status">Loading…</span></div>
           <div class="module-index-list" id="moduleIndexList"><p class="small muted" style="padding:12px">Loading module index…</p></div>
         </div>
@@ -1096,7 +1244,7 @@
     $("newModule").onclick = () => selectView("build");
     $("moduleIndexRefresh").onclick = () => void loadModuleIndex();
     $("moduleSearch").oninput = () => renderModuleIndex();
-    void loadModuleIndex();
+    void setupIndexSources();
     renderMachineList();
     void requestTailnetStatus();
     const zip = $("moduleZip"), importButton = $("importModule");
@@ -1849,7 +1997,11 @@
     const admin = management(owner);
     admin.then(client => { download.href = client.exportPath(module.id); })
       .catch(error => { download.textContent = error.message; });
-    panel.querySelector("[data-open-index]")?.addEventListener("click", () => openModuleIndex(module.id));
+    panel.querySelector("[data-open-index]")?.addEventListener("click", () => {
+      const source = module.source.split("@").slice(1).join("@").split("#")[0] || "official";
+      indexChoices.set(owner, source);
+      openModuleIndex(module.id);
+    });
     panel.querySelectorAll("[data-open]").forEach((button) => button.onclick = () => selectModule(button.dataset.open));
     panel.querySelectorAll("[data-page-toggle]").forEach((input) => input.onchange = () => {
       setPageVisible(moduleKey(module), input.checked);

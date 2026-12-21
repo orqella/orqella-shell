@@ -108,6 +108,21 @@ the hub's order stays in place. **Compare orders** previews the change.
 Choose **Apply my order** to move the surviving dashboards, or **Dismiss**
 to keep the current order. New dashboards keep their positions.
 
+## Module indexes
+
+Choose the destination machine, then **Settings → General → Install module**.
+Use **Module index** to browse one source at a time. **Add another index**
+accepts a Git clone URL over HTTPS (root `index.json` on the default branch)
+or an HTTPS endpoint serving the same JSON. Sources are saved on that
+machine. Removing an index keeps its installations. Older hubs show their
+configured catalog.
+
+**Local modules** lists installed local builds and edits on refresh. To
+copy one, select the destination machine and pick the development machine
+as the index. Check its fingerprint with `orqella module key` on the source
+and trust its public key on the destination before installing. Review the
+signed code and permissions there. Data, settings and grants stay behind.
+
 ## Build workspace
 
 Choose **New module** or **Edit existing** on the selected machine. **Edit
