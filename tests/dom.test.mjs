@@ -717,9 +717,13 @@ for (const empty of [false, true]) {
       assert.match(await dialog.innerText(), /New access on install: node.metrics/);
       assert.ok(await dialog.evaluate(d => d.scrollWidth <= d.clientWidth));
       await page.keyboard.press("Escape");
+      await page.waitForSelector("[data-install-index=system]:focus:enabled");
       assert.equal(writes.length, 1);
-      await page.click("[data-install-index=system]");
-      await dialog.getByText("Install System", { exact: true }).click();
+      await page.keyboard.press("Enter");
+      await dialog.locator("[value=cancel]:focus").waitFor();
+      await page.keyboard.press("Tab");
+      assert.equal(await dialog.locator(":focus").innerText(), "Install System");
+      await page.keyboard.press("Enter");
       await page.waitForSelector(empty ? "#newDashboardName" : "[data-overview-frame=system]");
       assert.equal(writes.length, 3);
       assert.equal(writes[2].confirmation, "c".repeat(64));

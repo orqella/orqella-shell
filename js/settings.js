@@ -1270,6 +1270,13 @@
     } finally {
       button.disabled = false;
       button.textContent = original;
+      // Disabling Install while the preview loads prevents the dialog from
+      // restoring focus itself. Leave a newer selection or destination alone.
+      if (button.isConnected && document.activeElement === document.body &&
+          state.view === "settings" && state.settingsTab === "general" &&
+          (state.node || "local") === node && moduleIndexData?.modules.includes(module)) {
+        button.focus();
+      }
     }
   }
 
