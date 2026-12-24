@@ -413,7 +413,7 @@ h3 { font-size: 14px; font-weight: 560; }
   font-size: 12px;
 }
 .button:hover { filter: brightness(1.04); }
-.button:disabled { opacity: .45; cursor: not-allowed; }
+.button:disabled, .button[aria-disabled="true"] { opacity: .45; cursor: not-allowed; }
 .button.ghost { background: transparent; color: var(--ink); border-color: var(--line); font-weight: 500; }
 .button.ghost:hover { border-color: var(--line-strong); }
 .button.danger { background: transparent; color: var(--red); border-color: var(--danger-border); }

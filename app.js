@@ -7,7 +7,7 @@
   }[c]));
   // Must match package.json. The daemon refuses bundles outside its API range;
   // this is the shell's own half of the same contract.
-  const SHELL_VERSION = "0.10.1";
+  const SHELL_VERSION = "0.10.2";
   const SHELL_API_MIN = "1.1";
   const SHELL_API_MAX = "1.1";
 
@@ -610,8 +610,12 @@
 
   function setMobileMenu(open) {
     const menu = $("mobileMenu");
+    const trigger = $("mobileMenuButton");
+    const returnFocus = !open && menu.contains(document.activeElement);
     menu.hidden = !open;
-    $("mobileMenuButton").setAttribute("aria-expanded", String(open));
+    trigger.setAttribute("aria-expanded", String(open));
+    if (returnFocus) trigger.focus({ preventScroll: true });
+    if (open) menu.querySelector(".nav-item")?.focus();
   }
 
   function positionNodeMenu() {
@@ -696,9 +700,16 @@
 
     const html = `<div class="mobile-menu-section"><p class="mobile-menu-heading">Pages</p>${pages}</div><div class="mobile-menu-section"><p class="mobile-menu-heading">Dashboard</p>${utility}</div>`;
     if (html !== mobileMenuSignature) {
+      const focused = menu.contains(document.activeElement) ? document.activeElement.dataset : null;
       mobileMenuSignature = html;
       menu.innerHTML = html;
       bindPageReorder(menu);
+      if (!menu.hidden && (focused || document.activeElement === $("mobileMenuButton"))) {
+        const items = [...menu.querySelectorAll(".nav-item")];
+        const match = focused && items.find(item => focused.pageKey ?
+          item.dataset.pageKey === focused.pageKey : item.dataset.mobileView === focused.mobileView);
+        (match || items[0])?.focus();
+      }
       menu.querySelectorAll("[data-mobile-view]").forEach((button) => {
         button.onclick = () => {
           setMobileMenu(false);

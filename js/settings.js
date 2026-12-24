@@ -541,6 +541,12 @@
           if (!current()) return dialog.close();
           const preview = action === "preview";
           if (action === "replace" && !confirm(`Replace “${previous.review.matching[0]}” on ${node.name} (${previous.destination})? A separate recovery board will be kept.`)) return;
+          // Keep the next Tab in this destination when replacing its actions.
+          if (document.activeElement === button) {
+            const heading = row.querySelector("h3");
+            heading.tabIndex = -1;
+            heading.focus({ preventScroll: true });
+          }
           actions.replaceChildren();
           status.textContent = preview ? "Checking destination…" : "Copying…";
           if (!preview) {
@@ -694,6 +700,9 @@
       if (button.hasAttribute("data-dashboard-retry") && !previous) return;
       const dashboard = state.dashboards.find((entry) => entry.id === id);
       if (!dashboard || dashboardSyncBusy.has(id)) return;
+      const restoreFocus = document.activeElement === button;
+      const source = button.hasAttribute("data-dashboard-template") ? "data-dashboard-template" :
+        previous ? "data-dashboard-retry" : "data-dashboard-sync";
       dashboardSyncBusy.add(id);
       button.disabled = true;
       button.textContent = "Syncing…";
@@ -736,6 +745,12 @@
         dashboardSyncBusy.delete(id);
         if (state.view === "settings" && state.settingsTab === "dashboards") {
           renderSettingsDashboards();
+          if (restoreFocus && panel.isConnected && document.activeElement === document.body) {
+            const controls = [...panel.querySelectorAll(`[${source}], [data-dashboard-sync]`)];
+            const target = controls.find(el => el.getAttribute(source) === id) ||
+              controls.find(el => el.dataset.dashboardSync === id);
+            target?.focus();
+          }
         }
       }
     });
@@ -1981,7 +1996,9 @@
   function setMachineButton(button, label, { disabled = false, ghost = true, phase = "idle" } = {}) {
     if (!button) return;
     button.dataset.phase = phase;
-    button.disabled = disabled;
+    // machineAction ignores activation while busy. Keep focus on this machine
+    // when its check becomes an update offer, unless the user moves away.
+    button.setAttribute("aria-disabled", String(disabled));
     button.textContent = label;
     button.classList.toggle("ghost", ghost);
   }

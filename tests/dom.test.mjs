@@ -2715,6 +2715,35 @@ test("header chrome follows the visual viewport after rotation", { skip: domSkip
   }, { viewport: { width: 390, height: 844 }, visualViewport: true });
 });
 
+test("a pending update check ignores repeated keys and leaves new focus alone", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    let release, checks = 0;
+    const blocked = new Promise(resolve => { release = resolve; });
+    await page.route("**/api/v1/update/check/local", async route => {
+      checks++;
+      await blocked;
+      await route.fallback();
+    });
+    await page.click("[data-view='settings']");
+    const action = page.locator("[data-machine-action='local']");
+    try {
+      const request = page.waitForRequest("**/api/v1/update/check/local");
+      await action.press("Enter");
+      await request;
+      assert.equal(await action.getAttribute("aria-disabled"), "true");
+      assert.ok(await action.evaluate(el => document.activeElement === el));
+      await page.keyboard.press("Enter");
+      await page.keyboard.press("Space");
+      await page.keyboard.press("Tab");
+      assert.ok(await action.evaluate(el => document.activeElement !== el));
+    } finally { release(); }
+    await action.getByText("Update", { exact: true }).waitFor({ timeout: 5000 });
+    assert.equal(checks, 1);
+    assert.ok(await action.evaluate(el => document.activeElement !== el));
+    assert.deepEqual(errors, []);
+  });
+});
+
 test("machine check confirms the signed daemon release and reports a manual restart", { skip: domSkip }, async () => {
   await withPage(async (page, errors) => {
     const submissions = [], prompts = [];
@@ -2732,15 +2761,16 @@ test("machine check confirms the signed daemon release and reports a manual rest
     await page.click("[data-view='settings']");
     const action = page.locator("[data-machine-action='local']");
     assert.equal(await action.textContent(), "Check for updates");
-    await action.click();
+    await action.press("Enter");
     await page.waitForFunction(() =>
       document.querySelector("[data-machine-action='local']")?.textContent === "Update"
     );
-    await action.click();
+    assert.ok(await action.evaluate(el => document.activeElement === el));
+    await page.keyboard.press("Enter");
     assert.match(prompts[0], /test-machine.*1\.0\.0 → v2\.0\.0.*example\/daemon/s);
     assert.ok(prompts[0].includes("b".repeat(64)));
     assert.deepEqual(submissions, []);
-    await action.click();
+    await page.keyboard.press("Enter");
     await page.locator("#toasts", { hasText: "Restart required" }).waitFor();
     assert.match(prompts[0], /Terminal sessions.*cancel to update later/);
     await page.goto(new URL("/?settings=updates", page.url()).href);
@@ -2862,12 +2892,17 @@ test("board copy previews one computer and rechecks after a competing edit witho
     await page.reload();
     await page.click("[data-view='settings']");
     await page.click("[data-settings-tab='dashboards']");
-    await page.getByText("Copy to computers…").click();
+    await page.getByText("Copy as template…").press("Enter");
+    await page.keyboard.press("Escape");
+    await page.waitForSelector("[data-dashboard-template='dashboard-home']:focus");
+    await page.getByText("Copy to computers…").press("Enter");
     assert.equal(calls.length, 0);
     const dialog = page.locator("dialog.board-copy");
-    await dialog.getByRole("button", { name: "Preview", exact: true }).click();
+    await dialog.getByRole("button", { name: "Preview", exact: true }).press("Enter");
     await dialog.locator('[role="status"]').filter({ hasNotText: "Checking destination" }).waitFor();
     assert.match(await dialog.innerText(), /Omitted: other/);
+    await page.keyboard.press("Tab");
+    assert.equal(await dialog.locator(":focus").innerText(), "Create Work (copy 1)");
     page.once("dialog", d => d.dismiss());
     await dialog.getByText("Replace…").click();
     assert.equal(calls.length, 1);
@@ -2878,7 +2913,8 @@ test("board copy previews one computer and rechecks after a competing edit witho
     await dialog.getByText(/Copied as Work/).waitFor();
     assert.deepEqual(calls.map(c => c.node), ["peer", "peer", "peer", "peer"]);
     assert.deepEqual(calls.map(c => c.action), ["preview", {replace:{review}}, "preview", {create:{review}}]);
-    await dialog.getByText("Close").click();
+    await dialog.getByText("Close").press("Enter");
+    await page.waitForSelector("[data-dashboard-sync='dashboard-home']:focus");
     assert.deepEqual(errors, []);
   }, { nodes:[{ id:"local", name:"Here", online:true }, { id:"peer", name:"Studio", online:true }] });
 });
@@ -3428,6 +3464,19 @@ test("keyboard edits the mobile order and height independently of desktop", { sk
     modules: [demoModule, { ...demoModule, id: "second", name: "Second" }],
     viewport: { width: 600, height: 900 },
   });
+});
+
+test("keyboard enters mobile navigation directly and Escape returns to the trigger", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    page.setDefaultTimeout(4000);
+    await page.waitForSelector("#overviewEditToggle");
+    await page.locator("#mobileMenuButton").press("Enter");
+    await page.waitForSelector("#mobileMenu button:focus");
+    await page.keyboard.press("Escape");
+    await page.waitForSelector("#mobileMenuButton:focus");
+    assert.equal(await page.locator("#mobileMenu").isVisible(), false);
+    assert.deepEqual(errors, []);
+  }, { viewport: { width: 390, height: 844 } });
 });
 
 test("keyboard reorders focused page buttons in the rail and mobile menu only while editing", { skip: domSkip }, async () => {
