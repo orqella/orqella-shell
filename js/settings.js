@@ -1301,7 +1301,7 @@
   }
 
   function runningSummary() {
-    const client = window.OrqellaClient || {};
+    const adapter = window.OrqellaClient || {};
     const marker = document.querySelector("script[data-installation][data-version]")?.dataset;
     const source = marker?.generation ? "installed release" : marker?.development !== undefined
       ? "development directory" : marker ? "embedded" : "source unknown";
@@ -1313,10 +1313,10 @@
       : focusAvailable() ? "Focus is available on enabled app pages."
       : "Focus unavailable or still checking. Verify client support, publisher approval and interface policy in recovery.";
     return `<div id="runningSummary" class="small">
-      <p>Client: ${esc(client.client || "browser")}${client.sharedOrigin ? " · shared origin" : ""} · Interface: Dashboard v${esc(marker?.version || dashboardVersion)} (${source})</p>
+      <p>Client: ${esc(adapter.client || "browser")}${adapter.sharedOrigin ? " · shared origin" : ""} · Interface: Dashboard v${esc(marker?.version || dashboardVersion)} (${source})</p>
       <p>Selected computer: ${esc(machineName(state.node))} (${esc(target?.machine_id || (state.node === "local" ? state.info.config.machine_id : state.node))}) · ${target?.access_denied ? "Access blocked" : target?.online ? "Connected" : "Unavailable"}</p>
       <details><summary>App versions and missing controls</summary>
-        <p>${focus} ${typeof client.resolveApp === "function" ? "Home Screen actions depend on the app and its approvals." : "Home Screen setup needs a supported Mobile client."}</p>
+        <p>${focus} ${typeof adapter.resolveApp === "function" ? "Home Screen actions depend on the app and its approvals." : "Home Screen setup needs a supported Mobile client."}</p>
         <p>${features.includes("dashboards.copy.review") ? "Reviewed board copies require support on the destination too." : "Update the serving hub for reviewed board copies."}</p>
         <p>${esc(apps.map(m => `${m.name} (${m.id}) · ${m.version}${m.enabled ? "" : " · disabled"}`).join("; ") || "No app inventory available.")}</p>
         <p>Hub API ${esc(state.info.api_version || "unknown")} · ${esc(features.join(", ") || "Capabilities unknown")}</p>
