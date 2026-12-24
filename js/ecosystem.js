@@ -6,11 +6,13 @@
   let $;
   let esc;
   let openModuleOnNode;
+  let openCard;
   let state;
   let selectView;
   let wakeAndSelect;
   let openPermissions;
   let moduleIconUrl;
+  let machineLabel;
 
   const CACHE_KEY = "orqella.ecosystem.cache.v1";
   const PINS_KEY = "orqella.ecosystem.pins.snapshot.v1";
@@ -38,7 +40,7 @@
   let globalsInstalled = false;
 
   function install(ctx) {
-    ({ $, esc, openModuleOnNode, state, selectView, wakeAndSelect, openPermissions, moduleIconUrl } = ctx);
+    ({ $, esc, openModuleOnNode, openCard, state, selectView, wakeAndSelect, openPermissions, moduleIconUrl, machineLabel } = ctx);
     if (globalsInstalled) return;
     globalsInstalled = true;
     document.addEventListener("visibilitychange", () => {
@@ -172,11 +174,12 @@
       const live = Boolean(snapshot && node.online !== false && !errorByNode.has(node.id));
       const cached = sheet.cache.nodes[node.id];
       const all = snapshot?.modules || cached?.modules || [];
-      const modules = all.filter(module => module.has_page && module.enabled);
+      const modules = all.filter(module => (module.has_page || module.has_overview) && module.enabled);
       const errorEntry = errorByNode.get(node.id);
       nodes.push({
         id: node.id,
-        name: String(node.name || cached?.name || node.id),
+        name: String(node.name && machineLabel ? machineLabel(node.id) : node.name || cached?.name || node.id),
+        originalName: String(node.name || cached?.name || node.id),
         local: node.local === true || node.id === "local",
         denied: Boolean(node.access_denied),
         wake: Boolean(node.wake && !node.access_denied),
@@ -185,7 +188,7 @@
         cachedAt: live ? "" : (cached?.saved_at || ""),
         checkedAt: typeof node.checked_at === "string" ? node.checked_at : "",
         error: String(errorEntry?.error || node.error || ""),
-        modules,
+        modules, inventory: all,
       });
     }
 
@@ -211,12 +214,12 @@
       if (!node.live) continue;
       const { modules } = sheet.inventory.get(node.id);
       const previous = next[node.id];
-      const unchanged = previous?.name === node.name
+      const unchanged = previous?.name === node.originalName
         && JSON.stringify(previous.modules) === JSON.stringify(modules);
       const lastSaved = Date.parse(previous?.saved_at || "") || 0;
       const refreshStamp = Date.now() - lastSaved > 5 * 60 * 1000;
       if (!unchanged || refreshStamp) {
-        next[node.id] = { saved_at: savedAt, name: node.name, modules };
+        next[node.id] = { saved_at: savedAt, name: node.originalName, modules };
         changed = true;
       }
     }
@@ -369,7 +372,7 @@
         ${renderMark(node, module)}
         <span class="app-copy">
           <span class="app-name">${esc(module.name)}</span>
-          <span class="app-machine">${online ? "" : "Offline · "}${esc(detail)}</span>
+          <span class="app-machine">${online ? "" : "Offline · "}${!multiple && !module.has_page ? "Card · " : ""}${esc(detail)}</span>
         </span>
         ${multiple ? '<span class="app-chevron" aria-hidden="true">›</span>' : ""}
       </button>
@@ -413,7 +416,7 @@
         ${Home.art(Math.max(0, Home.suggestions.indexOf(suggestion)))}${renderMark(node, module)}
         <strong>${esc(module.name)} is installed on ${esc(node.name)}</strong>
         <span>${esc(suggestion?.text || module.description)}</span>
-        <b>Open ${esc(module.name)} →</b>
+        <b>${module.has_page ? "Open" : "Find card:"} ${esc(module.name)} →</b>
       </button>
       ${pinButton(node, module)}
       ${pending ? `<button class="button ghost" type="button" data-review-first="${esc(module.id)}">Review permissions</button>` : ""}
@@ -743,6 +746,7 @@
     sheet.opening = attempt;
     setStatus(wake ? `Waking ${node.name}…` : `Opening ${module.name}…`);
     try {
+      if (!module.has_page && module.has_overview) return await openCard(node.id, module.id);
       await openModuleOnNode({
         module: module.id,
         node: node.id,

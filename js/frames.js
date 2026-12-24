@@ -9,13 +9,14 @@
   let returnFromApp;
   let peerEnded;
   let appRequest;
+  let updateTitle;
   let ModuleOrigins;
   const bindings = new Map();
   const frameOrigins = new Map();
   const startups = new Map();
 
   function install(ctx) {
-    ({ state, $, host, instanceTabs, releaseInactiveViews, returnFromApp, peerEnded } = ctx);
+    ({ state, $, host, instanceTabs, releaseInactiveViews, returnFromApp, peerEnded, updateTitle } = ctx);
     ModuleOrigins = host.createOriginPolicy(global.OrqellaClient);
     if (!state.moduleBrokers) state.moduleBrokers = new Map();
   }
@@ -476,6 +477,7 @@
       caller?.removeEventListener("abort", cancel);
       shown = true;
       state.app = { title, mount: payload.mount, node: payload.node };
+      updateTitle?.();
       global.OrqellaStore.saveViewState(state);
       releaseInactiveViews();
       unloadModuleFrame();

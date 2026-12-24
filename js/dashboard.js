@@ -852,7 +852,7 @@
     if (!dashboard) {
       bindOverviewGridResize(null);
       state.overviewEditing = false;
-      root.innerHTML = `<div class="stack"><div class="empty"><h2>No dashboards yet</h2><p>Create one in <b>Settings → Dashboards</b> to arrange module cards alongside Home.</p></div></div>`;
+      root.innerHTML = `<div class="stack"><div class="empty"><h2>No boards yet</h2><p>Create one in <b>Settings → Boards</b> to arrange app cards alongside Home.</p></div></div>`;
       return;
     }
     const editing = state.overviewEditing;
@@ -902,7 +902,7 @@
       const icon = module.module && moduleIconUrl(module.module);
       card.querySelector(".overview-card-head").innerHTML = `
         <div class="overview-card-name" title="${esc(label)} (${esc(module.node.id)})">${editing ? `<button type="button" class="overview-drag-handle" aria-label="Move ${esc(label)}" aria-keyshortcuts="${shortcuts}" aria-describedby="overviewEditHint" title="Drag or use ${arrows} to move">⠿</button>` : ""}<span class="overview-glyph">${icon ? `<img src="${esc(icon)}" alt="">` : "◇"}</span><b>${esc(module.name)}</b><span class="overview-source">${esc(source)}</span></div>
-        <div class="overview-card-actions">${editing ? `<span class="overview-size-badge" data-overview-size></span>` : (module.module?.has_page && pageVisible(module.module) ? `<button class="overview-open" data-open-module="${esc(module.id)}">Open</button>` : "")}</div>`;
+        <div class="overview-card-actions">${editing ? `<span class="overview-size-badge" data-overview-size></span>` : (module.module?.has_page && pageVisible(module.module) ? `<button class="overview-open" aria-label="Open ${esc(label)}" data-open-module="${esc(module.id)}">Open</button>` : "")}</div>`;
       const open = card.querySelector("[data-open-module]");
       if (open) open.onclick = () => selectModule(module.module).catch(error => toast("Could not open module", error.message, "bad"));
       card.querySelector("[data-overview-resize]")?.remove();

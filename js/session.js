@@ -29,6 +29,7 @@
           reconnecting = phase === "reconnecting";
           if (["locked", "closed", "incompatible"].includes(phase)) {
             global.OrqellaEcosystem?.unmount();
+            global.OrqellaBuild?.endSession?.();
             global.OrqellaFrames?.retireSession();
             global.OrqellaStore?.close();
           }
@@ -73,7 +74,7 @@
         detail = "The session could not be saved. Allow cookies for this hub and reopen it.";
       } else if (local) {
         title = "Unlock Orqella";
-        detail = "Run this command in a terminal on this machine to open an authorized browser tab. You can also use the desktop app.";
+        detail = "Run this command on this computer. When the dashboard opens in this browser profile, return here and try again to open your bookmark. You can also use Desktop → Use Local Service.";
       } else if (sessionKind === "native") {
         detail = "The activation code is missing or expired. Reconnect to this hub from the app.";
       } else if (code === "identity_not_allowed") {
@@ -125,6 +126,10 @@
         reload.disabled = false;
         later.onclick = notice?.later ?? null;
         reload.onclick = !notice ? null : async () => {
+          if (global.OrqellaBuild?.hasDrafts()) {
+            line.textContent = "Copy or clear your unsent Build drafts before reloading. You can choose Later.";
+            return;
+          }
           const warning = pending() ? "Dashboard changes are still waiting to be saved. " : "";
           if (!confirm(`Reload to open ${notice.label}?\n${warning}Unsaved work in this tab may be lost.`)) return;
           reload.disabled = true;

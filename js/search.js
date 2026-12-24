@@ -42,6 +42,14 @@
     const { state, openModule, selectNode, selectView, toast } = shell;
     const before = lastRecord;
     try {
+      if (item.disabled) {
+        if ((await selectNode(item.node)) === false || state.node !== item.node) return;
+        if (!state.modules.some(m => m.id === item.id)) throw new Error("App no longer installed.");
+        state.settingsModule = item.id;
+        selectView("settings", "modules");
+        return;
+      }
+      if (item.card) return await shell.openCard(item.node, item.id);
       if (item.kind === "module") {
         await openModule({ module: item.id, node: item.node, wake: true, path: "/" });
       } else {
@@ -70,12 +78,13 @@
     const { state } = shell;
     const ecosystem = global.OrqellaEcosystem;
     const inventory = new Map((ecosystem?.inventory?.() || []).map((node) => [node.id, node]));
-    const nodes = state.nodes.filter((node) => validId(node.id));
+    const nodes = state.nodes.filter((node) => validId(node.id) && !node.access_denied)
+      .map(node => ({ ...node, name: shell.machineLabel?.(node.id) || node.name }));
     const items = new Map();
     const recent = new Map();
     const controller = new AbortController();
     let pending = 0;
-    let failures = 0;
+    let failures = state.nodes.length - nodes.length;
 
     const dialog = document.createElement("dialog");
     dialog.className = "modal-box";
@@ -98,9 +107,10 @@
         </div>
         <input class="field" type="search" autocomplete="off" autofocus
           aria-label="Search apps, dashboards and build sessions" placeholder="App, dashboard, build or machine">
-        <div class="row spread">
+        <p class="small muted" id="recentScope"></p>
+        <div class="row spread wrap">
           <span class="small muted" role="status"></span>
-          <button type="button" class="button ghost small-button" hidden>Clear recents</button>
+          <button type="button" class="button ghost small-button" hidden>Clear recents for everyone</button>
         </div>
         <div class="search-results stack-sm"></div>
       </div>`;
@@ -108,6 +118,9 @@
     const results = dialog.querySelector(".search-results");
     const status = dialog.querySelector('[role="status"]');
     const clear = dialog.querySelector(".button");
+    const hub = nodes.find(node => node.id === "local")?.name || "this hub";
+    dialog.querySelector("#recentScope").textContent =
+      `Everyone on ${hub} shares recent destinations and visit times. This list excludes prompts and links.`;
     dialog.querySelector(".icon-button").onclick = () => dialog.close();
     dialog.onclose = () => {
       controller.abort();
@@ -120,11 +133,17 @@
       if (!validId(id)) return;
       const item = { kind, node: node.id, machine: node.name || node.id, online: node.online !== false, id, name, detail };
       items.set(key(item), item);
+      return item;
     }
 
     function addApps(node, modules) {
       for (const app of modules) {
-        if (app.has_page && app.enabled !== false) add("module", node, app.id, app.name || app.id);
+        if (!app.has_page && !app.has_overview) continue;
+        const disabled = app.enabled === false;
+        const card = !app.has_page && app.has_overview;
+        const detail = disabled ? "Disabled · Open settings" : card ? "Card · View or add to board" : "";
+        const item = add("module", node, app.id, app.name || app.id, detail);
+        if (item) Object.assign(item, { card, disabled, unavailable: node.online === false && !node.wake && card });
       }
     }
 
@@ -139,7 +158,8 @@
       title.textContent = item.name;
       const meta = document.createElement("div");
       meta.className = "small muted";
-      meta.textContent = [kinds[item.kind], item.machine, item.online ? "Online" : "Offline · Wake to open",
+      button.disabled = !!item.unavailable;
+      meta.textContent = [kinds[item.kind], item.machine, item.online ? "Online" : item.unavailable ? "Offline" : "Offline · Wake to open",
         item.detail, at && `Last used ${ago(at)}`].filter(Boolean).join(" · ");
       button.append(title, meta);
       button.onclick = () => {
@@ -147,7 +167,7 @@
         void open(item);
       };
       wrap.append(button);
-      if (item.kind === "module" && ecosystem?.togglePin && ecosystem.isPinned) {
+      if (item.kind === "module" && !item.disabled && ecosystem?.togglePin && ecosystem.isPinned) {
         const pin = document.createElement("button");
         pin.type = "button";
         pin.className = "icon-button";
@@ -214,6 +234,7 @@
       }
     };
     clear.onclick = async () => {
+      if (!global.confirm(`Clear recent destinations for everyone on ${hub}? Pins, build sessions and change history will stay.`)) return;
       clear.disabled = true;
       try {
         await global.OrqellaApi.activity.clearRecent();
@@ -261,10 +282,11 @@
       if (node.id === "local") for (const dashboard of state.dashboards) add("dashboard", node, dashboard.id, dashboard.name);
       const snapshot = inventory.get(node.id);
       if (node.online === false) {
-        addApps(node, snapshot?.modules || []);
+        addApps(node, snapshot?.inventory || snapshot?.modules || []);
+        if (!snapshot?.modules?.length) failures++;
         continue;
       }
-      if (snapshot?.live) addApps(node, snapshot.modules);
+      if (snapshot?.live) addApps(node, snapshot.inventory || snapshot.modules);
       else if (node.id === state.node && !state.modulesError && state.modules) addApps(node, state.modules);
       else if (node.id === "local" && state.localModules) addApps(node, state.localModules);
       else void load(global.OrqellaApi.target(node.id).modules, apps => addApps(node, apps));

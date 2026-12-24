@@ -9,7 +9,7 @@
     const localPage = id => state.localModules.some(m => m.id === id && m.enabled && m.has_page && moduleUsable(m));
     const harness = localPage("agent-harness");
     const name = state.info.node?.name || "this computer";
-    $("welcomeInventory").textContent = `Your apps run on ${name}. Choose one to get started, or explore Home first. You can review permissions before installing.`;
+    $("welcomeInventory").textContent = `See CPU and memory on ${name} with System, or explore Home first. Remote access and coding agents are optional. Review access before installing.`;
     $("welcomeStarters").innerHTML = global.OrqellaHome.starters(localPage);
     if (harness) $("openHarness").textContent = "Open Agent Harness";
     $("welcomeAccess").textContent = Settings.tailnetAccessHint(config.tailnet);

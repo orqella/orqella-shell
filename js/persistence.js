@@ -560,7 +560,7 @@
       return !!(draft || dashboardsPushInFlight || layoutPushRunning || pendingLayoutPushes.size || dirtyProfiles.size);
     }
 
-    async function syncDashboard(id, previous, template = false) {
+    async function syncDashboard(id, previous, template = false, copy = null) {
       if (!state.info.platform?.features?.includes("dashboards.sync.checked")) {
         throw new Error("Update this hub before syncing dashboards.");
       }
@@ -577,6 +577,18 @@
         throw new Error("Dashboard changed. Refresh and review before syncing.");
       }
       const hub = { describe: () => state.info, request: global.OrqellaApi.request };
+      if (copy) {
+        if (!state.info.platform.features.includes("dashboards.copy.review")) throw new Error("Reviewed copies unavailable.");
+        const result = await hub.request(`/api/v1/dashboards/${encodeURIComponent(id)}/copy`, {
+          method: "POST", body: { node: copy.node, revision: latest.revision, template, action: copy.action }, timeoutMs: 60000,
+        });
+        const preview = copy.action === "preview";
+        if (result?.preview !== preview || !result.destination || result.destination !== result.review?.destination ||
+            !Array.isArray(result.review.matching) || !Array.isArray(result.review.cards) ||
+            !Array.isArray(result.review.omitted) || !Number.isSafeInteger(result.review.revision) ||
+            (!preview && result.destination !== copy.destination)) throw new Error("Unconfirmed. Check the destination before trying again.");
+        return { ...result, revision: latest.revision };
+      }
       if (!previous && !template) {
         if (!state.info.platform.features.includes("dashboards.sync.fleet")) {
           throw new Error("Update this hub to sync machine assignments.");

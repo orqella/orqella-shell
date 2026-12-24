@@ -35,6 +35,8 @@
   let moduleKey;
   let pageVisible;
   let openPermissions;
+  let openCard;
+  let dashboardVersion, focusAvailable;
   let moduleFrameSrc;
   let moduleFrameSandbox;
   let moduleUsable;
@@ -76,6 +78,21 @@
     customized: "Customized — compare", unavailable: "Unavailable", installed: "Installed",
   };
 
+  // Only describe known official releases. Third-party catalogs supply
+  // their own descriptions, even when they reuse a first-party ID.
+  const firstTasks = new Map([
+    ["system", "Page + card · See CPU and memory. Metrics access also reads processes, disks and network statistics. No helper needed for these readings."],
+    ["files", "Page + card · Browse and preview files. The helper runs on the selected computer. Its OS access can extend beyond the read-only interface."],
+    ["feed", "Page + card · Add a feed URL. The helper fetches sources. AI and MCP are optional."],
+    ["terminal", "Page · Start a shell as your OS user. Sessions stay open when you leave and end when Orqella restarts."],
+    ["agent-harness", "Page + card · Choose an installed coding agent and working folder. The agent can change files and send data to its provider."],
+    ["home-assistant", "Page · Open an existing Home Assistant server. Check the proxy and sign in. Voice setup is optional."],
+    ["comfyui", "Page + card · Requires a running ComfyUI server reachable from this computer. Phones may use CueForge."],
+    ["voice-assistant", "Card · Test the microphone and transcription before adding a command. No routes are configured initially."],
+    ["workspace-picker", "Card · Requires a supported desktop session. Switching changes the visible workspace on this computer."],
+    ["vm-lab", "Page · Check QEMU, memory, disk space and guest images before creating a VM."],
+  ]);
+
   function settingChanges(changes) {
     return [["removed", "Settings removed"], ["reset", "Reset to defaults"], ["restored", "Restored from rollback point"]]
       .filter(([key]) => Array.isArray(changes?.[key]) && changes[key].length)
@@ -112,14 +129,57 @@
     ];
     return {
       text: lines.filter(Boolean).join("\n"),
+      plan, approval,
       apply: () => review.apply({ approveOnce: approval }),
     };
   }
 
+  async function confirmCatalogChange(node, item, change) {
+    const { plan, approval } = change;
+    const official = item.official && plan.source === `index:${plan.id}`;
+    const now = plan.added_permissions.filter(p => !plan.pending_permissions.includes(p));
+    const warnings = [
+      plan.customized && "Replaces customized code.",
+      plan.source_changed && `Source changes from ${plan.previous_source} to ${plan.source}. Current data stays separate. Settings reset and permissions require review.`,
+      plan.signer_changed && "Publisher changed. Grants reset. New code may read existing settings.",
+      approval === "unsigned" && "Unsigned code. Approve only if you trust this source.",
+      approval && approval !== "unsigned" && "Unfamiliar publisher. Approval covers this release only.",
+      ...settingChanges(plan.config_changes),
+    ].filter(Boolean);
+    const dialog = document.createElement("dialog");
+    dialog.className = "modal-box change-review";
+    dialog.setAttribute("aria-labelledby", "changeTitle");
+    const action = plan.action === "install" ? "Install" : plan.action === "update" ? "Update" : "Replace";
+    const source = plan.source.startsWith(`index:${plan.id}@machine:`) ? plan.source.split("@machine:")[1].split("#")[0] : "";
+    dialog.innerHTML = `<h2 id="changeTitle">${esc(item.name)} on ${esc(machineName(node))} (${esc(node)})</h2>
+      <p>${esc(official && firstTasks.get(plan.id) || item.description || plan.id)}</p>
+      <p>${source ? `From ${esc(source)} → Install on ${esc(machineName(node))} · ` : ""}${esc(item.publisher?.name || "Publisher unknown")} · ${esc(plan.id)} v${esc(plan.version)}</p>
+      ${source ? `<p>Installed code includes uncommitted edits even if the version is unchanged. Data, settings and grants stay behind. Check the revision and files below.</p>` : ""}
+      ${warnings.map(text => `<p class="bad">${esc(text)}</p>`).join("")}
+      <p>New access on install: ${esc(now.join(", ") || "none")}. ${plan.pending_permissions.length ? `Off until approved: ${esc(plan.pending_permissions.join(", "))}.` : ""}</p>
+      <details><summary>Source, signature and file changes</summary>
+        ${source ? `<p>Revision: ${esc(plan.digest)}</p><p>Excludes root data, Git history, caches, runtime directories and sidecar logs. Check for secrets in all remaining files.</p>
+          <pre>${esc(Array.isArray(plan.shared_files) ? plan.shared_files.map(file => JSON.stringify(file)).join("\n") : "File list unavailable. On the source run orqella module export " + plan.id + " --preview with an updated CLI.")}</pre>` : ""}
+        <p>${esc(plan.publisher?.signed ? "Publisher signature verified." : approval === "unsigned" ? "Unsigned." : "This plan does not report a publisher signature.")}</p>
+        <pre>${esc(change.text)}</pre></details>
+      <form method="dialog" class="row wrap"><button class="button ghost" value="cancel" autofocus>Cancel</button>
+        <button class="button" value="apply">${action} ${esc(item.name)}</button></form>`;
+    document.body.append(dialog);
+    await new Promise(resolve => { dialog.onclose = resolve; dialog.showModal(); });
+    dialog.remove();
+    return dialog.returnValue === "apply";
+  }
+
   async function reviewChange(node, request) {
     const change = await previewChange(node, request);
-    if (!change || state.node !== node || (request.catalog && request.catalog !== moduleIndexData) ||
-        !window.confirm(`${change.text}\n\nApply this change?`)) return null;
+    const current = () => state.node === node && (!request.catalog || (state.view === "settings" &&
+      state.settingsTab === "general" && request.catalog === moduleIndexData && window.__orqellaSessionReady));
+    if (!change || !current()) return null;
+    const item = request.catalog?.modules.find(m => m.id === change.plan.id);
+    if (item) {
+      if (item.official && change.plan.source !== `index:${item.id}`) throw new Error("Catalog source changed. Refresh before installing.");
+      if (!await confirmCatalogChange(node, item, change) || !current()) return null;
+    } else if (!window.confirm(`${change.text}\n\nApply this change?`)) return null;
     return change.apply();
   }
 
@@ -196,7 +256,7 @@
       defaultDashboardLayout, sendContext, sendSettingsContext, sendThemeContext,
       toggleModule, ensureSelectedSettingsModule,
       nativeDisconnect, nativeKeepScreenOn, nativeBackgroundKeepAlive,
-      moduleKey, pageVisible, openPermissions,
+      moduleKey, pageVisible, openPermissions, openCard, dashboardVersion, focusAvailable,
       moduleFrameSrc, moduleFrameSandbox, moduleUsable,
     } = ctx);
     fleet = global.OrqellaFleet({ state, $, esc, api, toast, refresh, previewChange, machineName, checkedAge, FLEET_TAB });
@@ -238,23 +298,31 @@
     if (state.settingsFrames.size) global.OrqellaFrames.releaseSurface("settings");
   }
 
+  function accessSummary(module) {
+    const grants = module.granted_permissions || [];
+    const messages = [];
+    if (module.id === "system" && module.source === "index:system" && module.enabled) {
+      messages.push(grants.includes("node.metrics")
+        ? "CPU and memory are enabled. Extra access is optional for these readings."
+        : "Turn on metrics access to see CPU and memory.");
+    }
+    if (module.backend === "sidecar") {
+      const access = grants.includes("backend");
+      const policy = module.backend_sandbox_effective === true ? "filesystem sandbox enabled"
+        : module.backend_sandbox_effective === false ? "unsandboxed as your OS user" : "sandbox status unknown";
+      messages.push(`Background program: ${module.backend_supported === false ? "unsupported here"
+        : access ? `allowed · ${module.sidecar?.state || "status unknown"}` : "access off"} (${policy}).`);
+    }
+    if (grants.length) messages.push(`Granted: ${grants.join(", ")}.`);
+    if (module.pending_permissions?.length) messages.push("Other features may need access. Leave anything you don’t need off.");
+    return messages.join(" ");
+  }
+
   function refreshAccess(module) {
     if (state?.view !== "settings" || !state.settingsFrames.has(module.id)) return;
     const panel = $("settingsPanel");
-    const count = module.pending_permissions?.length || 0;
-    const option = [...($("settingsModuleSelect")?.options || [])].find(item => item.value === module.id);
-    if (option) option.textContent = module.name + (count ? ` · ${count} pending` : "");
-    panel.querySelector("[data-review]")?.classList.toggle("ghost", !count);
-    const tab = document.querySelector("[data-settings-tab=modules]");
-    const pending = selectedModules().reduce((sum, entry) => sum + (entry.pending_permissions?.length || 0), 0);
-    tab?.querySelector(".tab-count")?.remove();
-    if (tab && pending) {
-      const badge = document.createElement("span");
-      badge.className = "tab-count";
-      badge.setAttribute("aria-label", `${pending} pending permissions`);
-      badge.textContent = pending;
-      tab.append(badge);
-    }
+    const summary = panel.querySelector("[data-access-summary]");
+    if (summary) summary.textContent = accessSummary(module);
     const restart = panel.querySelector("[data-sidecar-restart]");
     if (restart) {
       restart.disabled = module.backend_supported === false || !module.granted_permissions.includes("backend");
@@ -269,23 +337,43 @@
     const root = $("coreView");
     releaseSettingsFrames();
     migrateV1SettingsTab();
-    const pending = selectedModules().reduce((total, module) => total + (module.pending_permissions?.length || 0), 0);
     const tabs = [
       { id: "general", label: "General" },
       { id: "agents", label: "Agents" },
-      { id: "dashboards", label: "Dashboards" },
-      { id: "modules", label: "Modules", pending },
+      { id: "dashboards", label: "Boards" },
+      { id: "modules", label: "Apps" },
       { id: FLEET_TAB, label: "Fleet" },
     ];
-    root.innerHTML = `<div class="stack"><nav class="settings-tabs" aria-label="Settings sections">${tabs.map((tab) => `
-      <button class="settings-tab" data-settings-tab="${esc(tab.id)}">${esc(tab.label)}${tab.pending ? `<span class="tab-count" aria-label="${tab.pending} pending permissions">${tab.pending}</span>` : ""}</button>`).join("")}</nav><div id="settingsPanel"></div></div>`;
+    root.innerHTML = `<div class="stack"><div class="small muted settings-scope">Hub settings · ${hubScope()} · Selected computer: ${esc(machineName(state.node))}</div><nav class="settings-tabs" aria-label="Settings sections">${tabs.map((tab) => `
+      <button class="settings-tab" data-settings-tab="${esc(tab.id)}">${esc(tab.label)}</button>`).join("")}</nav><div id="settingsPanel"></div></div>`;
     root.querySelectorAll("[data-settings-tab]").forEach((button) => button.onclick = () => {
-      if (state.settingsTab !== button.dataset.settingsTab) showSettingsTab(button.dataset.settingsTab);
+      if (state.settingsTab !== button.dataset.settingsTab || $("generalPanel")?.classList.contains("catalog-only")) showSettingsTab(button.dataset.settingsTab);
     });
     showSettingsTab(state.settingsTab);
   }
 
+  const tasks = new Map([
+    ["apps", "modules"], ["boards", "dashboards"], ["agents", "agents"],
+    ["access", "directSettings"], ["updates", "machineSettings"], ["recovery", "backupSettings"],
+    ["appearance", "themeSettings"], ["interface", "shellSettings"], ["running", "generalSettings"],
+    ["activity", "changeHistory"],
+  ]);
+
+  function openTask(task) {
+    if (task === "catalog") return openModuleIndex();
+    const id = tasks.get(task);
+    if (!id) return;
+    if (!id.endsWith("Settings") && id !== "changeHistory") return showSettingsTab(id);
+    if (state.settingsTab !== "general") showSettingsTab("general");
+    $("generalPanel").classList.remove("catalog-only");
+    const heading = $(id).querySelector("h2");
+    heading.tabIndex = -1;
+    heading.focus({ preventScroll: true });
+    $(id).scrollIntoView({ block: "start" });
+  }
+
   function showSettingsTab(tab) {
+    $("generalPanel")?.classList.remove("catalog-only");
     state.settingsTab = tab;
     const panel = $("settingsPanel");
     releaseSettingsFrames();
@@ -311,8 +399,10 @@
     else renderSettingsModules();
   }
 
-  function openModuleIndex(query = "") {
+  function openModuleIndex(query = "", starter = false) {
     if (state.settingsTab !== "general") showSettingsTab("general");
+    $("generalPanel").classList.add("catalog-only");
+    if (starter) indexChoices.set(state.node, "official");
     const picker = $("indexPicker");
     const requested = indexChoices.get(state.node);
     const choice = requested === "official" && !picker?.querySelector('option[value="official"]') ? "" : requested;
@@ -322,6 +412,7 @@
     }
     const search = $("moduleSearch");
     search.value = query;
+    search.dataset.starter = starter ? query.toLowerCase().replaceAll(" ", "-") : "";
     renderModuleIndex();
     const section = $("moduleIndexSettings");
     // A prefilled result should be visible without opening the phone keyboard.
@@ -335,12 +426,11 @@
     const panel = $("settingsPanel");
     if (!panel) return;
     if (!state.settingsModule) {
-      state.settingsModule = selectedModules().find((module) => module.pending_permissions?.length)?.id;
+      state.settingsModule = selectedModules().find(module => module.pending_permissions?.length)?.id;
     }
     const modules = ensureSelectedSettingsModule();
     const options = modules.map((module) => {
-      const pending = module.pending_permissions?.length || 0;
-      return `<option value="${esc(module.id)}" ${module.id === state.settingsModule ? "selected" : ""}>${esc(module.name)}${pending ? ` · ${pending} pending` : ""}</option>`;
+      return `<option value="${esc(module.id)}" ${module.id === state.settingsModule ? "selected" : ""}>${esc(module.name)}${module.enabled ? "" : " · disabled"}</option>`;
     }).join("");
     panel.innerHTML = `<div class="stack">
       <article class="card">
@@ -419,6 +509,84 @@
     dialog.showModal();
   }
 
+  async function reviewBoardCopy(board, template) {
+    const dialog = document.createElement("dialog");
+    dialog.className = "modal-box board-copy";
+    dialog.setAttribute("aria-labelledby", "boardCopyTitle");
+    dialog.innerHTML = `<h2 id="boardCopyTitle">Copy ${esc(board.name)} from ${esc(machineName("local"))}</h2>
+      <p class="small">${template ? "Use local modules. Cards belonging to other computers are dropped." : "Keep the original machine assignments."}
+      Both phone and desktop layouts are included. No permissions or module data are copied.</p>
+      <p class="small muted">Choose a computer to preview. Replacing a board keeps a separate copy of its previous layout and cards.</p>
+      <div class="stack"></div><button class="button ghost" type="button">Close</button>`;
+    const list = dialog.querySelector(".stack");
+    const close = dialog.querySelector("button");
+    close.onclick = () => dialog.close();
+    const targets = state.nodes.filter(n => n.id !== "local");
+    if (!targets.length) list.textContent = "No other computers connected.";
+    const current = () => dialog.open && state.view === "settings" && state.settingsTab === "dashboards" &&
+      state.dashboards.some(d => d.id === board.id && d.name === board.name);
+    for (const node of targets) {
+      const row = document.createElement("section");
+      row.className = "card stack-sm";
+      row.innerHTML = `<h3>${esc(node.name)} (${esc(node.id)})</h3><p role="status" class="small"></p><div class="row wrap"></div>`;
+      list.append(row);
+      const status = row.querySelector("p");
+      const actions = row.querySelector(".row");
+      function offer(label, action, previous) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "button" + (action === "replace" ? " danger" : "");
+        button.textContent = label;
+        button.onclick = async () => {
+          if (!current()) return dialog.close();
+          const preview = action === "preview";
+          if (action === "replace" && !confirm(`Replace “${previous.review.matching[0]}” on ${node.name} (${previous.destination})? A separate recovery board will be kept.`)) return;
+          actions.replaceChildren();
+          status.textContent = preview ? "Checking destination…" : "Copying…";
+          if (!preview) {
+            row.dataset.applying = "true";
+            close.disabled = true;
+          }
+          try {
+            const result = await syncDashboard(board.id, previous, template, {
+              node: node.id, destination: previous?.destination,
+              action: preview ? "preview" : { [action]: { review: previous.review } },
+            });
+            if (!dialog.open) return;
+            if (!preview) {
+              status.textContent = `Copied as ${result.name}.${result.saved ? ` Previous board: ${result.saved}.` : ""}`;
+              return;
+            }
+            const { cards, matching, omitted } = result.review;
+            const missing = [...omitted, ...(result.dropped || [])];
+            status.textContent = `Destination: ${result.destination}. Cards: ${cards.join(", ") || "none"}. Omitted: ${missing.join(", ") || "none"}. Matching boards: ${matching.join(", ") || "none"}.`;
+            offer(`Create ${result.name}`, "create", result);
+            if (matching.length === 1) offer("Replace…", "replace", result);
+          } catch (error) {
+            status.textContent = `${error.message} ${preview ? "" : "Check this computer before retrying."}`;
+            offer("Retry preview", "preview");
+          } finally {
+            delete row.dataset.applying;
+            close.disabled = !!dialog.querySelector("[data-applying]");
+          }
+        };
+        actions.append(button);
+      }
+      if (node.access_denied) status.textContent = "Access denied";
+      else {
+        if (node.online === false) status.textContent = "Offline · reconnect before copying";
+        offer("Preview", "preview");
+      }
+    }
+    dialog.oncancel = event => { if (close.disabled) event.preventDefault(); };
+    document.body.append(dialog);
+    await new Promise(resolve => {
+      dialog.onclose = resolve;
+      dialog.showModal();
+    });
+    dialog.remove();
+  }
+
   function renderSettingsDashboards() {
     const panel = $("settingsPanel");
     if (!panel) return;
@@ -439,6 +607,7 @@
       if (!dashboards.some(item => item.id === id)) dashboardRetries.delete(id);
     }
     const fleetSync = state.info.platform?.features?.includes("dashboards.sync.fleet");
+    const reviewedCopy = state.info.platform?.features?.includes("dashboards.copy.review");
     const rows = dashboards.map((dashboard) => {
       const count = dashboardCardCount(dashboard);
       const retry = dashboardRetries.get(dashboard.id);
@@ -450,8 +619,8 @@
         ${iconButton(dashboard.id, dashboard.homeIcon)}
         <span class="chip">${count} card${count === 1 ? "" : "s"}</span>
         <button class="button ghost small-button" type="button" data-dashboard-rename="${esc(dashboard.id)}">Rename</button>
-        ${fleetSync ? `<button class="button ghost small-button" type="button" data-dashboard-sync="${esc(dashboard.id)}" ${busy ? "disabled" : ""}>${busy ? "Syncing…" : retry ? "Sync all" : "Sync"}</button>` : ""}
-        <button class="button ghost small-button" type="button" data-dashboard-template="${esc(dashboard.id)}" ${busy ? "disabled" : ""}>Use local modules</button>
+        ${fleetSync ? `<button class="button ghost small-button" type="button" data-dashboard-sync="${esc(dashboard.id)}" ${busy ? "disabled" : ""}>${busy ? "Syncing…" : reviewedCopy ? "Copy to computers…" : retry ? "Sync all" : "Sync"}</button>` : ""}
+        <button class="button ghost small-button" type="button" data-dashboard-template="${esc(dashboard.id)}" ${busy ? "disabled" : ""}>${reviewedCopy ? "Copy as template…" : "Use local modules"}</button>
         <button class="button ghost small-button" type="button" data-dashboard-delete="${esc(dashboard.id)}">Delete</button>
       </div>${retry ? `<div class="row wrap spread small muted">
         <span>Not synced: ${esc(failed.join(", "))}</span>
@@ -462,7 +631,9 @@
       <article class="card">
         <div class="row wrap spread"><h2>Dashboards (${dashboards.length})</h2><span class="small muted">${hubScope()}</span></div>
         <p class="small muted" style="margin:8px 0 14px">Everyone on this hub shares these dashboards. Card counts include unavailable machines. Desktop and phone layouts are saved separately.</p>
-        <p class="small muted">${fleetSync ? "Sync keeps each card on its original machine." : "Update this hub to sync machine assignments."} Use local modules sends a template instead, dropping other machines’ cards. Both replace matching dashboards on other machines, including edits saved while syncing. Retry only sends to failed machines.</p>
+        <p class="small muted">${reviewedCopy
+          ? "Copy keeps machine assignments. Templates use local copies and omit other computers’ cards. Review each destination before copying both layouts."
+          : "Update the hub for reviewed copies. Legacy Sync keeps machine assignments. Use local modules drops other computers’ cards. Both replace matching boards, including edits made during sync."}</p>
         <div class="dashboard-settings-list">${rows || `<div class="empty small">No dashboards yet.</div>`}</div>
         <div class="dashboard-settings-create">
           <input class="field" id="newDashboardName" maxlength="60" aria-label="New dashboard name" placeholder="New dashboard name" autocomplete="off">
@@ -527,6 +698,12 @@
       button.disabled = true;
       button.textContent = "Syncing…";
       try {
+        if (reviewedCopy) {
+          const template = button.hasAttribute("data-dashboard-template");
+          await reviewBoardCopy(dashboard, template);
+          return;
+        }
+        if (!confirm(`Legacy copy of “${dashboard.name}” from ${machineName("local")} to ${previous ? "failed machines" : "all connected computers"}?\n\nThis replaces matching boards and both layouts, including newer edits. Templates drop other machines’ cards. Cancel and update the hub for reviewed copies.`)) return;
         const result = await syncDashboard(id, previous, button.hasAttribute("data-dashboard-template"));
         dashboardRetries.delete(id);
         const peers = Array.isArray(result?.peers) ? result.peers : [];
@@ -671,6 +848,49 @@
     }
   }
 
+  function canPreviewTheme() {
+    return state.info?.platform?.features?.includes("config.theme.preview");
+  }
+
+  async function previewTheme() {
+    const picker = $("themeSelect");
+    const id = picker.value;
+    const revision = state.info.theme_revision;
+    const current = () => picker.isConnected && picker.value === id && state.info.theme_revision === revision &&
+      state.view === "settings" && state.settingsTab === "general" && window.__orqellaSessionReady;
+    try {
+      const preview = await global.OrqellaApi.request(`/api/v1/config/theme/preview/${encodeURIComponent(id)}`);
+      if (!current()) return;
+      if (preview?.id !== id || typeof preview.css !== "string") throw new Error("Theme preview unavailable.");
+      const dialog = document.createElement("dialog");
+      dialog.className = "modal-box theme-preview";
+      dialog.setAttribute("aria-labelledby", "previewTitle");
+      dialog.innerHTML = `<h2 id="previewTitle">${esc(picker.selectedOptions[0].textContent)} · Preview on this device</h2>
+        <p>Sample only. Personal overrides are omitted. Applying changes the theme for everyone on ${esc(machineName("local"))}.</p>
+        <iframe title="Theme sample" sandbox=""></iframe>
+        <form method="dialog" class="row wrap"><button value="cancel" autofocus>Cancel</button>
+        <button value="apply">Apply to hub · ${esc(machineName("local"))}</button></form>`;
+      // The sample cannot style the confirmation controls or fetch resources.
+      dialog.querySelector("iframe").srcdoc = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+        <style>${preview.css.replaceAll("<", "\\3c ")}
+        body{background:var(--bg);color:var(--ink);font:16px system-ui;padding:1em}
+        article{background:var(--panel);padding:1em}p{color:var(--muted)}b{color:var(--mint)}</style>
+        <article>System · Studio<p>CPU 24% · Memory 51%</p><b>Open System</b></article>`;
+      document.body.append(dialog);
+      await new Promise(resolve => { dialog.onclose = resolve; dialog.showModal(); });
+      dialog.remove();
+      if (dialog.returnValue !== "apply") return;
+      if (!current()) throw new Error("The selection changed. Preview it again.");
+      await chooseTheme(id);
+    } catch (error) { toast("Preview unavailable", error.message, "bad"); }
+  }
+
+  async function confirmTheme(id) {
+    if (confirm(`Apply ${$("themeSelect").selectedOptions[0].textContent} for everyone on ${machineName("local")}?`)) {
+      await chooseTheme(id);
+    }
+  }
+
   function themeAgentActive(job) {
     return job?.status === "queued" || job?.status === "running";
   }
@@ -689,6 +909,8 @@
       button.disabled = themeBusy || themeAgentActive(job) || !supported;
     }
     if (select) select.disabled = themeBusy || !supported;
+    if ($("previewTheme")) $("previewTheme").disabled = themeBusy || !supported || !canPreviewTheme();
+    if ($("applyTheme")) $("applyTheme").disabled = themeBusy || !supported;
     if ($("reloadTheme")) $("reloadTheme").disabled = themeBusy;
     if (!job) {
       if (status) status.textContent = supported ? "" : "Update the serving hub before changing themes.";
@@ -697,7 +919,9 @@
     if (!status) return;
     if (job.status === "queued") status.textContent = "Queued…";
     else if (job.status === "running") status.textContent = "Working…";
-    else if (job.status === "succeeded") status.textContent = job.selection === "save_failed"
+    else if (job.status === "succeeded") status.textContent = job.selection === "saved"
+      ? "Saved to the picker. Preview the new theme before applying it to the hub."
+      : job.selection === "save_failed"
       ? "Theme created, but the hub could not save its selection."
       : job.selection === "superseded" ? "Theme created. Your newer selection was kept." : "Theme created.";
     else if (job.status === "interrupted") status.textContent = "Generation stopped when the hub restarted.";
@@ -710,7 +934,7 @@
     if (!job || !themeAgentActive(job)) return;
     try {
       const { themeAdmin } = await import("./admin.js");
-      const result = await themeAdmin(global.OrqellaApi).status(job.id);
+      const result = job.draft ? await draftStatus(job) : await themeAdmin(global.OrqellaApi).status(job.id);
       if (themeAgentJob !== job) return;
       if (themeBusy) {
         themeAgentTimer = setTimeout(pollThemeAgent, 1000);
@@ -722,6 +946,9 @@
       if (result.status === "succeeded") {
         try {
           const selected = await refreshTheme();
+          if (result.selection === "saved" && $("themeSelect") && state.info.themes.some(t => t.id === result.themeId)) {
+            $("themeSelect").value = result.themeId;
+          }
           const message = selected.id === result.themeId ? `${selected.name} is selected.`
             : `Added to the picker. ${selected.name} is still selected.`;
           toast("Theme created", message, result.selection === "save_failed" ? "bad" : "ok");
@@ -752,6 +979,16 @@
     }
   }
 
+  async function draftStatus(job) {
+    const result = await global.OrqellaApi.request(`/api/v1/config/theme/agent/${encodeURIComponent(job.id)}`);
+    if (result?.kind !== "theme" || result.id !== job.id || result.theme?.id !== job.themeId ||
+        !["queued", "running", "failed", "interrupted", "succeeded"].includes(result.status) ||
+        (result.status === "succeeded" && result.theme.selection !== "saved")) {
+      throw Object.assign(new Error("Check the theme picker."), { code: "invalid_response" });
+    }
+    return { ...job, status: result.status, selection: result.theme.selection, error: result.error };
+  }
+
   async function generateTheme() {
     if (themeBusy || themeAgentActive(themeAgentJob)) return;
     const input = $("themePrompt");
@@ -767,7 +1004,16 @@
     $("themeAgentStatus").textContent = "Starting…";
     try {
       const { themeAdmin, themeCatalog } = await import("./admin.js");
-      themeAgentJob = await themeAdmin(global.OrqellaApi).generate(themeCatalog(state.info), prompt);
+      const draft = canPreviewTheme();
+      if (!draft && !confirm(`This older hub may apply the generated theme for everyone on ${machineName("local")}, even after this tab closes. Continue?`)) {
+        $("themeAgentStatus").textContent = "";
+        return;
+      }
+      const client = draft ? { request(path, options) {
+        if (path !== "/api/v1/config/theme/agent" || options.method !== "POST") throw new Error("Unexpected theme operation.");
+        return global.OrqellaApi.request("/api/v1/config/theme/draft", options);
+      } } : global.OrqellaApi;
+      themeAgentJob = { ...await themeAdmin(client).generate(themeCatalog(state.info), prompt), draft };
       if (input.value.trim() === prompt) input.value = "";
       void pollThemeAgent();
       toast("Theme agent started", "The new theme will appear in the picker.", "ok");
@@ -804,7 +1050,10 @@
     if (!list || !moduleIndexData) return;
     const modules = Array.isArray(moduleIndexData.modules) ? moduleIndexData.modules : [];
     const query = ($("moduleSearch")?.value || "").trim().toLowerCase();
+    const starter = $("moduleSearch").dataset.starter;
+    $("allResults").hidden = !starter;
     const filtered = modules.filter((module) => {
+      if (starter) return module.id === starter && module.official === true;
       if (!query) return true;
       return [module.id, module.name, module.description, module.category, module.publisher?.name, ...(module.tags || [])]
         .filter(Boolean)
@@ -831,13 +1080,13 @@
       return `<article class="module-index-item ${module.compatible ? "" : "unavailable"}" data-index-id="${esc(module.id)}">
         <div class="module-index-main">
           <div class="module-index-title"><h3>${esc(module.name)}</h3>${module.latest_version ? `<span class="chip">v${esc(module.latest_version)}</span>` : ""}${module.official ? '<span class="chip ok">official</span>' : ""}${module.compiled_backend ? '<span class="chip">compiled</span>' : ""}${module.compatible ? "" : '<span class="chip bad">incompatible</span>'}</div>
-          <p>${esc(module.description)}</p>
+          <p>${esc(module.official && firstTasks.get(module.id) || module.description)}</p>
           <div class="module-index-meta">${moduleIndexMeta(module).map((part) => `<span>${esc(part)}</span>`).join("")}<span>${esc(moduleIndexPlatforms(module))}</span></div>
           ${permissions ? `<div class="module-index-permissions">${permissions}</div>` : ""}
           ${module.compatible ? "" : `<div class="small muted" style="margin-top:6px">${esc(module.incompatible_reason || "Not available for this platform.")}</div>`}
         </div>
         <div class="module-index-action">
-          <button class="button ${action === "Update" || action === "Install" ? "" : "ghost"}" type="button" data-install-index="${esc(module.id)}" ${disabled ? "disabled" : ""}>${action}</button>
+          <button class="button ${action === "Update" || action === "Install" ? "" : "ghost"}" type="button" data-install-index="${esc(module.id)}" ${disabled ? "disabled" : ""}>${action}${disabled ? "" : ` on ${esc(machineName(moduleIndexNode))}`}</button>
           ${module.source_type ? `<span class="small muted">${module.source_type === "archive" ? "release" : module.source_type === "machine" ? "local code" : "git"}</span>` : ""}
         </div>
       </article>`;
@@ -875,6 +1124,7 @@
       picker.onchange();
     };
     picker.onchange = () => {
+      if (picker.value && picker.value !== "official") $("moduleSearch").dataset.starter = "";
       indexChoices.set(node, picker.value);
       remove.hidden = picker.selectedOptions[0]?.dataset.removable !== "true";
       void loadModuleIndex();
@@ -946,7 +1196,7 @@
       if (load !== indexLoad || !list.isConnected || (state.node || "local") !== node) return;
       if (!Array.isArray(data?.modules)) throw new Error("Invalid catalog.");
       if (source === "local") {
-        hint.textContent = "Installed local builds and edits appear here automatically. To copy code, switch to the destination machine and choose this machine’s index there.";
+        hint.textContent = "Installed builds and uncommitted edits appear automatically. Check files with orqella module export ID --preview on this computer. To copy code, switch to the destination and choose this computer’s index there.";
       } else if (source.startsWith("machine:")) {
         if (data.source !== `${source}#${data.signer}` || !/^ml-dsa-65:[a-f0-9]{64}$/.test(data.signer)) throw new Error("Unexpected machine index.");
         hint.textContent = data.trusted
@@ -965,7 +1215,7 @@
       }
     } catch (error) {
       if (load !== indexLoad || !list.isConnected || (state.node || "local") !== node) return;
-      list.innerHTML = `<div class="empty" style="padding:16px"><h3>Module index unavailable</h3><p>${esc(error.message)}</p></div>`;
+      list.innerHTML = `<div class="empty" style="padding:16px"><h3>Module index unavailable</h3><p>Check the connection on ${esc(machineName(node))}, then choose Refresh. Installed apps are still available from Home.</p><p>${esc(error.message)}</p></div>`;
       if (status) status.textContent = "Unavailable";
     } finally {
       if (load === indexLoad) {
@@ -995,7 +1245,21 @@
       if (!result) return;
       fleet.invalidate();
       if ((state.node || "local") !== node) return;
-      await refreshAfterInstall(result);
+      try {
+        await refreshAfterInstall(result);
+      } catch (error) {
+        return toast("Installed · refresh needed", `Check ${module.name} on ${machineName(node)}. ${error.message}`, "warn");
+      }
+      if (!result.sidecar_error && module.id === "system" && module.official && node === state.node &&
+          state.view === "settings" && state.settingsTab === "modules" && state.settingsModule === module.id &&
+          selectedModules().some(m => m.id === module.id && m.source === "index:system" &&
+            m.enabled && m.has_overview && m.granted_permissions?.includes("node.metrics"))) {
+        try {
+          await openCard(node, module.id);
+        } catch (error) {
+          return toast("System installed", `Open System on ${machineName(node)} from Home. ${error.message}`, "warn");
+        }
+      }
       if (result?.sidecar_error) {
         toast("Module installed with a setup error", result.sidecar_error, "bad");
       } else {
@@ -1033,7 +1297,52 @@
   }
 
   function hubScope() {
-    return `Serving hub: ${esc(state.info?.node?.name || machineName("local"))}`;
+    return `Serving hub: ${esc(machineName("local"))}`;
+  }
+
+  function runningSummary() {
+    const client = window.OrqellaClient || {};
+    const marker = document.querySelector("script[data-installation][data-version]")?.dataset;
+    const source = marker?.generation ? "installed release" : marker?.development !== undefined
+      ? "development directory" : marker ? "embedded" : "source unknown";
+    const features = state.info.platform?.features || [];
+    const apps = selectedModules();
+    const target = state.nodes.find(n => n.id === state.node);
+    const mcp = state.info.config.mcp;
+    const focus = !features.includes("shell.focus") ? "Update the serving hub for Focus."
+      : focusAvailable() ? "Focus is available on enabled app pages."
+      : "Focus unavailable or still checking. Verify client support, publisher approval and interface policy in recovery.";
+    return `<div id="runningSummary" class="small">
+      <p>Client: ${esc(client.client || "browser")}${client.sharedOrigin ? " · shared origin" : ""} · Interface: Dashboard v${esc(marker?.version || dashboardVersion)} (${source})</p>
+      <p>Selected computer: ${esc(machineName(state.node))} (${esc(target?.machine_id || (state.node === "local" ? state.info.config.machine_id : state.node))}) · ${target?.access_denied ? "Access blocked" : target?.online ? "Connected" : "Unavailable"}</p>
+      <details><summary>App versions and missing controls</summary>
+        <p>${focus} ${typeof client.resolveApp === "function" ? "Home Screen actions depend on the app and its approvals." : "Home Screen setup needs a supported Mobile client."}</p>
+        <p>${features.includes("dashboards.copy.review") ? "Reviewed board copies require support on the destination too." : "Update the serving hub for reviewed board copies."}</p>
+        <p>${esc(apps.map(m => `${m.name} (${m.id}) · ${m.version}${m.enabled ? "" : " · disabled"}`).join("; ") || "No app inventory available.")}</p>
+        <p>Hub API ${esc(state.info.api_version || "unknown")} · ${esc(features.join(", ") || "Capabilities unknown")}</p>
+      </details>
+      <details><summary>Developer diagnostics · MCP</summary>
+        <p>Gateway on ${esc(machineName("local"))} (${esc(state.info.config.machine_id)}). HTTP: ${mcp?.enabled ? `enabled · ${esc(mcp.profile || "profile unknown")}` : mcp ? "off" : "unknown"}.</p>
+        <p>Each agent connection can use a different profile or computer. Ask it to run orqella_status and check mcp_profile and node.machine_id before changes. Read inspects; dev and admin can make changes. Review grants here in Apps.</p>
+        <button type="button" class="button ghost" id="developerHistory">Change history on this hub</button>
+        <p>For a build, match the job ID in orqella_builds on its target. Keep credentials out of support requests.</p>
+      </details></div>`;
+  }
+
+  function recoverySummary(node) {
+    const receipt = node === "local" && state.info.last_backup;
+    const verified = receipt && receipt.machine_id === state.info.config.machine_id;
+    return `<details class="small recovery-guide"><summary>What will I get back on ${esc(machineName(node))}?</summary>
+      <p>${verified ? `Last backup created and read back: ${esc(receipt.verified_at)} · ${esc(receipt.files)} files · ${esc(receipt.shell_omissions)} interface releases omitted.${receipt.has_dashboards ? "" : " No boards."}${receipt.has_state ? "" : " No state file."} Verify the archive again before restoring.` :
+        node === "local" ? "No verified backup creation recorded on this hub." : "Open this computer’s own dashboard to check its last verified backup."}</p>
+      <table><tbody>
+        <tr><th>Board recipe</th><td>Layouts and app references. Assign computers on import.</td></tr>
+        <tr><th>Module export</th><td>Code only. Settings, data and grants stay here.</td></tr>
+        <tr><th>Full backup</th><td>Private hub state, credentials, modules and data. Store like a password.</td></tr>
+        <tr><th>Support bundle</th><td>Diagnostics. Review before sharing. Use <code>orqella support --preview</code>.</td></tr>
+      </tbody></table>
+      <p>Backup status is local to the computer. Run <code>orqella backup verify</code> there to inspect the newest default archive, its contents and omissions on supported hubs. Specify a path for other archives.</p>
+      <p>Restore writes a safety copy by default. Restart and check boards, access and one app. In Apps → History &amp; recovery, restoring code does not reverse data migrations. Attaching retained data gives the selected code access to that data.</p></details>`;
   }
 
   function tailnetAccessHint(config = {}) {
@@ -1067,8 +1376,9 @@
     panel.innerHTML = `<div class="stack" id="generalPanel">
       <nav class="settings-jumps" aria-label="Jump to a general setting"></nav>
       <article class="card flat settings-section" id="generalSettings">
-        <div class="card-title settings-section-head"><h2>Hub details</h2><span class="small muted">${hubScope()}</span></div>
+        <div class="card-title settings-section-head"><h2>What’s running</h2><span class="small muted">${hubScope()}</span></div>
         <div class="settings-section-body">
+        ${runningSummary()}
         ${state.info?.capabilities?.includes("shell.recovery") ? `<a class="button ghost" href="${esc(window.OrqellaClient?.documentUrl?.("/__orqella/recovery") ?? "/__orqella/recovery")}">Shells and recovery</a>` : ""}
         <div class="row wrap small muted"><span>Origin <b class="mono">${esc(config.origin || location.origin)}</b></span><span>Daemon <b class="mono">${esc(version)}</b></span><span>Build <b class="mono">${esc(build)}</b></span>
         <label class="row small"><input type="checkbox" id="auditToggle" ${config.audit?.enabled ? "checked" : ""}> Log Events</label></div>
@@ -1076,10 +1386,12 @@
       </article>
       ${mobileSettings}
       <article class="card flat settings-section" id="machineSettings">
-        <div class="card-title settings-section-head"><h2>Machines &amp; daemon updates</h2><span class="small muted">Fleet · Each update applies to one machine</span></div>
+        <div class="card-title settings-section-head"><h2>Updates &amp; recovery</h2><span class="small muted">Fleet · Each update applies to one machine</span></div>
         <div class="settings-section-body">
         <p class="small muted">${config.tailnet?.fleet === false ? "Automatic discovery is disabled on this hub." : "Enable Direct on each hub for automatic discovery over Tailscale. No pairing code is needed."}</p>
         <div class="peer-list" id="machineList"></div>
+        <div id="daemonResults" class="small" role="status"></div>
+        <button type="button" class="button ghost" id="refreshDaemonResults">Refresh update status</button>
         <details class="small" id="pairingPanel" style="margin-top:12px"><summary class="muted">Advanced: manual pairing</summary>
         <p>This hub’s machine ID: <bdi class="mono">${esc(config.machine_id || "Unavailable")}</bdi></p>
         <p class="small muted">For a route outside automatic discovery, such as a direct LAN URL, create a code on the target hub and enter it on the other hub.</p>
@@ -1093,11 +1405,19 @@
         </div>
       </article>
       <article class="card flat settings-section" id="directSettings">
-        <div class="card-title settings-section-head"><h2>Direct over Tailscale</h2><span class="small muted">${hubScope()}</span></div>
+        <div class="card-title settings-section-head"><h2>Computers &amp; access</h2><span class="small muted">${hubScope()}</span></div>
         <div class="settings-section-body">
+        <h3>Who can use this computer?</h3>
+        <p class="small">Browser and Mobile · ${esc(tailnetAccessHint(config.tailnet))} The hub cannot list everyone allowed by network policy.</p>
+        <p class="small">Fleet · ${config.tailnet?.fleet === false ? "Automatic discovery off" : config.tailnet?.fleet === true ? "Automatic discovery on" : "Discovery setting unknown"}. The browser allowlist does not restrict fleet access. Review network access separately.</p>
+        <p class="small">Manual pairings have separate access. Revoking one does not block independent Tailscale access.</p>
+        <button type="button" class="button ghost" id="reviewDevices">Review paired devices</button>
+        <h3>Direct over Tailscale</h3>
         <p class="small muted">For phone or remote access, install and sign in to Tailscale on this hub, then enable Direct. ${tailnetAccessHint(config.tailnet)} For local browser access, run <code>orqella open</code> on the hub.</p>
         <div class="small" id="tailnetStatusLine" role="status">Checking…</div>
         <div class="small muted" id="tailnetHint" style="margin-top:4px"></div>
+        <div id="serveAddress" hidden><button class="button ghost" id="copyServe">Copy dashboard address</button>
+          <p class="small">Test on a second signed-in device. Open this address and verify the hub name and live readings. For full forwarded apps, use Connect with computers and apps you trust together.</p></div>
         <div class="row wrap" style="margin-top:8px"><button class="button ghost small-button" id="tailnetRefresh">Refresh</button><button class="button" id="tailnetToggle">Enable Direct</button><button class="button ghost small-button" id="tailnetRepair" hidden>Retry setup</button><button class="button ghost small-button" id="tailnetAdmin" hidden>Finish setup</button></div>
         <div class="small" id="tailnetError" role="alert" style="margin-top:6px;color:var(--red);overflow-wrap:anywhere" hidden></div>
         <div class="peer-list" id="tailnetPeerList"></div>
@@ -1107,8 +1427,14 @@
         <div class="card-title settings-section-head"><h2>Theme</h2><span class="small muted">${hubScope()}</span></div>
         <div class="settings-section-body">
         <div class="theme-row"><select class="field" id="themeSelect" aria-label="Dashboard theme">${themes.map((theme) => `<option value="${esc(theme.id)}" ${theme.id === selectedTheme.id ? "selected" : ""}>${esc(theme.name)}</option>`).join("")}</select><button class="button ghost small-button" id="reloadTheme">Reload</button></div><div class="small muted" style="margin-top:8px">Personal override: <span class="mono theme-path">${esc(themePath)}</span></div>
-        <div class="theme-agent" style="margin-top:16px"><label class="form-label" for="themePrompt">Create a theme with the default agent</label><textarea class="field" id="themePrompt" rows="3" placeholder="Describe the colors, mood, and contrast you want…"></textarea><div class="small muted" style="margin-top:5px">The hub saves the new theme and selects it unless someone chooses another theme while the agent works.</div><div class="row wrap" style="margin-top:8px"><button class="button" id="generateTheme">Create theme</button><span class="small muted" id="themeAgentStatus" role="status"></span></div></div>
+        <div class="row wrap theme-controls"><button id="previewTheme">Preview on this device</button>
+          <button id="applyTheme">Apply to hub</button><button id="resetTheme">Use default on hub</button></div>
+        <div class="theme-agent" style="margin-top:16px"><label class="form-label" for="themePrompt">Create a theme with the default agent</label><textarea class="field" id="themePrompt" rows="3" placeholder="Describe the colors, mood, and contrast you want…"></textarea><div class="small muted" style="margin-top:5px">${canPreviewTheme() ? "New themes are saved for preview. Apply separately to change the hub." : "Update this hub to preview themes. This version may select a generated theme even if you close the tab."} The agent can change files and send data to its provider. Theme names and descriptions are shared.</div><div class="row wrap" style="margin-top:8px"><button class="button" id="generateTheme">Create theme</button><span class="small muted" id="themeAgentStatus" role="status"></span></div></div>
         </div>
+      </article>
+      <article class="card flat settings-section" id="backupSettings">
+        <div class="card-title settings-section-head"><h2>Backups</h2></div>
+        <div class="settings-section-body">${recoverySummary(state.node)}</div>
       </article>
       <article class="card flat settings-section" id="shellSettings">
         <div class="card-title settings-section-head"><div><h2>Shell updates</h2><p class="small muted">${hubScope()}</p><p class="small muted" style="margin:4px 0 0" id="shellStatusLine">Loading…</p></div><button class="button ghost small-button" id="shellCheck">Check hub for updates</button></div>
@@ -1154,8 +1480,9 @@
             <div class="small muted" role="status" id="indexEditStatus"></div>
           </div>
           <p class="small muted" id="indexHint"></p>
-          <div class="module-index-toolbar"><input type="search" class="field" id="moduleSearch" aria-label="Search modules" placeholder="Search modules" autocomplete="off"><span class="small muted" id="moduleIndexStatus" role="status">Loading…</span></div>
+          <div class="module-index-toolbar"><input type="search" class="field" id="moduleSearch" aria-label="Search modules" placeholder="Search modules" autocomplete="off"><button id="allResults" class="button ghost" hidden>See all results</button><span class="small muted" id="moduleIndexStatus" role="status">Loading…</span></div>
           <div class="module-index-list" id="moduleIndexList"><p class="small muted" style="padding:12px">Loading module index…</p></div>
+          <button class="button ghost" id="backToGeneral">Show all General settings</button>
         </div>
       </article>
     </div>`;
@@ -1175,19 +1502,27 @@
       }
     };
     $("reloadTheme").onclick = () => chooseTheme();
-    $("themeSelect").onchange = event => chooseTheme(event.target.value);
+    $("previewTheme").onclick = previewTheme;
+    $("applyTheme").onclick = () => confirmTheme($("themeSelect").value);
+    $("resetTheme").onclick = () => {
+      const picker = $("themeSelect");
+      const fallback = state.info.themes.find(t => t.id === "nocturne" && !t.custom);
+      if (fallback) { picker.value = fallback.id; void confirmTheme(fallback.id); }
+    };
+    $("resetTheme").disabled = !themes.some(t => t.id === "nocturne" && !t.custom);
     $("generateTheme").onclick = () => state.info?.config?.agent?.command === ""
       ? showSettingsTab("agents") : generateTheme();
     window.OrqellaHistory.mount({ container: $("changeHistory"), state, api, toast, render, defer: true });
+    $("developerHistory").onclick = () => openTask("activity");
     const jumps = panel.querySelector(".settings-jumps");
-    for (const id of ["moduleIndexSettings", "themeSettings", "mobileSettings", "machineSettings", "directSettings", "shellSettings", "changeHistory"]) {
+    for (const id of ["moduleIndexSettings", "themeSettings", "mobileSettings", "machineSettings", "directSettings", "shellSettings", "backupSettings", "changeHistory"]) {
       const section = $(id);
       const heading = section?.querySelector("h2");
       if (!heading) continue;
       const button = document.createElement("button");
       button.type = "button";
       button.className = "button ghost small-button";
-      button.textContent = heading.textContent;
+      button.textContent = ({ moduleIndexSettings: "Add app (module)", themeSettings: "Appearance", shellSettings: "Interface" })[id] || heading.textContent;
       button.onclick = () => {
         const target = id === "moduleIndexSettings" ? $("moduleSearch") : heading;
         heading.tabIndex = -1;
@@ -1236,6 +1571,11 @@
     $("pairingPanel").ontoggle = event => {
       if (event.target.open) void refreshPairings();
     };
+    $("reviewDevices").onclick = () => {
+      $("pairingPanel").open = true;
+      $("refreshPairings").focus();
+      $("pairedDevices").scrollIntoView({ block: "center" });
+    };
     $("refreshPairings").onclick = refreshPairings;
     $("tailnetRefresh").onclick = () => requestTailnetStatus();
     $("tailnetToggle").onclick = () => requestTailnetStatus(state.tailnetStatus?.enabled ? "disable" : "enable");
@@ -1243,7 +1583,19 @@
     $("tailnetAdmin").onclick = openTailscaleAdmin;
     $("newModule").onclick = () => selectView("build");
     $("moduleIndexRefresh").onclick = () => void loadModuleIndex();
-    $("moduleSearch").oninput = () => renderModuleIndex();
+    $("moduleSearch").oninput = () => {
+      $("moduleSearch").dataset.starter = "";
+      renderModuleIndex();
+    };
+    $("allResults").onclick = () => {
+      $("moduleSearch").oninput();
+      $("moduleSearch").focus();
+    };
+    $("backToGeneral").onclick = () => {
+      $("generalPanel").classList.remove("catalog-only");
+      $("coreView").scrollTop = 0;
+      document.querySelector('[data-settings-tab="general"]').focus();
+    };
     void setupIndexSources();
     renderMachineList();
     void requestTailnetStatus();
@@ -1558,9 +1910,64 @@
   }
 
   const machineReviews = new WeakMap();
+  const receiptKey = "orqella.daemon.results.v1";
+  let receiptStore;
+  const receipts = new Map();
+  const pendingUpdates = new Set();
 
-  function machineName(nodeId) {
-    const node = state.nodes?.find((candidate) => candidate.id === nodeId);
+  function renderReceipts() {
+    const root = $("daemonResults");
+    if (!root) return;
+    root.replaceChildren();
+    for (const row of receipts.values()) {
+      const line = document.createElement("p");
+      line.textContent = `${machineName(row.node)} (${row.machine}) · v${row.latest} · ${row.message}`;
+      root.append(line);
+    }
+  }
+
+  function recordUpdate(review, message, store) {
+    if (store !== receiptStore || store !== global.OrqellaStore.tab()) return;
+    const { node, machine, latest, sha256 } = review;
+    receipts.set(node, { node, machine, latest, sha256, review: review.review, message });
+    try { store.setItem(receiptKey, JSON.stringify([...receipts.values()])); } catch {}
+    renderReceipts();
+  }
+
+  // Read only. A saved receipt cannot authorize another submission.
+  async function refreshDaemonResults() {
+    const store = receiptStore;
+    const previous = [...receipts.values()];
+    if (!previous.length) return;
+    try {
+      const client = await global.OrqellaApi.updates("daemon", state.info);
+      const [local, peers] = await Promise.all([
+        receipts.has("local") ? client.status().catch(() => null) : null,
+        previous.some(r => r.node !== "local") ? client.peers().catch(() => []) : [],
+      ]);
+      for (const row of previous) {
+        if (receipts.get(row.node) !== row) continue;
+        const value = row.node === "local" ? local : peers.find(p => p.id === row.node && p.ok)?.status;
+        if (!value || value.review !== row.review || (value.machine_id && value.machine_id !== row.machine)) continue;
+        const exact = value.version === row.latest && value.sha256 === row.sha256;
+        let message;
+        if (value.status === "succeeded" && exact) message = value.running_version === row.latest && value.machine_id === row.machine
+          ? "Running the new version. Open your app to check readiness."
+          : "Update completed. Check the running version and app before continuing.";
+        if (value.status === "failed") message = "Update failed. Check the destination log.";
+        if (value.status === "pending_restart" && exact) message = "Installed · restart required.";
+        if (value.status === "running") message = ({
+          downloading: "Downloading…", downloaded: "Downloaded · verifying and unpacking…",
+          installing: "Installing…", installed: "Installed · checking restart…",
+        })[value.phase] || "Update in progress…";
+        if (message) recordUpdate(row, message, store);
+      }
+    } catch { /* Retain the last confirmation when the hub is unavailable. */ }
+  }
+
+  function machineName(nodeId, nodes = state.nodes) {
+    const node = nodes?.find((candidate) => candidate.id === nodeId);
+    if (node && nodes.some(n => n.id !== node.id && n.name === node.name)) return `${node.name} (${node.machine_id || node.id})`;
     return node?.name || (nodeId === "local" ? "this machine" : nodeId);
   }
 
@@ -1613,11 +2020,24 @@
       const paused = !online && !node.active_transport && node.transports?.includes("tailnet");
       const meta = paused && node.error ? node.error : `${transport}${checked ? ` · checked ${checked}` : ""}`;
       const status = online ? "online" : node.access_denied ? "access denied" : paused ? "paused" : "offline";
-      return `<article class="peer-card machine-row" data-machine="${esc(node.id)}"><div class="peer-main"><b>${esc(node.name || node.id)}</b><small>${esc(meta)}</small></div><div class="machine-actions"><span class="chip ${online ? "ok" : "bad"}">${status}</span><button class="button ghost small-button" data-machine-action="${esc(node.id)}" ${online ? "" : "disabled"}>Check for updates</button></div></article>`;
+      return `<article class="peer-card machine-row" data-machine="${esc(node.id)}"><div class="peer-main"><b>${esc(machineName(node.id))}</b><small>${esc(meta)}</small></div><div class="machine-actions"><span class="chip ${online ? "ok" : "bad"}">${status}</span><button class="button ghost small-button" data-machine-action="${esc(node.id)}" ${online && !pendingUpdates.has(node.id) ? "" : "disabled"}>Check for updates</button></div></article>`;
     }).join("");
     list.querySelectorAll("[data-machine-action]").forEach((button) => {
       button.onclick = () => machineAction(button.dataset.machineAction, button);
     });
+    const store = global.OrqellaStore.tab();
+    if (receiptStore !== store) {
+      receiptStore = store;
+      receipts.clear();
+      try {
+        for (const row of JSON.parse(store.getItem(receiptKey) || "[]")) {
+          if (row?.node && row.machine && row.latest && row.review && row.sha256 && typeof row.message === "string") receipts.set(row.node, row);
+        }
+      } catch {}
+    }
+    $("refreshDaemonResults").onclick = refreshDaemonResults;
+    renderReceipts();
+    void refreshDaemonResults();
   }
 
   async function reloadMachines() {
@@ -1636,15 +2056,23 @@
     list.textContent = "Checking devices…";
     try {
       const { pairedDevices, revokePairing } = await import("./admin.js");
-      const devices = (await pairedDevices(global.OrqellaApi)).filter(d => !d.revoked);
+      const inventory = await pairedDevices(global.OrqellaApi);
+      const devices = inventory.filter(d => !d.revoked);
       if (!list.isConnected || request !== pairingRead) return;
       list.textContent = devices.length ? "" : "No active pairings on this hub.";
+      const revoked = inventory.filter(d => d.revoked);
+      if (revoked.length) {
+        const previous = document.createElement("p");
+        previous.textContent = `Revoked: ${revoked.map(d => d.name || d.machine_id).join(", ")}`;
+        list.append(previous);
+      }
       for (const device of devices) {
         const row = document.createElement("article");
         row.className = "peer-card machine-row";
         const title = device.name || device.machine_id;
         row.innerHTML = `<div class="peer-main"><b>${esc(title)}${device.current ? " (this device)" : ""}</b>
-          <small>${esc(device.kind)} · ${esc(device.transport)} · ${esc(device.machine_id)}</small></div>
+          <small>${esc(device.kind)} · ${esc(device.transport)} · ${esc(device.machine_id)}</small>
+          <small>${device.revocation_pending ? "Revocation pending" : device.current ? "Connected" : "Paired"} · Last seen: ${esc(device.last_seen_at || "unknown")}</small></div>
           <button class="button ghost small-button">Revoke pairing</button>`;
         const revoke = row.querySelector("button");
         if (device.revocation_pending) {
@@ -1809,6 +2237,7 @@
     const missing = Boolean(status.enabled && status.installed === false);
     const needsHttps = status.running && status.https_enabled === false;
     hint.textContent = "";
+    $("serveAddress").hidden = true;
     if (tailnetBusy) {
       line.textContent = { refresh: "Checking…", enable: "Configuring Direct…", disable: "Disabling Direct…" }[tailnetBusy];
     } else if (!known) {
@@ -1823,6 +2252,18 @@
     } else if (serving && !tailnetError) {
       line.textContent = "Serving this dashboard on your tailnet";
       hint.textContent = status.serve_url || status.dns_name || "";
+      try {
+        const url = new URL(status.serve_url || `https://${status.dns_name || ""}`);
+        if (url.protocol === "https:" && !url.username && !url.password && url.pathname === "/" && !url.search && !url.hash) {
+          if (status.serve_port) url.port = String(status.serve_port);
+          hint.textContent = url.origin;
+          $("serveAddress").hidden = false;
+          $("copyServe").onclick = async () => {
+            try { await navigator.clipboard.writeText(url.origin); toast("Dashboard address copied", url.origin, "ok"); }
+            catch { toast("Copy this dashboard address", url.origin, "warn"); }
+          };
+        }
+      } catch { /* Keep the raw status available for diagnosis. */ }
     } else {
       line.textContent = status.serve_configured ? "Direct status needs attention" : "Enabled, but Serve is not configured";
       hint.textContent = needsHttps
@@ -1890,32 +2331,57 @@
   }
 
   async function updateMachine(nodeId, button) {
+    if (pendingUpdates.has(nodeId)) return;
     const checked = machineReviews.get(button);
     if (!checked || checked.review.node !== nodeId) return checkMachine(nodeId, button);
     const { client, review } = checked;
     const name = machineName(nodeId);
+    if (global.OrqellaBuild?.hasDrafts()) return toast("Update deferred", "Copy or clear unsent Build drafts first.", "warn");
     if (!window.confirm(`Update the daemon on ${name} (${review.machine}) and restart Orqella?\n\n` +
+        `Restarting ${name} ends its Terminal sessions and interrupts apps. Live activity counts are unavailable. Save work first or cancel to update later.\n\n` +
         `v${review.current} → v${review.latest}\n${review.repository} · ${review.asset}\nSigned SHA-256: ${review.sha256}`)) return;
     machineReviews.delete(button);
+    const store = receiptStore;
+    const report = message => recordUpdate(review, message, store);
+    pendingUpdates.add(nodeId);
+    report("Delivery unknown · check status before retrying.");
     setMachineButton(button, "Updating…", { disabled: true, phase: "updating" });
     try {
       const result = await client.apply(review);
       if (result.action !== "accepted" && result.action !== "unconfirmed") {
+        report("Update declined or failed. Check again before retrying.");
         toast("Could not update", `${name}: ${result.error || (result.reason === "review_changed" ? "Release changed. Check again." : result.reason)}`, "bad");
         return;
       }
-      if (result.action === "accepted") toast("Update queued", name, "ok");
+      if (result.action === "accepted") {
+        report("Accepted · checking progress. Refresh status after reconnecting.");
+        toast("Update queued", name, "ok");
+      }
       else toast("Checking update status", result.error, "warn");
       const status = await client.wait(review, { onReconnect: () =>
         setMachineButton(button, "Reconnecting…", { disabled: true, phase: "updating" }) });
-      if (status.status === "pending_restart") return manualRestart(nodeId);
-      if (status.status === "failed") return toast("Update failed", `${name}: ${status.error}`, "bad");
-      toast("Update finished", `${name} · v${status.version}${nodeId === "local" ? " · Reloading…" : ""}`, "ok");
-      if (nodeId === "local") setTimeout(() => location.reload(), 1800);
+      if (status.status === "pending_restart") {
+        report("Installed · restart required.");
+        return manualRestart(nodeId);
+      }
+      if (status.status === "failed") {
+        report("Update failed. Check the destination log.");
+        return toast("Update failed", `${name}: ${status.error}`, "bad");
+      }
+      report("Update completed. Check the running version and app before continuing.");
+      void refreshDaemonResults();
+      toast("Update finished", `${name} · v${status.version}. Check app status after reconnecting.`, "ok");
+      if (nodeId === "local") setTimeout(() => {
+        if (global.OrqellaBuild?.hasDrafts()) return toast("Reload deferred", "Save your Build drafts before reloading.", "warn");
+        location.reload();
+      }, 1800);
     } catch (error) {
+      report("Outcome unknown · check status before retrying.");
       toast("Could not confirm the update", `${name}: ${error.message}`, "bad");
     } finally {
+      pendingUpdates.delete(nodeId);
       resetMachineButton(button);
+      if (!button.isConnected) renderMachineList();
     }
   }
 
@@ -1953,9 +2419,12 @@
     panel.innerHTML = `<div class="stack">
       <article class="card">
         <div class="row spread"><h2>${esc(module.name)}</h2><span class="chip ${module.enabled ? "ok" : "bad"}">${module.enabled ? "enabled" : "disabled"}</span></div>
-        <div class="row wrap module-meta"><span class="chip">${esc(module.version)}</span><span class="chip">${esc(module.backend)}</span>${module.backend === "sidecar" && (module.backend_sandbox_effective ?? module.backend_sandbox) === false ? `<span class="chip bad">unsandboxed</span>` : ""}${module.has_page ? `<span class="chip">page</span>` : ""}${module.has_overview ? `<span class="chip">overview</span>` : ""}${module.node_scope ? `<span class="chip">${esc(module.node_scope)}</span>` : ""}</div>
+        <div class="row wrap module-meta"><span class="chip">${esc(module.version)}</span>${module.has_page ? `<span class="chip">page</span>` : ""}${module.has_overview ? `<span class="chip">card</span>` : ""}<span class="chip">${esc(machineName(owner))}</span></div>
+        <p class="small" data-access-summary>${esc(accessSummary(module))}</p>
+        ${recoverySummary(owner)}
         <div class="row wrap" style="margin-top:14px">
-          ${module.permissions?.length || module.permission_changes?.removed?.length ? `<button class="button ${module.pending_permissions?.length ? "" : "ghost"}" data-review="${esc(module.id)}">Review permissions</button>` : ""}
+          ${module.enabled && module.has_overview ? `<button class="button" data-locate-card>View or add card</button>` : ""}
+          ${module.permissions?.length || module.permission_changes?.removed?.length ? `<button class="button ghost" data-review="${esc(module.id)}">Review permissions</button>` : ""}
           ${module.has_page && module.enabled ? `<button class="button ghost" data-open="${esc(module.id)}" ${pageVisible(module) ? "" : "hidden"}>Open</button>` : ""}
           <button class="button ghost" data-build-edit>Edit with AI</button>
           <button class="button ghost" data-toggle="${esc(module.id)}" data-enabled="${module.enabled}">${module.enabled ? "Disable" : "Enable"}</button>
@@ -1993,6 +2462,9 @@
       </article>
     </div>`;
     mountSettingsFrames(panel);
+    panel.querySelector("[data-locate-card]")?.addEventListener("click", () => {
+      openCard(owner, module.id).catch(error => toast("Could not show card", error.message, "bad"));
+    });
     const download = panel.querySelector("[data-export]");
     const admin = management(owner);
     admin.then(client => { download.href = client.exportPath(module.id); })
@@ -2167,6 +2639,7 @@
   }
 
   global.OrqellaSettings = {
+    openTask,
     refreshAccess,
     get themeBusy() { return themeBusy; },
     refreshHubTheme,

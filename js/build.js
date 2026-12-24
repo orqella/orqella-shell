@@ -12,6 +12,27 @@
   const presets = { opencode: "OpenCode", codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI", custom: "Custom agent" };
   let shell, state, $, esc, view, viewer;
 
+  function hasDrafts() {
+    for (const model of machines.values()) {
+      for (const d of model.drafts.values()) if (d.text) return true;
+    }
+    return false;
+  }
+
+  function guardDrafts(event) {
+    if (!hasDrafts()) return;
+    event.preventDefault();
+    event.returnValue = true;
+  }
+
+  function endSession() {
+    unmount();
+    machines.clear();
+    viewer = null;
+    global.removeEventListener("beforeunload", guardDrafts);
+    if ($("buildPrompt")) $("buildPrompt").value = "";
+  }
+
   function install(ctx) {
     shell = ctx;
     ({ state, $, esc } = ctx);
@@ -23,10 +44,12 @@
   }
 
   function model(node) {
-    if (!machines.has(node)) machines.set(node, {
+    const machine = state.nodes?.find(n => n.id === node);
+    const key = JSON.stringify([state.info?.config?.machine_id, node, machine?.machine_id]);
+    if (!machines.has(key)) machines.set(key, {
       target: null, repair: null, drafts: new Map(), selected: null, busy: false,
     });
-    return machines.get(node);
+    return machines.get(key);
   }
 
   function current(v) {
@@ -65,8 +88,9 @@
 
   function draft(v) {
     const { drafts, repair, target } = v.model;
-    const key = repair ? `repair:${repair.id}` : target === null ? "new" : `edit:${target}`;
-    if (!drafts.has(key)) drafts.set(key, { text: "", layout: "", review: false });
+    const installation = target && state.modules.find(m => m.id === target)?.instance_id;
+    const key = JSON.stringify([repair?.id, target, installation]);
+    if (!drafts.has(key)) drafts.set(key, { text: "", layout: "", review: true });
     return drafts.get(key);
   }
 
@@ -94,6 +118,10 @@
             <div id="buildRepair" class="small" hidden></div>
             <label class="build-question" id="buildQuestion" for="buildPrompt"></label>
             <textarea class="field" id="buildPrompt" rows="3"></textarea>
+            <div class="row wrap" id="draftWarning" hidden>
+              <span class="small muted">Unsaved · closing, reloading or signing out loses this draft.</span>
+              <button class="button ghost" id="copyDraft" type="button">Copy draft</button>
+            </div>
             <div class="row wrap" id="buildExamples">${examples.map(([label], i) =>
               `<button class="button ghost small-button" data-example="${i}">${label}</button>`).join("")}</div>
             <div class="row wrap spread build-controls">
@@ -104,6 +132,7 @@
               <button class="button" id="startBuild" disabled>Start build</button>
             </div>
             <p class="small muted" id="buildPolicy"></p>
+            <p class="small muted">Starting runs the agent as your OS user. It can change files and send data to its provider before installation review.</p>
             <label class="small muted" id="buildFollowLabel"><input type="checkbox" id="buildFollow"> Open conversation automatically</label>
             <p id="buildFeedback" class="small" role="status"></p>
           </section>
@@ -131,6 +160,18 @@
       if (e.key === "Enter") $("buildModules").querySelector("button")?.click();
     };
     $("buildPrompt").oninput = () => { draft(v).text = $("buildPrompt").value; controls(v); };
+    $("copyDraft").onclick = async () => {
+      const input = $("buildPrompt");
+      try {
+        await navigator.clipboard.writeText(input.value);
+        if (current(v)) $("buildFeedback").textContent = "Draft copied to your clipboard.";
+      } catch {
+        if (current(v)) {
+          input.select();
+          $("buildFeedback").textContent = "Draft selected. Use your device’s Copy command.";
+        }
+      }
+    };
     $("buildPrompt").onkeydown = e => {
       if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.isComposing) {
         e.preventDefault();
@@ -263,13 +304,16 @@
     setup.hidden = !missing && !unavailable;
     if (!setup.hidden && !setup.childElementCount) setup.innerHTML = `<p>${local ? "Choose an available coding agent to build modules." : `Configure a build agent in Settings → Agents on ${esc(shell.currentNode().name)}.`}</p>
       <div class="row wrap">${local ? '<button class="button" data-setup-agent>Choose agent</button>' : ""}<button class="button ghost" data-browse-apps>Browse apps</button></div>`;
+    if (hasDrafts()) global.addEventListener("beforeunload", guardDrafts);
+    else global.removeEventListener("beforeunload", guardDrafts);
+    $("draftWarning").hidden = !d.text;
     $("buildReview").checked = d.review;
-    $("buildReview").disabled = target === "" || !!repair?.progress?.review || (!v.options && !d.review);
+    $("buildReview").disabled = target === "" || !!repair?.progress?.review || !v.ready;
     $("buildFollowLabel").hidden = v.options?.viewer === false;
     const policy = d.review ? "Review the proposed files before installing." : target === null
       ? "Valid modules install automatically." : "Valid edits replace installed code only if the original is unchanged.";
     $("buildPolicy").textContent = v.problem ? `Could not check Build support: ${v.problem} Refresh sessions to retry.`
-      : `${policy} Sensitive permissions require approval.${v.ready && !v.options ? " Update the hub and target for source review and workshop fixes." : ""}`;
+      : `${policy} Sensitive permissions require approval.${v.ready && !v.options ? " Update the hub and target for source review, or uncheck review to allow automatic installation." : ""}`;
     const button = $("startBuild");
     button.textContent = busy ? "Starting…" : repair ? "Start fix" : target === null ? "Start build" : "Start edit";
     button.disabled = !v.ready || busy || missing || unavailable || !d.text.trim() || (!v.options && (d.review || repair))
@@ -289,7 +333,7 @@
     try {
       const job = await (await v.workshop).start(request);
       if (d.text === original.text && d.layout === original.layout && d.review === original.review) {
-        Object.assign(d, { text: "", layout: "", review: false });
+        Object.assign(d, { text: "", layout: "", review: true });
       }
       v.viewer?.abort();
       v.model.selected = job.id;
@@ -315,7 +359,7 @@
       void poll(v);
     } catch (error) {
       if (current(v)) {
-        $("buildFeedback").textContent = `Could not confirm start: ${error.message}`;
+        $("buildFeedback").textContent = `Could not confirm start: ${error.message} Check Build sessions on ${shell.currentNode().name} before trying again.`;
         void poll(v);
       }
     } finally {
@@ -753,5 +797,5 @@
     extra.scrollIntoView({ block: "nearest" });
   }
 
-  global.OrqellaBuild = { install, renderBuild, edit, unmount, focusJob, returning, updateReturnLink };
+  global.OrqellaBuild = { install, renderBuild, edit, unmount, focusJob, returning, updateReturnLink, hasDrafts, endSession };
 })(typeof window !== "undefined" ? window : globalThis);

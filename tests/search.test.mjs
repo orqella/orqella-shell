@@ -131,7 +131,8 @@ test("search opens a native dialog and wakes the exact recent app once", { skip 
   await dialog.getByText(/Recent first/).waitFor();
   assert.equal(await page.evaluate(() => document.activeElement.type), "search");
   assert.match(await dialog.locator(".pick-dir-row").first().innerText(), /Notes.*Laptop.*Offline.*Last used 1m ago/s);
-  assert.equal(await dialog.getByRole("button", { name: /^Notes/ }).count(), 3);
+  assert.equal(await dialog.getByRole("button", { name: /^Notes/ }).count(), 4);
+  assert.equal(await dialog.getByRole("button", { name: /Notes.*Disabled.*Open settings/ }).count(), 1);
   await dialog.getByRole("button", { name: "Pin Notes on Laptop" }).click();
   assert.equal(await dialog.getByRole("button", { name: "Pin Notes on Laptop", pressed: true }).count(), 1);
   await page.keyboard.press("Escape");
@@ -197,9 +198,16 @@ test("recents reject paths and URLs and clear across clients without removing in
   await page.keyboard.press("Control+k");
   const music = page.getByRole("button", { name: /^music.*Laptop/ });
   await music.waitFor();
+  page.once("dialog", dialog => dialog.dismiss());
+  await page.getByRole("button", { name: "Clear recents for everyone" }).click();
+  assert.equal(await page.evaluate(() => requests.some(r => r.method === "DELETE")), false);
+  assert.ok(await music.isVisible());
+  let message;
+  page.once("dialog", dialog => { message = dialog.message(); return dialog.accept(); });
   await page.getByRole("button", { name: "Clear recents" }).click();
+  assert.match(message, /everyone on .*Pins, build sessions and change history will stay/);
   await music.waitFor({ state: "hidden" });
-  assert.equal(await page.getByRole("button", { name: /^Notes/ }).count(), 3);
+  assert.equal(await page.getByRole("button", { name: /^Notes/ }).count(), 4);
   assert.doesNotMatch(await page.getByRole("dialog").innerText(), /Last used/);
   assert.deepEqual(await page.evaluate(() => requests.filter((r) => r.method !== "GET").map((r) => [r.path, r.method])),
     [["/api/v1/recents", "DELETE"]]);

@@ -285,10 +285,11 @@
   } = Dashboard;
 
   const Ecosystem = window.OrqellaEcosystem;
-  Ecosystem.install({ $, esc, openModuleOnNode, state, selectView, wakeAndSelect, openPermissions, moduleIconUrl });
+  Ecosystem.install({ $, esc, openModuleOnNode, openCard: locateCard, state, selectView, wakeAndSelect, openPermissions, moduleIconUrl, machineLabel });
 
   let Settings, loadingSettings;
   const settingsContext = {
+    dashboardVersion: SHELL_VERSION, focusAvailable: () => focusInstalled,
     state, $, esc, api, toast, render, renderNav, refresh, selectModule: chooseModule,
     saveViewState, renderDashboard, saveSharedDashboards, saveDashboardLayout, syncDashboard, otherDrafts,
     savePageOrder, dashboardIdFromView, selectDashboard,
@@ -296,7 +297,7 @@
     defaultDashboardLayout, sendContext, sendSettingsContext, sendThemeContext,
     toggleModule, ensureSelectedSettingsModule,
     nativeDisconnect, nativeKeepScreenOn, nativeBackgroundKeepAlive,
-    moduleKey, pageVisible, openPermissions,
+    moduleKey, pageVisible, openPermissions, openCard: locateCard,
     moduleFrameSrc, moduleFrameSandbox, moduleUsable,
   };
 
@@ -321,7 +322,7 @@
   }
 
   const Build = window.OrqellaBuild;
-  Build.install({ state, $, esc, toast, currentNode, moduleIconUrl, openConversationPayload,
+  Build.install({ state, $, esc, toast, currentNode: () => ({ ...currentNode(), name: machineLabel(state.node) }), moduleIconUrl, openConversationPayload,
     moduleKey, selectView, selectModule: chooseModule, selectDashboard, dashboardLabel, saveSharedDashboards,
     openPermissions, reloadModules: reloadBuildModules });
   const { renderBuild } = Build;
@@ -390,8 +391,15 @@
       applyRail();
       const url = new URL(location.href);
       const requestedModule = url.searchParams.get("module");
-      if (requestedModule) {
+      const requestedCard = url.searchParams.get("card");
+      const task = url.searchParams.get("settings");
+      if (task) {
+        url.searchParams.delete("settings");
+        history.replaceState(null, "", url);
+      }
+      if (requestedModule || requestedCard) {
         url.searchParams.delete("module");
+        url.searchParams.delete("card");
         history.replaceState(null, "", url);
         Object.assign(state, { node: "local", view: "home", module: null, modulePath: "" });
       }
@@ -400,7 +408,7 @@
         applyInventory(inventory, inventoryGeneration, true),
       ]);
       if (!window.__orqellaSessionReady) return;
-      window.OrqellaSearch.init({ state, toast, openModule: openModuleOnNode, selectView,
+      window.OrqellaSearch.init({ state, toast, machineLabel, openModule: openModuleOnNode, openCard: locateCard, selectView,
         selectNode: id => {
           const target = state.nodes.find(node => node.id === id);
           return target?.online === false ? wakeAndSelect(target) : switchNode(id);
@@ -412,7 +420,14 @@
       }
       // Show navigation only once it can be bound in this same task.
       revealShell();
-      if (!requestedModule || !selectModule(requestedModule)) {
+      if (task && !requestedModule && !requestedCard && !state.peerEnded) {
+        await loadSettings();
+        if (!window.__orqellaSessionReady) return;
+        selectView("settings");
+        Settings.openTask(task);
+      } else if (requestedCard && !requestedModule) {
+        showCard(requestedCard);
+      } else if (!requestedModule || !selectModule(requestedModule)) {
         render();
         saveViewState();
       }
@@ -538,7 +553,7 @@
     inventoryGeneration++;
     if (permissionSheet?.target === id) closePermissions();
     if (state.wake) void finishWake(false, "Machine access ended.");
-    const name = state.nodes.find(n => n.id === id)?.name || id;
+    const name = machineLabel(id);
     state.nodes = reason === "removed" ? state.nodes.filter(n => n.id !== id)
       : state.nodes.map(n => n.id === id ? { ...n, online: false, access_denied: true } : n);
     Object.assign(state, {
@@ -877,7 +892,24 @@
     }
   }
 
+  function machineLabel(id) {
+    const node = state.nodes.find(item => item.id === id);
+    if (!node?.name) return id;
+    return state.nodes.some(other => other.id !== id && other.name === node.name)
+      ? `${node.name} (${node.machine_id || node.id})` : node.name;
+  }
+
+  function updateTitle(tabNode) {
+    const page = state.view.startsWith("module:") && currentModule();
+    const board = state.dashboards.find(d => dashboardView(d.id) === state.view);
+    const node = state.app?.node || (page ? tabNode || state.node : board || state.view === "home" ? "local" : state.node);
+    const task = state.app?.title || page?.name || board?.name ||
+      ({ home: "Home", settings: "Hub settings", build: "Build" })[state.view] || "Orqella";
+    document.title = `${task} · ${machineLabel(node)}${node === "local" ? "" : ` via ${machineLabel("local")}`}`;
+  }
+
   function renderNav() {
+    updateTitle(instanceTabs?.activeNode());
     $("focusModule").hidden = !canFocus();
     $("focusModule").onclick = openFocus;
     const homeScreen = $("homeScreenModule");
@@ -949,8 +981,8 @@
       const checked = node.local ? "" : checkedAge(node.checked_at);
       const action = node.access_denied ? "access denied" : node.wake ? "offline · select to wake" : "offline · retry";
       const stateLabel = node.online ? "" : `<span class="machine-state">${action}${checked ? ` · ${esc(checked)}` : ""}</span>`;
-      const title = `${node.name}${checked ? ` · checked ${checked}` : ""}`;
-      return `<button type="button" class="machine-menu-item" role="option" aria-selected="${selected}" data-node-id="${esc(node.id)}" title="${esc(title)}"><span class="status-dot ${node.online ? "online" : ""}"></span><span class="machine-name">${esc(node.name)}</span>${stateLabel}</button>`;
+      const title = `${node.name} (${node.machine_id || node.id})${checked ? ` · checked ${checked}` : ""}`;
+      return `<button type="button" class="machine-menu-item" role="option" aria-selected="${selected}" data-node-id="${esc(node.id)}" title="${esc(title)}"><span class="status-dot ${node.online ? "online" : ""}"></span><span class="machine-name">${esc(machineLabel(node.id))}</span>${stateLabel}</button>`;
     }).join("");
     const signature = `${items}\u0000${selectedId}\u0000${Boolean(state.wake)}`;
     if (signature !== nodeMenuSignature) {
@@ -958,11 +990,10 @@
       menu.innerHTML = items;
     }
     button.disabled = Boolean(state.wake);
-    const selected = state.nodes.find((node) => node.id === selectedId);
-    $("railNode").textContent = selected?.name || "local";
+    $("railNode").textContent = machineLabel(selectedId);
     const active = state.nodes.find((node) => node.id === state.node);
     $("railStatus").className = `status-dot ${active?.online ? "online" : ""}`;
-    button.setAttribute("aria-label", `Switch machine (current: ${selected?.name || "local"})`);
+    button.setAttribute("aria-label", `Switch machine (current: ${machineLabel(selectedId)})`);
   }
 
   function selectView(view, settingsTab = "general") {
@@ -997,6 +1028,47 @@
     selectView(dashboardView(id));
   }
 
+  // Only an explicit selection can wake a machine. A CLI link is local.
+  async function locateCard(node, id) {
+    const target = state.nodes.find(n => n.id === node);
+    if (!target || target.access_denied) throw new Error("Card access unavailable.");
+    if (target.online === false) {
+      if (!target.wake || !await wakeAndSelect(target)) return;
+    } else if (!await switchNode(node)) return;
+    if (state.node === node && window.__orqellaSessionReady) showCard(id);
+  }
+
+  function showCard(id) {
+    const module = state.modules.find(m => m.id === id);
+    if (!module || !module.enabled || !module.has_overview || !moduleUsable(module)) {
+      state.settingsModule = module?.id;
+      selectView("settings", "modules");
+      toast("Card unavailable", "Check installation and access on the selected computer.", "bad");
+      return;
+    }
+    const key = moduleKey(module);
+    const board = state.dashboards.find(d => d.visible?.[key] ??
+      (!module.remote_node && d.defaultVisible === true && module.overview_default !== false));
+    if (!board) {
+      if (state.dashboards.length) {
+        selectDashboard(activeDashboard().id);
+        setOverviewEditing(true);
+        toast(`Add ${module.name}`, "Choose the card in this board’s editor or edit another board.");
+      } else {
+        selectView("settings", "dashboards");
+        toast(`Add ${module.name}`, "Create a board, then choose Edit → Cards.");
+      }
+      return;
+    }
+    selectDashboard(board.id);
+    const card = [...$("coreView").querySelectorAll("[data-overview-card]")].find(el => el.dataset.overviewCard === key);
+    if (card) {
+      card.tabIndex = -1;
+      card.focus();
+      card.scrollIntoView({ block: "nearest" });
+    }
+  }
+
   // Only use from dashboard controls. Restores and requests from a module
   // must not silently acquire a user's intent to wake another machine.
   function chooseModule(id) {
@@ -1013,6 +1085,10 @@
     microphone?.cancelAll();
     state.overviewEditing = false;
     const module = state.modules.find((entry) => entry.id === id);
+    if (module?.has_overview && !module.has_page && !path) {
+      showCard(id);
+      return true;
+    }
     if (!module || !module.has_page) {
       toast("No module page", "This module only provides an overview card.", "bad");
       return false;
@@ -1421,6 +1497,7 @@
           !frameNonceMatches(target.frame, "page", target.id, message.nonce) ||
           module.instances?.navigation !== 1 || !state.info?.platform?.features?.includes("modules.instances")) return;
       instanceTabs.attach({
+        updateTitle, machineName: machineLabel,
         frame: target.frame, channel, port: event.ports[0], host: surfaceHost,
         source: () => Frames.frameModule("page", target.id),
         node: id => state.nodes.find(item => item.id === id && item.online !== false),
@@ -1481,7 +1558,7 @@
 
   function browseApps(query = "") {
     selectView("settings");
-    if (Settings) Settings.openModuleIndex(query);
+    if (Settings) Settings.openModuleIndex(query, !!query);
     else $("loadingSettings").dataset.browse = query;
   }
 
@@ -1707,7 +1784,7 @@
       loadSettings().then(() => {
         if (!pending.isConnected || !window.__orqellaSessionReady || state.view !== "settings" || state.app) return;
         Settings.renderSettings();
-        if (pending.dataset.browse !== undefined) Settings.openModuleIndex(pending.dataset.browse);
+        if (pending.dataset.browse !== undefined) Settings.openModuleIndex(pending.dataset.browse, !!pending.dataset.browse);
       }, () => {
         pending.textContent = "Settings couldn’t load. Save your work and reload the dashboard.";
       });
@@ -1727,6 +1804,7 @@
     if (!module) return;
     const review = surfaceHost.permissionReview(window.OrqellaApi.target(node), module);
     permissionSheet = review;
+    $("permissionError").textContent = "";
     $("grantPermissions").disabled = !!review.readOnly;
     $("permissionTitle").textContent = module.name;
     const targetName = state.nodes?.find((entry) => entry.id === node)?.name || node;
@@ -1740,11 +1818,23 @@
       review.readPaths.length && `Read paths: ${review.readPaths.join(", ")}.`,
       review.networkRequested && "Network access requested.",
     ].filter(Boolean).join(" ");
-    $("permissionList").innerHTML = review.rows.map(({ name: permission, description, granted, pending, added, unavailable }) => {
+    const system = module.id === "system" && module.source === "index:system";
+    const purposes = system ? new Map([
+      ["node.metrics", "CPU and memory"],
+      ["backend", "Services, connections and extra GPU details"],
+      ["instances.read", "Find other computers for storage comparison"],
+      ["instances.query", `Read storage totals from other approved computers on ${targetName}`],
+      ["instances.export:disk.summary.v1", `Share total and free disk space from ${targetName} with approved computers`],
+    ]) : new Map();
+    const agent = node === "local" && state.info.config?.agent?.preset;
+    purposes.set("agent", `${agent || "Configured coding agent"} on ${targetName} · May send data to its provider`);
+    $("permissionList").innerHTML = review.rows.map(({ name: permission, description, granted, added, unavailable }) => {
       const warning = review.unsandboxed && permission === "backend"
         ? `<small class="permission-warning">This sidecar runs unsandboxed as your logged-in user, outside the module sandbox. Granting backend accepts that; only do so if you trust ${esc(module.name)}.</small>`
         : "";
-      return `<label class="permission-row"><input type="checkbox" data-permission="${esc(permission)}" ${granted && !unavailable ? "checked" : ""} ${review.readOnly || unavailable ? "disabled" : ""}><span class="perm" title="${esc(description)}">${esc(permission)}</span><span>${added ? "new · " : ""}${unavailable ? "unavailable here" : pending ? "not granted" : granted ? "already granted" : "declared by module"} · ${esc(description)}${warning}</span></label>`;
+      const access = unavailable ? "Unavailable here" : granted ? "Currently on" : "Currently off";
+      const purpose = purposes.get(permission);
+      return `<label class="permission-row"><input type="checkbox" data-permission="${esc(permission)}" ${granted && !unavailable ? "checked" : ""} ${review.readOnly || unavailable ? "disabled" : ""}><span class="perm" title="${esc(description)}">${esc(permission)}</span><span><b>${access}${purpose ? ` · ${esc(purpose)}` : ""}</b>${added && !granted ? " · newly requested" : ""} · ${esc(description)}${warning}</span></label>`;
     }).join("") || `<div class="empty">This module declares no host permissions.</div>`;
     const mcpTools = review.tools;
     const mcpBox = $("permissionMcpTools");
@@ -1798,8 +1888,11 @@
         return;
       }
     } catch (error) {
-      if (permissionSheet === review) $("permissionIntro").textContent = `${error.message} Close and review the current permissions before trying again.`;
-      toast("Check permissions", error.message, "bad");
+      if (permissionSheet === review) {
+        $("permissionError").textContent = `Save unconfirmed. ${error.message} Close and review the current permissions before trying again.`;
+        $("cancelPermissions").focus();
+        $("permissionError").scrollIntoView({ block: "nearest" });
+      } else toast("Check permissions", error.message, "bad");
     }
     try {
       await refresh();
@@ -1897,7 +1990,7 @@
     fullscreen = surfaceHost.createFullscreen({
       changed: enabled => document.documentElement.classList.toggle("shell-fullscreen", enabled),
     });
-    Frames.install({ state, $, host: surfaceHost, instanceTabs, releaseInactiveViews, returnFromApp, peerEnded });
+    Frames.install({ state, $, host: surfaceHost, instanceTabs, releaseInactiveViews, returnFromApp, peerEnded, updateTitle });
     window.__orqellaSessionReady = true;
     installNativePullRefresh();
     window.addEventListener("focus", () => checkSessionExpiry().catch(() => {}));

@@ -31,7 +31,7 @@
     <aside class="rail">
       <a class="brand" href="#" data-view="home" aria-label="Orqella home" title="Home">
         <img class="brand-mark" src="/assets/logo.png" alt="" width="24" height="24" aria-hidden="true">
-        <span class="brand-copy"><b>Orqella</b></span>
+        <span class="brand-copy"><b>Orqella · Home</b></span>
       </a>
       <nav class="nav" id="moduleNav" aria-label="Pages"></nav>
       <div class="rail-spacer"></div>
@@ -86,6 +86,7 @@
       <img class="brand-mark" src="/assets/logo.png" alt="" width="44" height="44" aria-hidden="true">
       <h1 id="welcomeTitle" tabindex="-1">Welcome to Orqella</h1>
       <p class="lede" id="welcomeInventory"></p>
+      <p class="small muted">Everyone using this hub can see recent app, dashboard and build destinations. Prompts and private links stay out of this list.</p>
       <div id="welcomeStarters"></div>
       <div class="row wrap welcome-actions">
         <button class="button" id="browseApps">Browse apps</button>
@@ -126,12 +127,13 @@
   </div>
 
   <div class="modal" id="permissionModal" hidden>
-    <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="permissionTitle">
+    <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="permissionTitle" aria-describedby="permissionIntro">
       <div class="row spread"><div><p class="eyebrow">Module permissions</p><h2 id="permissionTitle">Review access</h2></div><button class="icon-button" id="closePermissions" aria-label="Close">×</button></div>
       <p class="small muted" id="permissionIntro">This module is asking for new host access.</p>
       <div class="permission-list" id="permissionList"></div>
       <div class="stack-sm small" id="permissionMcpTools" hidden style="margin-top:12px"></div>
-      <div class="row" style="justify-content:flex-end;margin-top:18px"><button class="button ghost" id="cancelPermissions">Cancel</button><button class="button" id="grantPermissions">Save permissions</button></div>
+      <div role="alert" id="permissionError"></div>
+      <div class="permission-actions"><button class="button ghost" id="cancelPermissions">Cancel</button><button class="button" id="grantPermissions">Save permissions</button></div>
     </div>
   </div>
 

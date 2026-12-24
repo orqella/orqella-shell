@@ -383,7 +383,9 @@
       try {
         const rawNodes = await global.OrqellaApi.nodes();
         if (request !== fleetRequest) return;
-        const nodes = fleetSortNodes(rawNodes);
+        const nodes = fleetSortNodes(rawNodes).map(node => ({
+          ...node, name: machineName(node.id, rawNodes),
+        }));
         const { moduleAdmin } = await import("./admin.js");
         const modules = new Map();
         const errors = new Map();
@@ -731,7 +733,8 @@
           if (peer?.id && !peer.local && peer.id !== "local") targets.push(peer);
         }
       }
-      const names = new Map(targets.map(({id, name}) => [id, name || machineName(id)]));
+      const names = new Map(targets.map(({id, name}) =>
+        [id, state.nodes.some(n => n.id === id) ? machineName(id) : name || id]));
       const owner = $("shellResults");
       shellBusy = "check";
       shellCheckError = "";

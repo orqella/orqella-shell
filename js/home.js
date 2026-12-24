@@ -4,9 +4,9 @@
   // First run and Home share the same starting points. Available versions
   // and permissions still come from the selected machine's catalog.
   const suggestions = [
+    { id: "system", name: "System", text: "Recommended first app: see live CPU and memory with metrics access alone.", phone: "Check your computer from your phone" },
     { id: "feed", name: "Feed", text: "Bring your favorite blogs, videos and news into one personal feed.", phone: "Read your feed on your phone" },
     { id: "files", name: "Files", text: "Browse your folders and stream music or movies from your computer.", phone: "Stream to your phone" },
-    { id: "system", name: "System", text: "See live CPU, memory and disk usage on your computer.", phone: "Check your computer from your phone" },
   ];
 
   const paths = {

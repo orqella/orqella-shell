@@ -63,11 +63,11 @@ export function createInstanceTabs(global = window) {
     });
   }
 
-  function attach({ frame, channel, port, host, source, node, theme, toast, current, openExternalUrl }) {
+  function attach({ frame, channel, port, host, source, node, theme, toast, current, openExternalUrl, updateTitle, machineName }) {
     if (attached || !current() || channel.signal.aborted) return port.close();
     const container = frame.parentElement;
     const owner = source().remote_node || "local";
-    const main = { frame, port, name: node(owner)?.name || owner, tabs: [] };
+    const main = { frame, port, name: machineName?.(owner) || node(owner)?.name || owner, tabs: [] };
     const panes = new Map([[owner, main]]);
     attached = panes;
     const bar = element("div", "instance-bar");
@@ -96,6 +96,7 @@ export function createInstanceTabs(global = window) {
     }
     function render() {
       activeNode = active.node || owner;
+      if (current()) updateTitle?.(activeNode);
       actions.disabled = !!active.paused;
       strip.replaceChildren();
       for (const { pane, id } of order) {
