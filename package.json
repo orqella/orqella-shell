@@ -1,6 +1,6 @@
 {
   "name": "orqella-shell",
-  "version": "0.10.2",
+  "version": "0.10.3",
   "orqella": {
     "id": "io.orqella.shell",
     "name": "Orqella",
