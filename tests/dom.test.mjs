@@ -2201,7 +2201,7 @@ test("staged phone invitations require address review, both comparisons and expl
   await withSettingsPage(async (page, errors) => {
     await page.route("**/api/v1/info", route => {
       const data = info(new URL(route.request().url()).origin);
-      data.platform.local = { api: "1.1", features: ["private.enrollment", "private.invitation"] };
+      data.platform.local = { api: "1.1", features: ["private.enrollment", "private.invitation", "private.discovery.https"] };
       return route.fulfill({ json: data });
     });
     await page.route("**/api/v1/private/network", route =>
@@ -2213,7 +2213,7 @@ test("staged phone invitations require address review, both comparisons and expl
       const input = route.request().postDataJSON();
       calls.push(input);
       const responses = {
-        review: { id: "stage", origin, expires },
+        review: { id: "stage", origin, expires, https_discovery: true },
         begin: { id: "scan", image, expires },
         read: { fingerprint }, approve: { fingerprint: approval }, cancel: { cancelled: true },
       };
@@ -2228,6 +2228,7 @@ test("staged phone invitations require address review, both comparisons and expl
       await panel.locator("[data-phone]").click();
       await box.locator("[data-origin]:visible").waitFor();
       assert.equal(await box.locator("[data-origin]").textContent(), origin);
+      assert.match(await box.locator("[data-info]").textContent(), /future connections/);
       await box.locator("[name=phone]").fill("Personal phone");
       await box.locator("[data-start] button").click();
       assert.equal(calls.at(-1).action, "review");

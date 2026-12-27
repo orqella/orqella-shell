@@ -18,7 +18,7 @@ export async function inspect(raw) {
   return { request: value, fingerprint: await digest(raw.trim()) };
 }
 
-export async function mount(panel, api, review, streamTurn = false, phone = false) {
+export async function mount(panel, api, review, streamTurn = false, phone = false, discovery = false) {
   const send = (path, value) => api(`/api/v1/private/${path}`, { method: "POST", body: JSON.stringify(value) });
   const net = await api("/api/v1/private/network");
   if (!panel.isConnected) return;
@@ -79,9 +79,11 @@ export async function mount(panel, api, review, streamTurn = false, phone = fals
     if (!get("finish").hidden) get("done").click();
     review();
   };
-  get("node").textContent = net.helper ? `Freenet · port ${net.port}` : "Install orqella-freenet next to the daemon to pair";
+  get("node").textContent = net.helper ? `Local Freenet · port ${net.port}` : discovery
+    ? "Local Freenet unavailable. For a phone, stage an invitation with --https-discovery."
+    : "Install orqella-freenet next to the daemon to pair";
   get("add").disabled = !net.helper;
-  if (phone) phoneInvitation(panel, get, send, net.helper);
+  if (phone) phoneInvitation(panel, get, send, net.helper || discovery, discovery);
   const reset = () => {
     get("entry").hidden = get("check").hidden = false;
     get("verify").hidden = true;
@@ -192,12 +194,12 @@ export async function mount(panel, api, review, streamTurn = false, phone = fals
   };
 }
 
-function phoneInvitation(panel, get, send, helper) {
+function phoneInvitation(panel, get, send, available, discovery) {
   const open = get("phone"), box = get("invitation");
   const manual = get("add"), devices = get("review");
   const call = (action, fields = {}) => send("invitation", { action, ...fields });
   const recovery = "Review paired devices and revoke any abandoned grant. Retire this mailbox before starting over.";
-  open.disabled = !helper;
+  open.disabled = !available;
   open.onclick = async () => {
     if (open.hidden || !get("pair").hidden || !get("finish").hidden) return;
     open.hidden = manual.hidden = devices.hidden = true;
@@ -311,7 +313,9 @@ function phoneInvitation(panel, get, send, helper) {
       if (closed) return;
       id = staged.id;
       expires = staged.expires;
-      info.textContent = "Check the exact mailbox address before showing the code. Keep this screen private.";
+      info.textContent = discovery && staged.https_discovery
+        ? "Check this address carefully. This hub will keep contacting this mailbox for future connections from this phone. Keep this screen private."
+        : "Check the exact mailbox address before showing the code. Keep this screen private.";
       el("origin").textContent = staged.origin;
       el("steps").hidden = false;
       cancel.textContent = "Cancel invitation";
