@@ -2215,6 +2215,7 @@ test("private network settings confirm replacement and clear TURN secrets on fai
     const panel = page.locator("#privateSettings");
     await panel.locator("summary").click();
     assert.ok(await panel.locator("[data-add]").isDisabled());
+    assert.equal(await panel.locator("[name=transport]").count(), 0);
     await panel.locator("[name=policy]").selectOption("relay");
     await panel.locator("[name=address]").fill("relay.invalid:0");
     await panel.locator("[name=user]").fill("test");
@@ -2236,6 +2237,51 @@ test("private network settings confirm replacement and clear TURN secrets on fai
     assert.equal(await password.inputValue(), "");
     assert.deepEqual(errors, []);
   });
+});
+
+test("private TURN settings preserve the current transport and write explicit TCP and TLS choices", { skip: domSkip }, async () => {
+  await withSettingsPage(async (page, errors) => {
+    await page.route("**/api/v1/info", route => {
+      const data = info(new URL(route.request().url()).origin);
+      data.platform.local = { api: "1.1", features: ["private.enrollment", "private.turn.tcp"] };
+      return route.fulfill({ json: data });
+    });
+    const writes = [];
+    let urls = ["turn:relay.invalid:3478?transport=udp"];
+    await page.route("**/api/v1/private/network", route => {
+      if (route.request().method() === "GET")
+        return route.fulfill({ json: { port: 7509, helper: true, urls, relay_only: false } });
+      const body = route.request().postDataJSON();
+      writes.push(body);
+      urls = body.ice_servers[0].urls;
+      return route.fulfill({ json: { saved: true } });
+    });
+    const panel = page.locator("#privateSettings");
+    const transport = panel.locator("[name=transport]");
+    for (const [expected, next, url] of [
+      ["udp", "tcp", "turn:relay.invalid:3478?transport=tcp"],
+      ["tcp", "tls", "turns:relay.invalid:3478?transport=tcp"],
+      ["tls", "udp", "turn:relay.invalid:3478?transport=udp"],
+    ]) {
+      await page.reload();
+      await page.click("[data-view='settings']");
+      await panel.locator("summary").click();
+      assert.equal(await transport.inputValue(), expected);
+      assert.equal(await panel.locator("[name=policy]").inputValue(), "auto");
+      assert.equal(await panel.locator("[name=address]").inputValue(), "relay.invalid:3478");
+      await transport.selectOption(next);
+      await panel.locator("[name=user]").fill("fixture");
+      const password = panel.locator("[name=credential]");
+      await password.fill("fixture");
+      page.once("dialog", dialog => dialog.accept());
+      await panel.locator("[data-settings] button").click();
+      await panel.getByText("Saved. Restart the hub", { exact: false }).waitFor();
+      assert.equal(await password.inputValue(), "");
+      assert.deepEqual(urls, [url]);
+    }
+    assert.equal(writes.length, 3);
+    assert.deepEqual(errors, []);
+  }, {viewport: {width: 320, height: 640}});
 });
 
 test("manual pairing distinguishes this hub and two same-name devices before revocation", { skip: domSkip }, async () => {
