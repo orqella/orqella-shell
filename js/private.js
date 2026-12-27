@@ -18,7 +18,7 @@ export async function inspect(raw) {
   return { request: value, fingerprint: await digest(raw.trim()) };
 }
 
-export async function mount(panel, api, review, streamTurn = false) {
+export async function mount(panel, api, review, streamTurn = false, phone = false) {
   const send = (path, value) => api(`/api/v1/private/${path}`, { method: "POST", body: JSON.stringify(value) });
   const net = await api("/api/v1/private/network");
   if (!panel.isConnected) return;
@@ -26,7 +26,9 @@ export async function mount(panel, api, review, streamTurn = false) {
     <div class="row wrap"><b data-mode></b><span class="small muted" data-node></span></div>
     <p class="small">Pair a device you own to give it full dashboard access. This is separate from Tailscale. Revoke lost devices before pairing replacements.</p>
     <div class="row wrap"><button class="button" data-add>Pair a device</button>
+      ${phone ? `<button class="button" data-phone>Invite a phone</button>` : ""}
       <button class="button ghost" data-review>Review or revoke</button></div>
+    <div data-invitation hidden></div>
     <form class="stack" data-pair hidden>
       <h3>1 · Identify the device</h3>
       <div class="row wrap"><input class="field" aria-label="Device name" placeholder="Device name" maxlength="80" required name="device" autocomplete="off">
@@ -79,6 +81,7 @@ export async function mount(panel, api, review, streamTurn = false) {
   };
   get("node").textContent = net.helper ? `Freenet · port ${net.port}` : "Install orqella-freenet next to the daemon to pair";
   get("add").disabled = !net.helper;
+  if (phone) phoneInvitation(panel, get, send, net.helper);
   const reset = () => {
     get("entry").hidden = get("check").hidden = false;
     get("verify").hidden = true;
@@ -90,6 +93,7 @@ export async function mount(panel, api, review, streamTurn = false) {
   get("change").onclick = () => { reset(); fields.raw.select(); };
   get("add").onclick = () => {
     pair.hidden = !pair.hidden;
+    if (phone) get("phone").hidden = !pair.hidden;
     get("add").textContent = pair.hidden ? "Pair a device" : "Cancel pairing";
     pair.reset();
     reset();
@@ -128,10 +132,12 @@ export async function mount(panel, api, review, streamTurn = false) {
         output.value = get("result").textContent = "";
         get("finish").hidden = true;
         get("add").hidden = false;
+        if (phone) get("phone").hidden = false;
       };
     } catch {
       pair.reset();
       reset();
+      if (phone) get("phone").hidden = !pair.hidden;
       output.value = get("result").textContent = "";
       status("Could not confirm approval. Review paired devices before starting a fresh request.");
     }
@@ -182,6 +188,165 @@ export async function mount(panel, api, review, streamTurn = false) {
     finally {
       s.credential.value = "";
       form.querySelector("button").disabled = false;
+    }
+  };
+}
+
+function phoneInvitation(panel, get, send, helper) {
+  const open = get("phone"), box = get("invitation");
+  const manual = get("add"), devices = get("review");
+  const call = (action, fields = {}) => send("invitation", { action, ...fields });
+  const recovery = "Review paired devices and revoke any abandoned grant. Retire this mailbox before starting over.";
+  open.disabled = !helper;
+  open.onclick = async () => {
+    if (open.hidden || !get("pair").hidden || !get("finish").hidden) return;
+    open.hidden = manual.hidden = devices.hidden = true;
+    box.hidden = false;
+    box.innerHTML = `
+      <p class="small" data-info role="status">Checking for a staged mailbox…</p>
+      <div data-steps hidden>
+        <p class="mono" data-origin style="overflow-wrap:anywhere"></p>
+        <form data-start class="stack">
+          <label>Phone name <input class="field" name="phone" maxlength="80" autocomplete="off" required></label>
+          <label class="small"><input type="checkbox" name="trusted" required> I checked this mailbox address and trust its operator.</label>
+          <button class="button" type="submit">Show QR code</button>
+        </form>
+        <img data-image hidden alt="Private phone invitation" draggable="false" style="max-width:100%;height:auto;image-rendering:pixelated">
+        <p class="mono" data-fingerprint style="overflow-wrap:anywhere"></p>
+        <form data-authorize class="stack" hidden>
+          <label class="small"><input type="checkbox" name="compared" required> I checked the entire fingerprint on my phone and trust it with full dashboard access.</label>
+          <label class="small">Type APPROVE, a space and the last 8 characters from the phone.
+            <input class="field" name="confirmation" autocomplete="off" spellcheck="false" maxlength="16" required></label>
+          <button class="button" type="submit">Approve full access</button>
+        </form>
+        <p class="small muted" data-time></p>
+      </div>
+      <button class="button ghost" data-cancel type="button">Close</button>`;
+    const el = key => box.querySelector(`[data-${key}]`);
+    const info = el("info"), cancel = el("cancel"), image = el("image");
+    const start = el("start"), authorize = el("authorize"), fingerprint = el("fingerprint");
+    let id, expires, poll, clock, closed = false, approving = false;
+    const hide = () => {
+      image.hidden = true;
+      image.removeAttribute("src");
+      clearTimeout(poll);
+      clearInterval(clock);
+      start.reset();
+      authorize.reset();
+    };
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      hide();
+      window.removeEventListener("pagehide", close);
+      watcher.disconnect();
+      box.replaceChildren();
+      box.hidden = true;
+      open.hidden = manual.hidden = devices.hidden = false;
+      if (id && !approving) void call("cancel", { id }).catch(() => {});
+    };
+    const watcher = new MutationObserver(() => {
+      if (!box.isConnected || panel.closest("[hidden]")) close();
+    });
+    watcher.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["hidden"] });
+    window.addEventListener("pagehide", close, { once: true });
+    cancel.onclick = close;
+    const fail = message => {
+      if (closed) return;
+      hide();
+      fingerprint.textContent = "";
+      el("steps").hidden = true;
+      info.textContent = message;
+      cancel.disabled = false;
+      cancel.textContent = "Close";
+    };
+    const tick = () => {
+      if (closed) return;
+      const left = Math.ceil((expires * 1000 - Date.now()) / 1000);
+      if (!(left > 0)) return fail(`Invitation expired. ${recovery}`);
+      el("time").textContent = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")} remaining`;
+    };
+    const read = async () => {
+      try {
+        const result = await call("read", { id });
+        if (closed || el("steps").hidden) return;
+        if (result.fingerprint === null) {
+          poll = setTimeout(read, 1000);
+          return;
+        }
+        const digest = result.fingerprint;
+        if (!/^[a-f0-9]{64}$/.test(digest)) throw Error();
+        image.hidden = true;
+        image.removeAttribute("src");
+        info.textContent = `Compare this whole request fingerprint with ${start.elements.phone.value}.`;
+        fingerprint.textContent = digest.match(/.{8}/g).join(" ");
+        authorize.hidden = false;
+        authorize.onsubmit = async event => {
+          event.preventDefault();
+          if (closed || approving || el("steps").hidden || authorize.hidden || !authorize.elements.compared.checked) return;
+          const confirmation = authorize.elements.confirmation.value;
+          if (confirmation !== `APPROVE ${digest.slice(-8)}`) {
+            info.textContent = "Confirmation does not match. Compare the whole fingerprint again.";
+            authorize.reset();
+            return;
+          }
+          approving = cancel.disabled = authorize.hidden = true;
+          fingerprint.textContent = "";
+          authorize.reset();
+          info.textContent = "Sending approval…";
+          try {
+            const result = await call("approve", { id, fingerprint: digest, confirmation });
+            if (closed || el("steps").hidden) return;
+            if (!/^[a-f0-9]{64}$/.test(result.fingerprint)) throw Error();
+            info.textContent = "Access granted. Check this whole approval fingerprint on the phone before connecting. If it differs or delivery fails, revoke the device and retire the mailbox.";
+            fingerprint.textContent = result.fingerprint.match(/.{8}/g).join(" ");
+            cancel.disabled = false;
+            cancel.textContent = "Done";
+          } catch { fail(`Could not confirm delivery. ${recovery}`); }
+        };
+      } catch { fail(`Could not read the phone request. ${recovery}`); }
+    };
+    try {
+      const staged = await call("review");
+      if (closed) return;
+      id = staged.id;
+      expires = staged.expires;
+      info.textContent = "Check the exact mailbox address before showing the code. Keep this screen private.";
+      el("origin").textContent = staged.origin;
+      el("steps").hidden = false;
+      cancel.textContent = "Cancel invitation";
+      clock = setInterval(tick, 1000);
+      tick();
+      start.onsubmit = async event => {
+        event.preventDefault();
+        const name = start.elements.phone.value.trim();
+        if (closed || el("steps").hidden || start.hidden || !start.elements.trusted.checked) return;
+        if (!name || new TextEncoder().encode(name).length > 80) {
+          info.textContent = "Choose a shorter, nonempty phone name.";
+          return;
+        }
+        start.hidden = cancel.disabled = true;
+        info.textContent = "Preparing the invitation…";
+        try {
+          const active = await call("begin", { id, name, origin: staged.origin });
+          if (closed || el("steps").hidden) {
+            void call("cancel", { id: active.id }).catch(() => {});
+            return;
+          }
+          id = active.id;
+          expires = active.expires;
+          tick();
+          if (el("steps").hidden) return;
+          info.textContent = "On your phone, choose Private network → Scan hub invitation. Verify the address before sending.";
+          image.src = `data:image/png;base64,${active.image}`;
+          image.hidden = cancel.disabled = false;
+          poll = setTimeout(read, 1000);
+        } catch { fail(`Could not start the invitation. Check the mailbox and hub clock. ${recovery}`); }
+      };
+    } catch (error) {
+      fail(error.status === 410
+        ? "First run orqella private stage-invite ORIGIN OWNER_FILE on this hub. Then close this message and choose Invite a phone within five minutes."
+        : "Check that you opened this hub with orqella open and that another invitation is not already in progress.");
     }
   };
 }

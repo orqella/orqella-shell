@@ -2165,6 +2165,7 @@ test("private enrollment requires a fresh comparison and clears the secret on na
     await page.locator("[data-mobile-view='settings']").press("Enter");
     const panel = page.locator("#privateSettings");
     await panel.locator("[data-add]").click();
+    assert.equal(await panel.locator("[data-phone]").count(), 0);
     await panel.locator("[name=device]").fill("Phone");
     const raw = panel.locator("[name=raw]");
     await raw.fill("{}");
@@ -2192,6 +2193,74 @@ test("private enrollment requires a fresh comparison and clears the secret on na
     assert.match(await secret.inputValue(), /test-only/);
     await panel.locator("[data-done]").click();
     assert.equal(await secret.inputValue(), "");
+    assert.deepEqual(errors, []);
+  }, {viewport: {width: 320, height: 640}});
+});
+
+test("staged phone invitations require address review, both comparisons and explicit approval", { skip: domSkip }, async () => {
+  await withSettingsPage(async (page, errors) => {
+    await page.route("**/api/v1/info", route => {
+      const data = info(new URL(route.request().url()).origin);
+      data.platform.local = { api: "1.1", features: ["private.enrollment", "private.invitation"] };
+      return route.fulfill({ json: data });
+    });
+    await page.route("**/api/v1/private/network", route =>
+      route.fulfill({ json: { port: 7509, helper: true, urls: [], relay_only: false } }));
+    const calls = [], origin = "https://mail.example:8443", expires = Math.floor(Date.now()/1000) + 300;
+    const fingerprint = "123abcde".repeat(8), approval = "abcdef01".repeat(8);
+    const image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    await page.route("**/api/v1/private/invitation", route => {
+      const input = route.request().postDataJSON();
+      calls.push(input);
+      const responses = {
+        review: { id: "stage", origin, expires },
+        begin: { id: "scan", image, expires },
+        read: { fingerprint }, approve: { fingerprint: approval }, cancel: { cancelled: true },
+      };
+      return route.fulfill({ json: responses[input.action] });
+    });
+    await page.reload();
+    await page.getByRole("button", { name: "Open navigation menu" }).press("Enter");
+    await page.locator("[data-mobile-view='settings']").press("Enter");
+    const panel = page.locator("#privateSettings");
+    const box = panel.locator("[data-invitation]");
+    const open = async () => {
+      await panel.locator("[data-phone]").click();
+      await box.locator("[data-origin]:visible").waitFor();
+      assert.equal(await box.locator("[data-origin]").textContent(), origin);
+      await box.locator("[name=phone]").fill("Personal phone");
+      await box.locator("[data-start] button").click();
+      assert.equal(calls.at(-1).action, "review");
+      await box.locator("[name=trusted]").check();
+      await box.locator("[data-start] button").click();
+      await box.locator("img").waitFor();
+      assert.deepEqual(calls.at(-1), {action:"begin", id:"stage", name:"Personal phone", origin});
+    };
+    await open();
+    await box.locator("[data-cancel]").click();
+    await box.waitFor({state:"hidden"});
+    assert.equal(await box.locator("img").count(), 0);
+    await open();
+    await box.locator("[data-authorize]").waitFor();
+    assert.equal(await box.locator("img").getAttribute("src"), null);
+    assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+    const confirm = box.locator("[name=confirmation]"), checked = box.locator("[name=compared]");
+    await checked.check();
+    await confirm.fill("APPROVE 00000000");
+    await box.locator("[data-authorize] button").click();
+    assert.equal(await checked.isChecked(), false);
+    assert.equal(await confirm.inputValue(), "");
+    assert.equal(calls.at(-1).action, "read");
+    await checked.check();
+    await confirm.fill("APPROVE 123abcde");
+    await box.locator("[data-authorize] button").click();
+    await box.getByRole("button", {name:"Done"}).waitFor();
+    assert.equal((await box.locator("[data-fingerprint]").innerText()).replaceAll(" ", ""), approval);
+    assert.equal(await confirm.inputValue(), "");
+    await box.locator("[data-cancel]").click();
+    assert.equal(await box.textContent(), "");
+    assert.deepEqual(calls.map(c => c.action), ["review", "begin", "cancel", "review", "begin", "read", "approve"]);
+    assert.deepEqual(calls.at(-1), {action:"approve", id:"scan", fingerprint, confirmation:"APPROVE 123abcde"});
     assert.deepEqual(errors, []);
   }, {viewport: {width: 320, height: 640}});
 });
