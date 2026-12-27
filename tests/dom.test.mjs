@@ -2201,19 +2201,20 @@ test("staged phone invitations require address review, both comparisons and expl
   await withSettingsPage(async (page, errors) => {
     await page.route("**/api/v1/info", route => {
       const data = info(new URL(route.request().url()).origin);
-      data.platform.local = { api: "1.1", features: ["private.enrollment", "private.invitation", "private.discovery.https"] };
+      data.platform.local = { api: "1.1", features: ["private.enrollment", "private.invitation", "private.discovery.https", "private.relay.pair"] };
       return route.fulfill({ json: data });
     });
     await page.route("**/api/v1/private/network", route =>
       route.fulfill({ json: { port: 7509, helper: true, urls: [], relay_only: false } }));
     const calls = [], origin = "https://mail.example:8443", expires = Math.floor(Date.now()/1000) + 300;
+    const relay = "turns:relay.example:5349?transport=tcp";
     const fingerprint = "123abcde".repeat(8), approval = "abcdef01".repeat(8);
     const image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
     await page.route("**/api/v1/private/invitation", route => {
       const input = route.request().postDataJSON();
       calls.push(input);
       const responses = {
-        review: { id: "stage", origin, expires, https_discovery: true },
+        review: { id: "stage", origin, expires, https_discovery: true, relay },
         begin: { id: "scan", image, expires },
         read: { fingerprint }, approve: { fingerprint: approval }, cancel: { cancelled: true },
       };
@@ -2229,13 +2230,14 @@ test("staged phone invitations require address review, both comparisons and expl
       await box.locator("[data-origin]:visible").waitFor();
       assert.equal(await box.locator("[data-origin]").textContent(), origin);
       assert.match(await box.locator("[data-info]").textContent(), /future connections/);
+      assert.ok((await box.locator("[data-info]").textContent()).includes(relay));
       await box.locator("[name=phone]").fill("Personal phone");
       await box.locator("[data-start] button").click();
       assert.equal(calls.at(-1).action, "review");
       await box.locator("[name=trusted]").check();
       await box.locator("[data-start] button").click();
       await box.locator("img").waitFor();
-      assert.deepEqual(calls.at(-1), {action:"begin", id:"stage", name:"Personal phone", origin});
+      assert.deepEqual(calls.at(-1), {action:"begin", id:"stage", name:"Personal phone", origin, relay});
     };
     await open();
     await box.locator("[data-cancel]").click();

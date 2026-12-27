@@ -18,7 +18,7 @@ export async function inspect(raw) {
   return { request: value, fingerprint: await digest(raw.trim()) };
 }
 
-export async function mount(panel, api, review, streamTurn = false, phone = false, discovery = false) {
+export async function mount(panel, api, review, streamTurn = false, phone = false, discovery = false, pairRelay = false) {
   const send = (path, value) => api(`/api/v1/private/${path}`, { method: "POST", body: JSON.stringify(value) });
   const net = await api("/api/v1/private/network");
   if (!panel.isConnected) return;
@@ -83,7 +83,7 @@ export async function mount(panel, api, review, streamTurn = false, phone = fals
     ? "Local Freenet unavailable. For a phone, stage an invitation with --https-discovery."
     : "Install orqella-freenet next to the daemon to pair";
   get("add").disabled = !net.helper;
-  if (phone) phoneInvitation(panel, get, send, net.helper || discovery, discovery);
+  if (phone) phoneInvitation(panel, get, send, net.helper || discovery, discovery, pairRelay);
   const reset = () => {
     get("entry").hidden = get("check").hidden = false;
     get("verify").hidden = true;
@@ -194,7 +194,7 @@ export async function mount(panel, api, review, streamTurn = false, phone = fals
   };
 }
 
-function phoneInvitation(panel, get, send, available, discovery) {
+function phoneInvitation(panel, get, send, available, discovery, pairRelay) {
   const open = get("phone"), box = get("invitation");
   const manual = get("add"), devices = get("review");
   const call = (action, fields = {}) => send("invitation", { action, ...fields });
@@ -317,6 +317,10 @@ function phoneInvitation(panel, get, send, available, discovery) {
         ? "Check this address carefully. This hub will keep contacting this mailbox for future connections from this phone. Keep this screen private."
         : "Check the exact mailbox address before showing the code. Keep this screen private.";
       el("origin").textContent = staged.origin;
+      const relay = pairRelay && staged.relay;
+      if (relay) {
+        info.textContent += ` This phone must use the dedicated relay ${relay}. Enter its separate client password on the phone.`;
+      }
       el("steps").hidden = false;
       cancel.textContent = "Cancel invitation";
       clock = setInterval(tick, 1000);
@@ -332,7 +336,7 @@ function phoneInvitation(panel, get, send, available, discovery) {
         start.hidden = cancel.disabled = true;
         info.textContent = "Preparing the invitation…";
         try {
-          const active = await call("begin", { id, name, origin: staged.origin });
+          const active = await call("begin", { id, name, origin: staged.origin, ...(relay ? { relay } : {}) });
           if (closed || el("steps").hidden) {
             void call("cancel", { id: active.id }).catch(() => {});
             return;

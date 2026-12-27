@@ -1547,7 +1547,8 @@
       mount(privatePanel, api, () => $("reviewDevices").click(),
         state.info.platform.local.features.includes("private.turn.tcp"),
         state.info.platform.local.features.includes("private.invitation"),
-        state.info.platform.local.features.includes("private.discovery.https"))
+        state.info.platform.local.features.includes("private.discovery.https"),
+        state.info.platform.local.features.includes("private.relay.pair"))
     ).catch(error => {
       privatePanel.textContent = error.status === 422
         ? "Check private-network.json on the hub. Its discovery or relay settings could not be loaded."
