@@ -44,14 +44,20 @@ editor in Apps. Page-name/task-alias search loads only the selected result.
 Phone navigation now uses a searchable index and full-width pages, with a Back
 action and browser history. Layout checks cover 320/390/700/1280 px.
 
-Still required for M1: smaller app detail sections,
-and complete cross-page scope/dirty-state acceptance, including leaving Settings
-and changing computers.
+Settings now has a stationary owning root alongside the other control-center
+views. Home, Build and module navigation preserve its forms and iframe documents.
+Target changes ask before discarding drafts, preserve the settings page when
+accepted, and clear old-machine content. Session end clears retained content.
+Reload/close uses the browser's leave guard; drafts stay memory-only.
+
+Still required for M1: smaller app detail sections and final cross-page
+scope/dirty-state acceptance.
 
 Verification for this slice: syntax and whitespace checks passed; the full
-Dashboard suite passed **198 tests with zero skipped**, using local Playwright,
-Chromium and Core's isolated test daemon. Core's progress log records the exact
-command and the remaining acceptance gates.
+Dashboard suite ran **199 tests with zero skipped**: 198 passed and one search
+fixture needed the new owning containers. After updating that fixture, all
+five search tests passed. Core's progress log records the exact command and
+remaining acceptance gates.
 
 ## Completion evidence
 

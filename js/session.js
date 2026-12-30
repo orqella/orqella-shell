@@ -30,6 +30,7 @@
           if (["locked", "closed", "incompatible"].includes(phase)) {
             global.OrqellaEcosystem?.unmount();
             global.OrqellaBuild?.endSession?.();
+            global.OrqellaSettings?.endSession?.();
             global.OrqellaFrames?.retireSession();
             global.OrqellaStore?.close();
           }

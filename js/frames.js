@@ -206,7 +206,8 @@
       const key = frameKey("settings", id);
       const binding = bindings.get(key);
       if (!binding) continue;
-      const hidden = state.view !== "settings" || !!frame.closest("[data-settings-page]")?.hidden ||
+      const hidden = state.view !== "settings" || !!frame.closest("#settingsView")?.hidden ||
+        !!frame.closest("[data-settings-page]")?.hidden ||
         !!frame.closest("[data-app-settings]")?.hidden;
       if (!!binding.hidden === hidden) continue;
       binding.hidden = hidden;

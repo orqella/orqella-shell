@@ -97,7 +97,7 @@
   function renderBuild() {
     unmount();
     const node = state.node;
-    const root = $("coreView");
+    const root = $("corePage");
     root.innerHTML = `<div class="build-workspace">
       <div class="row spread wrap build-head"><h1>Build</h1><div class="row wrap"><b>${esc(shell.currentNode().name)}</b><span class="muted">/</span><span id="buildAgent"></span></div></div>
       <button class="button ghost build-jump" id="buildJump" type="button">Build sessions ↓</button>

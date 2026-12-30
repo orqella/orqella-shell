@@ -65,16 +65,19 @@ different hub or changed computer identity shows an unavailable state rather
 than substituting another computer. URLs contain destination identifiers, never
 form values or credentials.
 
-Theme, pairing, catalog, Build-agent and app forms remain mounted during this
-settings visit; board name and icon drafts survive page changes too. App-owned
-settings documents stay in place when changing settings pages or apps, with
-host access paused while hidden. Changed app installations or saved configuration
+Theme, pairing, catalog, Build-agent and app forms remain mounted while visiting
+Home, Build or an app on the same computer; board name and icon drafts survive
+page changes too. App-owned settings documents stay in place, with host access
+paused while hidden. Changed app installations or saved configuration
 keep the local draft and require an explicit reload. Agents links to the single
 Agent Harness editor in Apps rather than opening a second copy.
 
 Find a setting searches page names and task aliases without loading those pages.
-Unsaved values are document-local: leaving Settings, changing computers, or
-reloading the document still needs broader dirty-state handling.
+Unsaved values are document-local. Changing computers asks before discarding
+drafts or closing app settings documents; cancelling keeps the current computer.
+Reload/close requests the browser's leave confirmation when drafts or app
+settings documents are present. Browsers may suppress that confirmation.
+Session end clears retained Settings content. Drafts are not saved to disk.
 
 ## Machine tabs
 

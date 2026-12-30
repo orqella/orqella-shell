@@ -260,6 +260,11 @@
       moduleFrameSrc, moduleFrameSandbox, moduleUsable, sameModuleDocument,
     } = ctx);
     fleet = global.OrqellaFleet({ state, $, esc, api, toast, refresh, previewChange, machineName, checkedAge, FLEET_TAB });
+    window.addEventListener("beforeunload", event => {
+      if (!hasDrafts() && !state.settingsFrames.size) return;
+      event.preventDefault();
+      event.returnValue = true;
+    });
     // Native shells push external changes (system Settings, native sheets)
     // back into the open Mobile card so the checkbox cannot go stale.
     window.addEventListener("orqella-keep-screen-on", (event) => {
@@ -296,6 +301,36 @@
 
   function releaseSettingsFrames() {
     if (state.settingsFrames.size) global.OrqellaFrames.releaseSurface("settings");
+  }
+
+  function endSession() {
+    releaseSettingsFrames();
+    $("settingsView").replaceChildren();
+  }
+
+  function hasDrafts() {
+    const root = $("settingsView");
+    if ([...root.querySelectorAll("[data-config-form], #buildSettings")].some(form => form.settingsDirty?.())) return true;
+    if ([...root.querySelectorAll("[data-dashboard-name]")].some(input => input.value !== input.defaultValue)) return true;
+    if (root.querySelector('[data-dashboard-icon=""]')?.dataset.pattern) return true;
+    return ["themePrompt", "newDashboardName", "pairTargetUrl", "pairCodeInput",
+      "installPath", "installBranch", "indexAddress", "moduleZip"].some(id => !!$(id)?.value);
+  }
+
+  function confirmTargetChange(node) {
+    if (node === state.node || (!hasDrafts() && !state.settingsFrames.size)) return true;
+    return confirm(`Switch to ${machineName(node)}? Settings drafts on ${machineName(state.node)} will be discarded and app settings documents will close.`);
+  }
+
+  function reconcileOwner() {
+    const root = $("settingsView");
+    const owner = root.firstElementChild?.dataset;
+    const machine = state.node === "local" ? state.info?.config?.machine_id
+      : state.nodes.find(node => node.id === state.node)?.machine_id;
+    if (owner && (owner.settingsNode !== state.node ||
+        owner.settingsHub !== state.info?.config?.machine_id ||
+        owner.settingsMachine !== (machine || ""))) endSession();
+    if (root.hidden) global.OrqellaFrames.updateSettingsVisibility();
   }
 
   function accessSummary(module) {
@@ -335,10 +370,10 @@
   }
 
   function renderSettings() {
-    const root = $("coreView");
+    const root = $("settingsView");
     migrateV1SettingsTab();
-    // Reuse this visit's owning root, including inactive page drafts, while
-    // refreshing the active page. Target changes get a new owning root.
+    // The owning root remains stationary through control-center navigation.
+    // Refresh only the active page; target changes get a new owning root.
     if (root.firstElementChild?.dataset.settingsNode === state.node && $("settingsPanel")) {
       showSettingsTab(state.settingsTab);
       return;
@@ -365,6 +400,9 @@
       <button class="settings-tab" data-settings-tab="${esc(tab.id)}">${esc(tab.label)}</button>`).join("")}</nav><div class="settings-content">
       <button class="button ghost settings-back" id="settingsBack" type="button">← Settings</button>
       <div class="small muted settings-scope">Hub settings · ${hubScope()} · Selected computer: ${esc(machineName(state.node))}</div><div id="settingsPages"></div></div></div>`;
+    root.firstElementChild.dataset.settingsHub = state.info.config.machine_id;
+    root.firstElementChild.dataset.settingsMachine = state.node === "local" ? state.info.config.machine_id
+      : state.nodes.find(node => node.id === state.node)?.machine_id || "";
     $("settingsBack").onclick = () => {
       showSettingsTab("index");
       focusPage();
@@ -436,8 +474,8 @@
     state.settingsTab = tab;
     migrateV1SettingsTab();
     tab = state.settingsTab;
-    $("coreView").firstElementChild.dataset.settingsIndex = String(tab === "index");
-    $("coreView").querySelectorAll("[data-settings-tab]").forEach((button) => {
+    $("settingsView").firstElementChild.dataset.settingsIndex = String(tab === "index");
+    $("settingsView").querySelectorAll("[data-settings-tab]").forEach((button) => {
       const active = button.dataset.settingsTab === tab;
       button.classList.toggle("active", active);
       button.setAttribute("aria-current", active ? "page" : "false");
@@ -522,7 +560,7 @@
       state.settingsModule = selectedModules().find(module => module.pending_permissions?.length)?.id;
     }
     const modules = [...selectedModules()];
-    // Removed apps remain available as read-only draft holders for this visit.
+    // Removed apps remain available as read-only draft holders on this target.
     for (const previous of panel.querySelectorAll("[data-app-settings]")) {
       const saved = previous.settingsSnapshot;
       if (saved && !modules.some(module => module.id === saved.id)) modules.push({ ...saved, unavailable: true });
@@ -915,6 +953,8 @@
       state.pageOrder.push(dashboardPageKey(dashboard.id));
       saveSharedDashboards("Dashboard created");
       savePageOrder();
+      input.value = "";
+      panel.querySelector('[data-dashboard-icon=""]').dataset.pattern = "";
       selectDashboard(dashboard.id);
     };
     $("newDashboardName")?.addEventListener("keydown", (event) => {
@@ -1966,6 +2006,7 @@
       return Object.fromEntries([...build.querySelectorAll("input, select, textarea")].map(field => [field.id, field.value]));
     }
     let displayed = values();
+    build.settingsDirty = () => Object.entries(values()).some(([key, value]) => value !== displayed[key]);
     $("reloadAgent").onclick = async () => {
       const draft = values();
       if (Object.keys(draft).some(key => draft[key] !== displayed[key]) &&
@@ -2795,6 +2836,7 @@
       : input.dataset.configType === "number" ? input.valueAsNumber : input.value;
     const snapshot = () => new Map(inputs.map(input => [input, read(input)]));
     let displayed = snapshot();
+    form.settingsDirty = () => inputs.some(input => read(input) !== displayed.get(input));
     let original = { ...module };
     form.dataset.configRevision = module.config_revision;
     let blocked = false;
@@ -2876,7 +2918,10 @@
     saveBuildAgent,
     installOpenCode,
     tailnetAccessHint,
-    unmount: releaseSettingsFrames,
+    reconcileOwner,
+    endSession,
+    hasDrafts,
+    confirmTargetChange,
     install,
     renderSettings,
     renderSettingsModules,

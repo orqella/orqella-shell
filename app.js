@@ -149,6 +149,10 @@
       Settings.focusPage(requested);
     } catch (error) {
       if (!current()) return;
+      if (error.code === "settings_draft") {
+        syncSettingsRoute(true);
+        return;
+      }
       restoringSettingsRoute = true;
       state.settingsRouteError = error.message;
       selectView("settings-unavailable");
@@ -802,12 +806,14 @@
   }
 
   function releaseInactiveViews() {
-    const core = $("coreView");
+    const core = $("corePage");
+    $("settingsView").hidden = !!state.app || state.view !== "settings";
+    core.hidden = !state.app && state.view === "settings";
     if (state.app || state.view !== "home") Ecosystem.unmount();
     if (state.app || !dashboardIdFromView(state.view)) Dashboard.unmount();
-    if (state.app || state.view !== "settings") Settings?.unmount();
+    Settings?.reconcileOwner();
     if (state.app || state.view !== "build") Build.unmount();
-    // CSS hiding keeps cards and settings iframes polling in the background.
+    // Cards are retired; retained settings documents explicitly pause access.
     if ((state.app || state.view.startsWith("module:")) && core.firstChild) core.replaceChildren();
   }
 
@@ -843,7 +849,7 @@
         unloadModuleFrame();
         $("moduleHost").hidden = true;
         $("coreView").hidden = false;
-        $("coreView").innerHTML = `<div class="empty"><h2>Module origin unavailable</h2><p>This client requires an isolated module origin. Enable module origins and reload.</p></div>`;
+        $("corePage").innerHTML = `<div class="empty"><h2>Module origin unavailable</h2><p>This client requires an isolated module origin. Enable module origins and reload.</p></div>`;
         return;
       }
       if (module && module.has_page) {
@@ -1229,6 +1235,9 @@
       if (requiredPage && !modules.some(m => m.id === requiredPage && m.enabled && m.has_page &&
           (!expected || surfaceHost.matchesInstance(m, expected)))) {
         throw new Error("This app isn't available on the selected machine.");
+      }
+      if (Settings && !Settings.confirmTargetChange(nodeId)) {
+        throw Object.assign(new Error("Machine switch cancelled. Your Settings drafts are unchanged."), { code: "settings_draft" });
       }
       inventoryGeneration++;
       microphone?.cancelAll();
@@ -1649,6 +1658,7 @@
   async function applyNodeSelection(nodeId, reload = false) {
     const previousModule = currentModule();
     const preserveBuild = state.view === "build" && !state.app;
+    const settingsTab = state.view === "settings" && !state.app ? state.settingsTab : null;
     const preserveModule = state.view.startsWith("module:") && !state.app && previousModule;
     try {
       if (!await switchNode(nodeId, "", undefined, reload)) return false;
@@ -1665,7 +1675,7 @@
       saveViewState();
       return true;
     }
-    selectView(preserveBuild ? "build" : "home");
+    selectView(settingsTab ? "settings" : preserveBuild ? "build" : "home", settingsTab);
     return true;
   }
 
@@ -1826,7 +1836,7 @@
   function renderCore() {
     const view = state.view;
     if (view === "settings-unavailable") {
-      $("coreView").innerHTML = `<div class="empty"><h2>Settings unavailable</h2>
+      $("corePage").innerHTML = `<div class="empty"><h2>Settings unavailable</h2>
         <p>${esc(state.settingsRouteError)}</p><button class="button" id="settingsHome">Open this hub</button></div>`;
       $("settingsHome").onclick = () => selectView("home");
       $("settingsHome").focus();
@@ -1834,7 +1844,7 @@
     }
     if (view === "peer-ended") {
       const { name, reason } = state.peerEnded;
-      $("coreView").innerHTML = `<div class="empty"><h2>Machine access ended</h2>
+      $("corePage").innerHTML = `<div class="empty"><h2>Machine access ended</h2>
         <p>${esc(name)} ${reason === "denied" ? "denied access" : "was removed from this hub"}. Its views were closed.</p>
         <button class="button" id="peerHome">Open this hub</button></div>`;
       $("peerHome").onclick = () => selectView("home");
@@ -1845,7 +1855,7 @@
       const source = state.returnLauncher;
       const launcher = source?.node === state.node && state.modules.find(entry =>
         entry.id === source.id && entry.enabled && entry.has_page);
-      $("coreView").innerHTML = `<div class="empty"><h2>${view === "module-return"
+      $("corePage").innerHTML = `<div class="empty"><h2>${view === "module-return"
         ? "The private page wasn’t saved" : "Application closed"}</h2>
         ${view === "module-return" ? `<p>${launcher
           ? `You can reopen ${esc(launcher.name)} at its start page.`
@@ -1865,7 +1875,7 @@
       pending.id = "loadingSettings";
       pending.setAttribute("role", "status");
       pending.textContent = "Loading settings…";
-      $("coreView").replaceChildren(pending);
+      $("settingsView").replaceChildren(pending);
       loadSettings().then(() => {
         if (!pending.isConnected || !window.__orqellaSessionReady || state.view !== "settings" || state.app) return;
         Settings.renderSettings();

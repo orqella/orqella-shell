@@ -1566,6 +1566,7 @@ test("Appearance opens without unrelated reads and retains its editor through re
     assert.equal(bookmark.searchParams.get("settingsHub"), "fixture");
     assert.equal(bookmark.searchParams.get("settingsNode"), "local");
     assert.equal(bookmark.searchParams.get("settingsMachine"), "fixture");
+    page.once("dialog", dialog => dialog.accept());
     await page.reload();
     await page.waitForSelector("#themeSettings h2:focus");
     assert.equal(new URL(page.url()).searchParams.get("settings"), "appearance");
@@ -1784,6 +1785,23 @@ test("app settings keep the same document and drafts while hidden access is paus
     assert.equal(await frame.locator("body").evaluate(() => window.marker), marker);
     assert.equal(await frame.locator("#draft").inputValue(), "private app draft");
     assert.equal(new URL(page.url()).searchParams.get("settingsApp"), "demo-page");
+    for (const view of ["home", "build", "home"]) {
+      await page.click(`[data-view='${view}']`);
+      await frame.locator('body[data-paused="true"]').waitFor({ state: "attached" });
+      assert.equal(await page.locator("#settingsView").isVisible(), false);
+      await page.click("[data-view='settings']");
+      await page.click("[data-settings-tab='modules']");
+      await frame.locator('body[data-paused="false"]').waitFor();
+      assert.equal(await frame.locator("body").evaluate(() => window.marker), marker);
+      assert.equal(await frame.locator("#draft").inputValue(), "private app draft");
+      assert.equal(await page.locator("#settingsModulePanel [data-config-field='title']").inputValue(), "generic draft");
+    }
+    await page.click("[data-open='demo-page']");
+    await page.waitForSelector("#moduleHost");
+    await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='modules']");
+    assert.equal(await frame.locator("body").evaluate(() => window.marker), marker);
+    assert.equal(await frame.locator("#draft").inputValue(), "private app draft");
     assert.deepEqual(errors, []);
   }, { modules: [editor, { ...demoPage, id: "other", name: "Other" }], dashboardHome: false });
 });
@@ -1820,6 +1838,41 @@ test("a changed saved app configuration retains its draft and requires an explic
     assert.deepEqual(writes, [{ message: "Checkpoint" }]);
     assert.deepEqual(errors, []);
   }, { modules: [editor], dashboardHome: false });
+});
+
+test("Settings drafts survive Home, guard target changes, and clear at session end", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    page.setDefaultTimeout(5000);
+    await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='agents']");
+    await page.fill("#agentCommand", "private settings draft");
+    await page.click(".brand");
+    const unload = () => page.evaluate(() => window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
+    assert.equal(await unload(), false);
+    assert.equal(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]).includes("private settings draft")), false);
+    page.once("dialog", dialog => dialog.dismiss());
+    await page.click("#nodeButton");
+    await page.click('[data-node-id="peer"]');
+    await page.getByText("Machine switch cancelled. Your Settings drafts are unchanged.").waitFor();
+    assert.equal(await page.textContent("#railNode"), "Here");
+    await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='agents']");
+    assert.equal(await page.inputValue("#agentCommand"), "private settings draft");
+    page.once("dialog", dialog => dialog.accept());
+    await page.click("#nodeButton");
+    await page.click('[data-node-id="peer"]');
+    await page.locator("#railNode", { hasText: "Peer" }).waitFor();
+    assert.notEqual(await page.inputValue("#agentCommand"), "private settings draft");
+    assert.equal(await unload(), true);
+    await page.click("[data-settings-tab='appearance']");
+    await page.fill("#themePrompt", "another private draft");
+    await page.click(".brand");
+    assert.equal(await unload(), false);
+    await page.evaluate(() => OrqellaSettings.endSession());
+    assert.equal(await page.locator("#settingsView").textContent(), "");
+    assert.equal(await unload(), true);
+    assert.deepEqual(errors, []);
+  }, { dashboardHome: false, modules: [demoPage], nodes: launchNodes });
 });
 
 test("shared dashboard changes keep in-progress names and focus attached to their rows", { skip: domSkip }, async () => {

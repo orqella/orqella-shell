@@ -888,7 +888,7 @@
   function mount() {
     const core = $("coreView");
     core.classList.add("is-ecosystem");
-    core.innerHTML = markup;
+    $("corePage").innerHTML = markup;
     core.scrollTop = 0;
     const els = {
       root: document.getElementById("ecosystem"),
