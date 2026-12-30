@@ -11,9 +11,10 @@ daemon and served from the daemon's origin.
 - Use theme tokens from `theme.css`; do not hard-code colors.
 - Keep `/assets/...` URLs root-relative. The shell is always served at `/`.
 - `package.json` `version` and `SHELL_VERSION` in `app.js` must match.
-- Treat `/api/v1` as additive-only. Gate new daemon features on the
-  `api` range and advertised features, not on the daemon version. Missing
-  feature discovery on a peer means unknown support.
+- Platform demulsification is a major release: backward compatibility is not
+  required (owner decision D002 in Core's program tracker). Version changed
+  public contracts explicitly and coordinate Core/Kit/client consumers.
+  Missing feature discovery is unknown support, never authorization.
 - Update vendored `js/{kit,surfaces,origins,broker,recording,apps,workspace,admin}.js` and `kit.lock.json` together from a verified
   Shell Kit distribution. Make runtime changes in the core kit source.
 - Run `node --check app.js && for f in js/*.js; do node --check "$f"; done`
