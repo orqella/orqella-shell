@@ -1073,7 +1073,7 @@
     button.setAttribute("aria-label", `Switch machine (current: ${machineLabel(selectedId)})`);
   }
 
-  function selectView(view, settingsTab = "general") {
+  function selectView(view, settingsTab) {
     cancelSwitch();
     $("cardReturn").hidden = true;
     microphone?.cancelAll();
@@ -1091,7 +1091,8 @@
     state.module = null;
     state.modulePath = "";
     state.overviewEditing = false;
-    if (view === "settings") state.settingsTab = settingsTab;
+    if (view === "settings") state.settingsTab = settingsTab ||
+      (window.matchMedia("(max-width: 680px)").matches ? "index" : "general");
     render();
     saveViewState();
   }

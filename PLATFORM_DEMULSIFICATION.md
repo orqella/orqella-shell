@@ -41,14 +41,16 @@ and app changes, pausing host access while hidden. Build-agent and board drafts
 survive settings navigation. Agents links to the one conversation settings
 editor in Apps. Page-name/task-alias search loads only the selected result.
 
-Still required for M1: mobile index navigation, smaller app detail sections,
+Phone navigation now uses a searchable index and full-width pages, with a Back
+action and browser history. Layout checks cover 320/390/700/1280 px.
+
+Still required for M1: smaller app detail sections,
 and complete cross-page scope/dirty-state acceptance, including leaving Settings
 and changing computers.
 
 Verification for this slice: syntax and whitespace checks passed; the full
-Dashboard suite passed **196 tests with zero skipped**, using local Playwright,
-Chromium and Core's isolated test daemon. One subsequently added configuration
-conflict regression passed separately. Core's progress log records the exact
+Dashboard suite passed **198 tests with zero skipped**, using local Playwright,
+Chromium and Core's isolated test daemon. Core's progress log records the exact
 command and the remaining acceptance gates.
 
 ## Completion evidence

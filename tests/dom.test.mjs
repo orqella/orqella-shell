@@ -591,6 +591,12 @@ async function withPage(fn, {
   }
 }
 
+async function openSettingsPage(page, id) {
+  await page.locator(".settings-layout").waitFor();
+  if (await page.locator("#settingsBack").isVisible()) await page.click("#settingsBack");
+  await page.click(`[data-settings-tab='${id}']`);
+}
+
 test("two verified browsers merge stale edits against an isolated real daemon",
   { skip: domSkip || !process.env.ORQELLA_TEST_DAEMON }, async (t) => {
     const home = await mkdtemp(join(tmpdir(), "orqella-sync-"));
@@ -1495,29 +1501,29 @@ test("settings pages retain theme and catalog drafts, loading change history onl
     assert.equal(await page.locator("#tailnetStatusLine").count(), 0);
     await page.click("[data-settings-tab='catalog']");
     await page.waitForSelector(".module-index-item");
-    await page.click("[data-settings-tab='appearance']");
+    await openSettingsPage(page, "appearance");
     await page.fill("#themePrompt", "draft theme");
-    await page.click("[data-settings-tab='catalog']");
+    await openSettingsPage(page, "catalog");
     await page.fill("#moduleSearch", "demo");
-    await page.click("[data-settings-tab='agents']");
+    await openSettingsPage(page, "agents");
     await page.fill("#agentCommand", "unsaved command");
-    await page.click("[data-settings-tab='agents']");
+    await openSettingsPage(page, "agents");
     assert.equal(await page.locator("#agentCommand").inputValue(), "unsaved command");
-    await page.click("[data-settings-tab='appearance']");
+    await openSettingsPage(page, "appearance");
     assert.equal(await page.locator("#themePrompt").inputValue(), "draft theme");
-    await page.click("[data-settings-tab='agents']");
+    await openSettingsPage(page, "agents");
     assert.equal(await page.locator("#agentCommand").inputValue(), "unsaved command");
     await page.evaluate(() => OrqellaSettings.renderSettings());
     assert.equal(await page.locator("#agentCommand").inputValue(), "unsaved command");
     page.once("dialog", dialog => dialog.dismiss());
     await page.click("#reloadAgent");
     assert.equal(await page.locator("#agentCommand").inputValue(), "unsaved command");
-    await page.click("[data-settings-tab='catalog']");
+    await openSettingsPage(page, "catalog");
     assert.equal(await page.locator("#moduleSearch").inputValue(), "demo");
     assert.deepEqual(calls.slice().sort(), [
       "/api/v1/nodes/local/module-index",
     ]);
-    await page.click("[data-settings-tab='advanced']");
+    await openSettingsPage(page, "advanced");
     await page.locator("#changeHistory").getByRole("button", { name: "Show changes" }).click();
     await page.locator("#changeHistory", { hasText: "No recent changes" }).waitFor();
     assert.equal(calls.at(-1), "/api/v1/history");
@@ -1639,13 +1645,56 @@ test("Agents links to one app-owned conversation editor and reloads Build settin
   }, { modules: [harness], dashboardHome: false });
 });
 
+test("phone settings opens an index and keeps drafts through its Back action and browser history", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    page.setDefaultTimeout(5000);
+    await page.click("[data-view='settings']");
+    await page.waitForSelector("#settingsSearch");
+    assert.equal(new URL(page.url()).searchParams.get("settings"), "index");
+    assert.equal(await page.locator("#generalPanel").count(), 0);
+    assert.equal(await page.locator("#settingsPages").isVisible(), false);
+    await page.fill("#settingsSearch", "theme");
+    await page.locator("#settingsSearch").press("Enter");
+    await page.waitForSelector("#themeSettings h2:focus");
+    assert.equal(await page.locator(".settings-tabs").isVisible(), false);
+    await page.fill("#themePrompt", "Phone theme draft");
+    await page.evaluate(() => { window.phoneThemeDraft = document.getElementById("themePrompt"); });
+    await page.click("#settingsBack");
+    await page.waitForSelector("#settingsSearch:focus");
+    assert.equal(new URL(page.url()).searchParams.get("settings"), "index");
+    assert.equal(await page.locator("[data-settings-tab]:visible").count(), 1);
+    await page.locator("#settingsSearch").press("Escape");
+    await page.click("[data-settings-tab='dashboards']");
+    await page.fill("#newDashboardName", "Phone board draft");
+    await page.goBack();
+    await page.waitForSelector("#settingsSearch:focus");
+    await page.goBack();
+    await page.waitForSelector("#themeSettings h2:focus");
+    assert.equal(await page.inputValue("#themePrompt"), "Phone theme draft");
+    assert.equal(await page.evaluate(() => window.phoneThemeDraft === document.getElementById("themePrompt")), true);
+    await page.goForward();
+    await page.waitForSelector("#settingsSearch");
+    await page.click("[data-settings-tab='dashboards']");
+    assert.equal(await page.inputValue("#newDashboardName"), "Phone board draft");
+    await page.click("#settingsBack");
+    await page.addStyleTag({ content: ".settings-tab, #settingsSearch { font-size: 26px; }" });
+    assert.equal(await page.locator("[data-settings-tab]:visible").count(), 13);
+    assert.ok(await page.locator("#coreView").evaluate(view => view.scrollWidth <= view.clientWidth + 1));
+    await page.setViewportSize({ width: 1280, height: 844 });
+    await page.click("[data-settings-tab='appearance']");
+    assert.equal(await page.locator("#settingsBack").isVisible(), false);
+    assert.equal(await page.inputValue("#themePrompt"), "Phone theme draft");
+    assert.deepEqual(errors, []);
+  }, { viewport: { width: 320, height: 740 }, dashboardHome: false });
+});
+
 test("settings pages fit phone and desktop widths and load only their own controls", { skip: domSkip }, async () => {
   await withPage(async (page, errors) => {
     await page.click("[data-view='settings']");
     for (const width of [320, 390, 700, 1280]) {
       await page.setViewportSize({ width, height: 844 });
       for (const id of ["general", "appearance", "access", "computers", "interfaces", "backups", "catalog", "advanced", "about"]) {
-        await page.click(`[data-settings-tab='${id}']`);
+        await openSettingsPage(page, id);
         assert.equal(await page.locator("#settingsPages > section:visible").count(), 1);
         const overflow = await page.locator("#coreView").evaluate(view => view.scrollWidth - view.clientWidth);
         assert.ok(overflow <= 1, `${id} at ${width}px overflowed by ${overflow}px`);
@@ -2552,7 +2601,7 @@ test("task links show the access audience, custom Serve port, pending cleanup an
     }
     await page.click("#backupSettings summary");
     assert.match(await page.locator("#backupSettings").innerText(), /2026-12-23.*27 files.*1 interface/);
-    await page.click("[data-settings-tab='about']");
+    await openSettingsPage(page, "about");
     await page.getByText("App versions and missing controls").click();
     assert.match(await page.locator("#runningSummary").innerText(), /Update the serving hub for Focus.*supported Mobile client.*Demo.*1.0.0/s);
     assert.deepEqual(errors, []);

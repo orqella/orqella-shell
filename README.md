@@ -55,6 +55,10 @@ apps and Interface updates load their own controls when opened. About contains
 version and technical information. Advanced owns event logging and activity;
 reading activity still requires **Show changes**.
 
+On phones, Settings opens a searchable index. Selecting a section opens a
+full-width page; **← Settings** returns to the index. The index and pages
+participate in browser Back/Forward, preserving drafts and search text.
+
 Settings URLs retain the page, hub and selected computer. Back and Forward
 restore the destination without reloading the document. A link naming a
 different hub or changed computer identity shows an unavailable state rather

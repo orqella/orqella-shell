@@ -28,7 +28,6 @@
   let sendSettingsContext;
   let sendThemeContext;
   let toggleModule;
-  let ensureSelectedSettingsModule;
   let nativeDisconnect;
   let nativeKeepScreenOn;
   let nativeBackgroundKeepAlive;
@@ -255,7 +254,7 @@
       savePageOrder, dashboardIdFromView, selectDashboard,
       selectView, setPageVisible, dashboardPageKey, newDashboardId,
       defaultDashboardLayout, sendContext, sendSettingsContext, sendThemeContext,
-      toggleModule, ensureSelectedSettingsModule,
+      toggleModule,
       nativeDisconnect, nativeKeepScreenOn, nativeBackgroundKeepAlive,
       moduleKey, pageVisible, openPermissions, openCard, dashboardVersion, focusAvailable,
       moduleFrameSrc, moduleFrameSandbox, moduleUsable, sameModuleDocument,
@@ -283,7 +282,7 @@
   }
 
   function migrateV1SettingsTab() {
-    const settingsTabs = new Set(["general", "appearance", "computers", "access", "backups", "interfaces", "catalog", "advanced", "about", "agents", "dashboards", "modules", FLEET_TAB]);
+    const settingsTabs = new Set(["index", "general", "appearance", "computers", "access", "backups", "interfaces", "catalog", "advanced", "about", "agents", "dashboards", "modules", FLEET_TAB]);
     if (!settingsTabs.has(state.settingsTab)) {
       const legacyModule = selectedModules().find((module) => module.id === state.settingsTab);
       if (legacyModule) {
@@ -363,12 +362,16 @@
     root.innerHTML = `<div class="settings-layout" data-settings-node="${esc(state.node)}"><nav class="settings-tabs" aria-label="Settings sections"><h2>Settings</h2>
       <input class="field" id="settingsSearch" type="search" aria-label="Find a setting" placeholder="Find a setting" autocomplete="off">
       <p id="settingsSearchStatus" class="small muted" role="status" hidden></p>${tabs.map((tab) => `
-      <button class="settings-tab" data-settings-tab="${esc(tab.id)}">${esc(tab.label)}</button>`).join("")}</nav><div class="settings-content"><div class="small muted settings-scope">Hub settings · ${hubScope()} · Selected computer: ${esc(machineName(state.node))}</div><div id="settingsPages"></div></div></div>`;
+      <button class="settings-tab" data-settings-tab="${esc(tab.id)}">${esc(tab.label)}</button>`).join("")}</nav><div class="settings-content">
+      <button class="button ghost settings-back" id="settingsBack" type="button">← Settings</button>
+      <div class="small muted settings-scope">Hub settings · ${hubScope()} · Selected computer: ${esc(machineName(state.node))}</div><div id="settingsPages"></div></div></div>`;
+    $("settingsBack").onclick = () => {
+      showSettingsTab("index");
+      focusPage();
+    };
     root.querySelectorAll("[data-settings-tab]").forEach((button) => button.onclick = () => {
-      if (state.settingsTab !== button.dataset.settingsTab) {
-        showSettingsTab(button.dataset.settingsTab);
-        focusPage();
-      }
+      showSettingsTab(button.dataset.settingsTab);
+      focusPage();
     });
     const search = $("settingsSearch");
     search.oninput = () => {
@@ -418,6 +421,10 @@
   }
 
   function focusPage(task) {
+    if (state.settingsTab === "index") {
+      $("settingsSearch")?.focus({ preventScroll: true });
+      return;
+    }
     const heading = (task === "activity" ? $("changeHistory") : $("settingsPanel"))?.querySelector("h2");
     if (heading) {
       heading.tabIndex = -1;
@@ -429,6 +436,7 @@
     state.settingsTab = tab;
     migrateV1SettingsTab();
     tab = state.settingsTab;
+    $("coreView").firstElementChild.dataset.settingsIndex = String(tab === "index");
     $("coreView").querySelectorAll("[data-settings-tab]").forEach((button) => {
       const active = button.dataset.settingsTab === tab;
       button.classList.toggle("active", active);
@@ -454,7 +462,9 @@
     panel.id = "settingsPanel";
     panel.hidden = false;
     const general = $("generalPanel");
-    if (state.settingsTab === "general") {
+    if (tab === "index") {
+      panel.innerHTML = '<h2>Choose a settings page</h2><p class="muted">Search or choose a section to get started.</p>';
+    } else if (state.settingsTab === "general") {
       if (!general) renderSettingsGeneral();
     } else if (tab === "appearance") {
       if (!$("appearancePanel")) renderSettingsAppearance();
