@@ -61,10 +61,16 @@ different hub or changed computer identity shows an unavailable state rather
 than substituting another computer. URLs contain destination identifiers, never
 form values or credentials.
 
-Theme, pairing and catalog forms remain mounted during this settings visit.
-Reloading the document does not persist their unsaved values. Retaining app-owned
-editors, agent forms and board forms across all navigation is ongoing work on
-the `platform-demulsification` branch.
+Theme, pairing, catalog, Build-agent and app forms remain mounted during this
+settings visit; board name and icon drafts survive page changes too. App-owned
+settings documents stay in place when changing settings pages or apps, with
+host access paused while hidden. Changed app installations or saved configuration
+keep the local draft and require an explicit reload. Agents links to the single
+Agent Harness editor in Apps rather than opening a second copy.
+
+Find a setting searches page names and task aliases without loading those pages.
+Unsaved values are document-local: leaving Settings, changing computers, or
+reloading the document still needs broader dirty-state handling.
 
 ## Machine tabs
 

@@ -40,6 +40,7 @@
   let moduleFrameSrc;
   let moduleFrameSandbox;
   let moduleUsable;
+  let sameModuleDocument;
   let themeAgentJob = null;
   let themeAgentTimer = null;
   let themeBusy = false;
@@ -257,7 +258,7 @@
       toggleModule, ensureSelectedSettingsModule,
       nativeDisconnect, nativeKeepScreenOn, nativeBackgroundKeepAlive,
       moduleKey, pageVisible, openPermissions, openCard, dashboardVersion, focusAvailable,
-      moduleFrameSrc, moduleFrameSandbox, moduleUsable,
+      moduleFrameSrc, moduleFrameSandbox, moduleUsable, sameModuleDocument,
     } = ctx);
     fleet = global.OrqellaFleet({ state, $, esc, api, toast, refresh, previewChange, machineName, checkedAge, FLEET_TAB });
     // Native shells push external changes (system Settings, native sheets)
@@ -319,8 +320,9 @@
   }
 
   function refreshAccess(module) {
-    if (state?.view !== "settings" || !state.settingsFrames.has(module.id)) return;
-    const panel = $("settingsPanel");
+    if (state?.view !== "settings") return;
+    const panel = document.querySelector(`[data-app-settings="${CSS.escape(module.id)}"]`);
+    if (!panel || panel.dataset.stale === "true") return;
     const summary = panel.querySelector("[data-access-summary]");
     if (summary) summary.textContent = accessSummary(module);
     const restart = panel.querySelector("[data-sidecar-restart]");
@@ -344,21 +346,23 @@
     }
     releaseSettingsFrames();
     const tabs = [
-      { id: "general", label: "General" },
-      { id: "appearance", label: "Appearance" },
-      { id: "computers", label: "Computers" },
-      { id: "access", label: "Access & devices" },
-      { id: "agents", label: "Agents" },
-      { id: "dashboards", label: "Boards" },
-      { id: "modules", label: "Apps" },
-      { id: "catalog", label: "Browse apps" },
-      { id: "interfaces", label: "Interface updates" },
-      { id: FLEET_TAB, label: "Fleet" },
-      { id: "backups", label: "Backups" },
-      { id: "advanced", label: "Advanced" },
-      { id: "about", label: "About Orqella" },
+      { id: "general", label: "General", keywords: "mobile screen sleep background connection disconnect" },
+      { id: "appearance", label: "Appearance", keywords: "theme colors preview light dark" },
+      { id: "computers", label: "Computers", keywords: "machines pairing paired devices daemon update" },
+      { id: "access", label: "Access & devices", keywords: "direct tailscale network remote serve" },
+      { id: "agents", label: "Agents", keywords: "build default command conversation workspace" },
+      { id: "dashboards", label: "Boards", keywords: "dashboard cards layouts copy rename sync icon" },
+      { id: "modules", label: "Apps", keywords: "modules permissions settings enable sidecar logs uninstall restore data" },
+      { id: "catalog", label: "Browse apps", keywords: "install module index source import zip" },
+      { id: "interfaces", label: "Interface updates", keywords: "shell update dashboard release" },
+      { id: FLEET_TAB, label: "Fleet", keywords: "app updates versions across computers" },
+      { id: "backups", label: "Backups", keywords: "archive recovery restore" },
+      { id: "advanced", label: "Advanced", keywords: "activity event history audit logging interface recovery" },
+      { id: "about", label: "About Orqella", keywords: "version running diagnostics mcp origin build" },
     ];
-    root.innerHTML = `<div class="settings-layout" data-settings-node="${esc(state.node)}"><nav class="settings-tabs" aria-label="Settings sections"><h2>Settings</h2>${tabs.map((tab) => `
+    root.innerHTML = `<div class="settings-layout" data-settings-node="${esc(state.node)}"><nav class="settings-tabs" aria-label="Settings sections"><h2>Settings</h2>
+      <input class="field" id="settingsSearch" type="search" aria-label="Find a setting" placeholder="Find a setting" autocomplete="off">
+      <p id="settingsSearchStatus" class="small muted" role="status" hidden></p>${tabs.map((tab) => `
       <button class="settings-tab" data-settings-tab="${esc(tab.id)}">${esc(tab.label)}</button>`).join("")}</nav><div class="settings-content"><div class="small muted settings-scope">Hub settings · ${hubScope()} · Selected computer: ${esc(machineName(state.node))}</div><div id="settingsPages"></div></div></div>`;
     root.querySelectorAll("[data-settings-tab]").forEach((button) => button.onclick = () => {
       if (state.settingsTab !== button.dataset.settingsTab) {
@@ -366,6 +370,33 @@
         focusPage();
       }
     });
+    const search = $("settingsSearch");
+    search.oninput = () => {
+      const words = search.value.toLowerCase().trim().split(/\s+/).filter(Boolean);
+      let count = 0;
+      for (const button of root.querySelectorAll("[data-settings-tab]")) {
+        const tab = tabs.find(tab => tab.id === button.dataset.settingsTab);
+        const terms = `${tab.label} ${tab.keywords}`.toLowerCase();
+        button.hidden = !words.every(word => terms.includes(word));
+        if (!button.hidden) count++;
+      }
+      const status = $("settingsSearchStatus");
+      status.hidden = !words.length;
+      status.textContent = count ? `${count} matching page${count === 1 ? "" : "s"}` : "No matching settings";
+    };
+    search.onkeydown = event => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        search.value = "";
+        search.oninput();
+      } else if (event.key === "Enter") {
+        const results = root.querySelectorAll("[data-settings-tab]:not([hidden])");
+        if (results.length === 1) {
+          event.preventDefault();
+          results[0].click();
+        }
+      }
+    };
     showSettingsTab(state.settingsTab);
   }
 
@@ -398,7 +429,6 @@
     state.settingsTab = tab;
     migrateV1SettingsTab();
     tab = state.settingsTab;
-    releaseSettingsFrames();
     $("coreView").querySelectorAll("[data-settings-tab]").forEach((button) => {
       const active = button.dataset.settingsTab === tab;
       button.classList.toggle("active", active);
@@ -407,7 +437,8 @@
     // Page mounts stay in place: moving an iframe between DOM parents would
     // destroy its document. Only the current mount has the legacy panel ID.
     const retained = { general: "generalPanel", appearance: "appearancePanel", about: "aboutPanel", advanced: "advancedPanel",
-      computers: "computersPanel", access: "accessPanel", backups: "backupsPanel", interfaces: "updatesPanel", catalog: "catalogPanel" };
+      computers: "computersPanel", access: "accessPanel", backups: "backupsPanel", interfaces: "updatesPanel", catalog: "catalogPanel",
+      agents: "agentsPanel", dashboards: "boardsPanel", modules: "appsPanel" };
     const pages = $("settingsPages");
     for (const content of pages.children) {
       content.removeAttribute("id");
@@ -442,10 +473,13 @@
       if (!$("updatesPanel")) renderSettingsUpdates();
     } else if (tab === "catalog") {
       if (!$("catalogPanel")) renderSettingsCatalog();
-    } else if (state.settingsTab === AGENTS_TAB) renderSettingsAgents();
+    } else if (state.settingsTab === AGENTS_TAB) {
+      if (!$("agentsPanel")) renderSettingsAgents();
+    }
     else if (state.settingsTab === "dashboards") renderSettingsDashboards();
     else if (state.settingsTab === FLEET_TAB) fleet.renderSettingsFleet();
     else renderSettingsModules();
+    global.OrqellaFrames.updateSettingsVisibility();
     saveViewState();
   }
 
@@ -477,11 +511,18 @@
     if (!state.settingsModule) {
       state.settingsModule = selectedModules().find(module => module.pending_permissions?.length)?.id;
     }
-    const modules = ensureSelectedSettingsModule();
+    const modules = [...selectedModules()];
+    // Removed apps remain available as read-only draft holders for this visit.
+    for (const previous of panel.querySelectorAll("[data-app-settings]")) {
+      const saved = previous.settingsSnapshot;
+      if (saved && !modules.some(module => module.id === saved.id)) modules.push({ ...saved, unavailable: true });
+    }
+    modules.sort((a, b) => (a.name || a.id).localeCompare(b.name || b.id));
+    if (!modules.some(module => module.id === state.settingsModule)) state.settingsModule = modules[0]?.id || null;
     const options = modules.map((module) => {
-      return `<option value="${esc(module.id)}" ${module.id === state.settingsModule ? "selected" : ""}>${esc(module.name)}${module.enabled ? "" : " · disabled"}</option>`;
+      return `<option value="${esc(module.id)}" ${module.id === state.settingsModule ? "selected" : ""}>${esc(module.name)}${module.unavailable ? " · unavailable" : module.enabled ? "" : " · disabled"}</option>`;
     }).join("");
-    panel.innerHTML = `<div class="stack">
+    if (!$("appsPanel")) panel.innerHTML = `<div class="stack" id="appsPanel">
       <article class="card">
         <label class="settings-module-picker" for="settingsModuleSelect">
           <span class="form-label">Module</span>
@@ -497,7 +538,7 @@
           <div class="stack" id="moduleHistory"></div>
         </div>
       </article>
-      <div id="settingsModulePanel"></div>
+      <div id="settingsModulePanels"></div>
     </div>`;
     $("browseModuleIndex").onclick = () => openModuleIndex();
     $("showModuleHistory").onclick = (event) => {
@@ -507,15 +548,32 @@
       if (!recovery.hidden) void loadRecovery(state.node, $("moduleHistory"));
     };
     const select = $("settingsModuleSelect");
+    select.innerHTML = options || '<option value="">No modules installed</option>';
+    select.disabled = !modules.length;
     if (select) select.onchange = () => {
       state.settingsModule = select.value;
-      renderSettingsModule(select.value, $("settingsModulePanel"));
+      renderSettingsModules();
+      saveViewState();
     };
     if (!state.settingsModule) {
-      $("settingsModulePanel").innerHTML = `<div class="empty"><h2>No modules installed</h2><p>Choose Install module above or build one from the Build page.</p></div>`;
+      $("settingsModulePanels").innerHTML = `<div class="empty"><h2>No modules installed</h2><p>Choose Install module above or build one from the Build page.</p></div>`;
       return;
     }
-    renderSettingsModule(state.settingsModule, $("settingsModulePanel"));
+    const panels = $("settingsModulePanels");
+    for (const previous of panels.children) {
+      previous.removeAttribute("id");
+      previous.hidden = previous.dataset.appSettings !== state.settingsModule;
+    }
+    let current = [...panels.children].find(entry => entry.dataset.appSettings === state.settingsModule);
+    if (!current) {
+      current = document.createElement("section");
+      current.dataset.appSettings = state.settingsModule;
+      panels.append(current);
+    }
+    current.id = "settingsModulePanel";
+    current.hidden = false;
+    renderSettingsModule(state.settingsModule, current);
+    global.OrqellaFrames.updateSettingsVisibility();
   }
 
   function dashboardCardCount(dashboard) {
@@ -682,7 +740,8 @@
         <button class="button small-button" type="button" data-dashboard-retry="${esc(dashboard.id)}" ${busy ? "disabled" : ""}>Retry failed machines</button>
       </div>` : ""}`;
     }).join("");
-    panel.innerHTML = `<div class="stack">
+    const iconDraft = panel.querySelector('[data-dashboard-icon=""]')?.dataset.pattern || "";
+    panel.innerHTML = `<div class="stack" id="boardsPanel">
       <article class="card">
         <div class="row wrap spread"><h2>Dashboards (${dashboards.length})</h2><span class="small muted">${hubScope()}</span></div>
         <p class="small muted" style="margin:8px 0 14px">Everyone on this hub shares these dashboards. Card counts include unavailable machines. Desktop and phone layouts are saved separately.</p>
@@ -692,7 +751,7 @@
         <div class="dashboard-settings-list">${rows || `<div class="empty small">No dashboards yet.</div>`}</div>
         <div class="dashboard-settings-create">
           <input class="field" id="newDashboardName" maxlength="60" aria-label="New dashboard name" placeholder="New dashboard name" autocomplete="off">
-          ${iconButton("", "")}
+          ${iconButton("", iconDraft)}
           <button class="button" type="button" id="createDashboard">Create dashboard</button>
         </div>
       </article>
@@ -1777,8 +1836,7 @@
     return admin.installOpenCode(global.OrqellaApi);
   }
 
-  function renderSettingsAgents() {
-    const panel = $("settingsPanel");
+  function renderSettingsAgents(panel = $("settingsPanel")) {
     if (!panel) return;
     const config = state.info?.config || {};
     let agent = config.agent || {};
@@ -1789,7 +1847,6 @@
     const agentPreset = agentPresets.find((item) => item.id === (agent.preset || "custom"));
     const harness = agentHarnessModule();
     const hubSelected = state.node === "local";
-    const workspaceFields = hubSelected ? harness?.config_schema?.fields || [] : [];
     const workspaceStatus = !harness
       ? "Not installed"
       : !harness.enabled
@@ -1800,7 +1857,7 @@
     const workspaceChip = harness && harness.enabled && harness.sidecar?.state === "running" ? "ok" : "warn";
     const pendingPermissions = harness?.pending_permissions?.length || 0;
 
-    panel.innerHTML = `<div class="stack">
+    panel.innerHTML = `<div class="stack" id="agentsPanel">
       <article class="card" id="buildSettings">
         <div class="row wrap spread"><h2>Defaults</h2><span class="small muted">${hubScope()}</span></div>
         <div class="separator" style="margin:13px 0 15px"></div>
@@ -1833,7 +1890,7 @@
           <p class="small muted" style="margin-top:7px">Build tracks progress here on this machine. Choose “Open conversation automatically” in Build to follow the agent in its viewer. A timeout of <span class="mono">0</span> allows long builds; a positive value stops the process and can leave a service-backed session running.</p>
           <p class="small muted">For custom endpoints, set the variables the selected CLI expects. Claude Code uses <span class="mono">ANTHROPIC_BASE_URL</span> / <span class="mono">ANTHROPIC_AUTH_TOKEN</span>; Codex can use its provider config or <span class="mono">--oss --local-provider</span>; OpenCode uses its provider config.</p>
         </details>
-        <div class="row wrap" style="margin-top:14px"><button class="button" id="saveAgent">Save agent</button><span class="small muted" id="agentSaveStatus" role="status"></span></div>
+        <div class="row wrap" style="margin-top:14px"><button class="button" id="saveAgent">Save agent</button><button class="button ghost" id="reloadAgent">Reload saved settings</button><span class="small muted" id="agentSaveStatus" role="status"></span></div>
         <div class="row wrap" style="margin-top:16px"><button class="button ghost small-button" type="button" id="installOpencode">Install OpenCode</button><span class="small muted">Starts its local service and tries to select a free model on a new install. No workspace required.</span></div>
       </article>
 
@@ -1841,16 +1898,10 @@
         <div class="row wrap spread"><h2>Workspace</h2><span class="small muted">${hubScope()}</span><span class="chip ${workspaceChip}">${esc(workspaceStatus)}</span></div>
         <p class="small muted" style="margin:8px 0 12px">Agent Harness is an optional app for conversations, approvals and transcripts. Its default agent is separate from Build.</p>
         <div class="row wrap">
-          ${harness ? `<button class="button ghost small-button" type="button" data-open-workspace ${harness.enabled && harness.has_page ? "" : "disabled"}>Open workspace</button><button class="button ghost small-button" type="button" data-open-module-details>Module details</button>` : `<button class="button ghost small-button" type="button" data-open-install>Find Agent Harness</button>`}
+          ${harness ? `<button class="button ghost small-button" type="button" data-open-workspace ${harness.enabled && harness.has_page ? "" : "disabled"}>Open workspace</button><button class="button ghost small-button" type="button" data-open-module-details>Conversation settings</button>` : `<button class="button ghost small-button" type="button" data-open-install>Find Agent Harness</button>`}
           ${hubSelected && pendingPermissions ? `<button class="button small-button" type="button" data-review-agent-permissions>Review permissions</button>` : ""}
         </div>
-        ${workspaceFields.length ? `<form class="form-grid config-form" data-config-form="${esc(harness.id)}" style="margin-top:14px">
-          ${workspaceFields.map((field) => fieldControl(harness, field)).join("")}
-          <div class="row wrap"><button class="button" type="submit">Save workspace settings</button><span class="small muted" data-config-status="${esc(harness.id)}"></span></div>
-        </form>` : ""}
-      </article>
-      <article class="card flat settings-ui-card" ${harness ? "" : "hidden"}>
-        ${hubSelected && harness?.has_settings && harness.enabled && moduleUsable(harness) ? settingsFrame(harness) : `<p class="small muted" style="padding:18px">${!hubSelected ? `Select ${esc(machineName("local"))} to manage its agent registry.` : pendingPermissions ? "Review Agent Harness permissions to open its settings." : "Enable or update Agent Harness in Module details to open its settings."}</p>`}
+        <p class="small muted" style="margin-top:12px">Conversation settings are owned by Agent Harness in Apps. Open that editor to manage its registry and defaults.</p>
       </article>
 
     </div>`;
@@ -1905,6 +1956,23 @@
       return Object.fromEntries([...build.querySelectorAll("input, select, textarea")].map(field => [field.id, field.value]));
     }
     let displayed = values();
+    $("reloadAgent").onclick = async () => {
+      const draft = values();
+      if (Object.keys(draft).some(key => draft[key] !== displayed[key]) &&
+          !confirm("Discard this Build-agent draft and reload the hub’s saved settings?")) return;
+      build.inert = true;
+      agentStatus.textContent = "Reading saved settings…";
+      try {
+        const info = await api("/api/v1/info");
+        if (!panel.isConnected) return;
+        state.info = info;
+        renderSettingsAgents(panel);
+      } catch (error) {
+        agentStatus.textContent = error.message;
+      } finally {
+        build.inert = false;
+      }
+    };
     saveAgent.onclick = async () => {
       const draft = values();
       const changes = {};
@@ -2001,7 +2069,6 @@
     }
 
     if (harness) {
-      bindModuleConfigForm(harness, panel, "local");
       if (hubSelected) panel.querySelectorAll("[data-open-workspace]").forEach((button) => button.onclick = () => selectModule(harness.id));
       if (hubSelected) panel.querySelectorAll("[data-open-module-details]").forEach((button) => button.onclick = () => {
         state.settingsModule = harness.id;
@@ -2010,7 +2077,6 @@
       panel.querySelectorAll("[data-review-agent-permissions]").forEach((button) => button.onclick = () => openPermissions(harness.id));
     }
     if (hubSelected) panel.querySelectorAll("[data-open-install]").forEach((button) => button.onclick = () => openModuleIndex("Agent Harness"));
-    mountSettingsFrames(panel, state.localModules);
   }
 
   const machineReviews = new WeakMap();
@@ -2494,13 +2560,56 @@
   function renderSettingsModule(id, root = $("settingsPanel")) {
     const owner = state.node;
     const panel = root;
-    releaseSettingsFrames();
     const module = selectedModules().find((entry) => entry.id === id);
+    const previous = panel.settingsSnapshot;
+    if (previous) {
+      const same = module && previous.source === module.source &&
+        JSON.stringify(previous.config_schema) === JSON.stringify(module.config_schema) &&
+        (sameModuleDocument(previous, module) || (!previous.enabled && !module.enabled &&
+          previous.version === module.version && previous.instance_id === module.instance_id));
+      const revision = panel.querySelector("[data-config-form]")?.dataset.configRevision || previous.config_revision;
+      if (same && revision === module.config_revision && panel.dataset.stale !== "true") {
+        refreshAccess(module);
+        return;
+      }
+      if (!same) global.OrqellaFrames.releaseFrame("settings", id);
+      panel.dataset.stale = "true";
+      let notice = panel.querySelector("[data-settings-changed]");
+      if (!notice) {
+        notice = document.createElement("aside");
+        notice.dataset.settingsChanged = "";
+        notice.className = "card stack-sm";
+        notice.setAttribute("role", "status");
+        panel.prepend(notice);
+      }
+      notice.textContent = module
+        ? "This app or its saved settings changed. Your draft is kept below. Reload to edit the current installation."
+        : "This app is no longer installed. Your draft is kept below for copying.";
+      for (const button of panel.querySelectorAll("button")) button.disabled = true;
+      for (const link of panel.querySelectorAll("a")) link.removeAttribute("href");
+      if (module) {
+        const reload = document.createElement("button");
+        reload.className = "button ghost";
+        reload.textContent = "Reload app settings";
+        reload.onclick = () => {
+          if (!confirm(`Reload ${module.name} settings on ${machineName(owner)}? Unsaved work in this app’s settings will be lost.`)) return;
+          global.OrqellaFrames.releaseFrame("settings", id);
+          state.settingsFrames.delete(id);
+          delete panel.settingsSnapshot;
+          delete panel.dataset.stale;
+          renderSettingsModule(id, panel);
+          global.OrqellaFrames.updateSettingsVisibility();
+        };
+        notice.append(reload);
+      }
+      return;
+    }
     if (!module) {
       state.settingsModule = null;
       state.settingsTab = "modules";
       return renderSettings();
     }
+    panel.settingsSnapshot = { ...module };
     const fields = module.config_schema?.fields || [];
     const showGenericSettings = fields.length > 0;
     const showCustomSettings = module.has_settings;
@@ -2677,11 +2786,12 @@
     const snapshot = () => new Map(inputs.map(input => [input, read(input)]));
     let displayed = snapshot();
     let original = { ...module };
+    form.dataset.configRevision = module.config_revision;
     let blocked = false;
     form.noValidate = true;
     form.onsubmit = async (event) => {
       event.preventDefault();
-      if (form.inert || blocked || node !== state.node) return;
+      if (form.inert || blocked || node !== state.node || root.dataset.stale === "true") return;
       const changes = Object.fromEntries(inputs.filter(input => read(input) !== displayed.get(input))
         .map(input => [input.dataset.configField, read(input)]));
       form.inert = true;
@@ -2697,6 +2807,7 @@
           if (entry?.config_revision === original.config_revision) Object.assign(entry, { config, config_revision });
         }
         original = response.module;
+        form.dataset.configRevision = config_revision;
         displayed = snapshot();
         if (state.module === module.id) sendContext();
         sendSettingsContext(module.id);

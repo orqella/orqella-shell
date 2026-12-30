@@ -36,12 +36,19 @@ capability is available. Preserve module-owned settings editors.
   handling. Ordinary settings-page drafts survive navigation and refreshes.
 - Diagnostics and event logging moved out of General.
 
-Still required for M1: retained module/agent/board editors, settings search,
-mobile index navigation, and complete cross-page scope/dirty-state acceptance.
+App settings now retain their iframe documents and generic drafts across page
+and app changes, pausing host access while hidden. Build-agent and board drafts
+survive settings navigation. Agents links to the one conversation settings
+editor in Apps. Page-name/task-alias search loads only the selected result.
+
+Still required for M1: mobile index navigation, smaller app detail sections,
+and complete cross-page scope/dirty-state acceptance, including leaving Settings
+and changing computers.
 
 Verification for this slice: syntax and whitespace checks passed; the full
-Dashboard suite passed **193 tests with zero skipped**, using local Playwright,
-Chromium and Core's isolated test daemon. Core's progress log records the exact
+Dashboard suite passed **196 tests with zero skipped**, using local Playwright,
+Chromium and Core's isolated test daemon. One subsequently added configuration
+conflict regression passed separately. Core's progress log records the exact
 command and the remaining acceptance gates.
 
 ## Completion evidence

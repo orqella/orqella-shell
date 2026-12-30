@@ -1505,6 +1505,13 @@ test("settings pages retain theme and catalog drafts, loading change history onl
     assert.equal(await page.locator("#agentCommand").inputValue(), "unsaved command");
     await page.click("[data-settings-tab='appearance']");
     assert.equal(await page.locator("#themePrompt").inputValue(), "draft theme");
+    await page.click("[data-settings-tab='agents']");
+    assert.equal(await page.locator("#agentCommand").inputValue(), "unsaved command");
+    await page.evaluate(() => OrqellaSettings.renderSettings());
+    assert.equal(await page.locator("#agentCommand").inputValue(), "unsaved command");
+    page.once("dialog", dialog => dialog.dismiss());
+    await page.click("#reloadAgent");
+    assert.equal(await page.locator("#agentCommand").inputValue(), "unsaved command");
     await page.click("[data-settings-tab='catalog']");
     assert.equal(await page.locator("#moduleSearch").inputValue(), "demo");
     assert.deepEqual(calls.slice().sort(), [
@@ -1581,6 +1588,57 @@ test("settings bookmarks reject a different hub or computer identity without ope
   });
 });
 
+test("settings search finds owning pages without loading them and keeps the active draft", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.goto(new URL("/?settings=appearance", page.url()).href);
+    await page.fill("#themePrompt", "Keep this draft");
+    const reads = [];
+    page.on("request", request => {
+      if (/\/(?:tailnet|module-index|history)$/.test(new URL(request.url()).pathname)) reads.push(request.url());
+    });
+    const search = page.getByRole("searchbox", { name: "Find a setting" });
+    await search.fill("Tailscale");
+    assert.equal(await page.locator("[data-settings-tab]:visible").count(), 1);
+    assert.equal(await page.locator("[data-settings-tab='access']").isVisible(), true);
+    assert.deepEqual(reads, []);
+    const status = page.waitForResponse("**/api/v1/tailnet");
+    await search.press("Enter");
+    await page.waitForSelector("#directSettings h2:focus");
+    await status;
+    assert.equal(reads.length, 1);
+    await search.fill("no such setting");
+    assert.equal(await page.locator("[data-settings-tab]:visible").count(), 0);
+    await page.getByRole("status", { name: "" }).filter({ hasText: "No matching settings" }).waitFor();
+    await search.press("Escape");
+    assert.equal(await page.locator("[data-settings-tab]:visible").count(), 13);
+    await page.click("[data-settings-tab='appearance']");
+    assert.equal(await page.inputValue("#themePrompt"), "Keep this draft");
+    assert.deepEqual(errors, []);
+  });
+});
+
+test("Agents links to one app-owned conversation editor and reloads Build settings explicitly", { skip: domSkip }, async () => {
+  const harness = { ...demoPage, id: "agent-harness", name: "Agent Harness", has_settings: true,
+    config_revision: "workspace-v1", config_schema: { fields: [{ key: "title", type: "text", label: "Title" }] } };
+  await withPage(async (page, errors) => {
+    await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='agents']");
+    assert.equal(await page.locator("[data-settings-frame]").count(), 0);
+    assert.equal(await page.locator("[data-config-form='agent-harness']").count(), 0);
+    const saved = await page.inputValue("#agentCommand");
+    await page.fill("#agentCommand", "unsaved custom program");
+    await page.click("[data-open-module-details]");
+    assert.equal(await page.locator("[data-settings-frame='agent-harness']").count(), 1);
+    assert.equal(await page.locator("[data-config-form='agent-harness']").count(), 1);
+    await page.click("[data-settings-tab='agents']");
+    assert.equal(await page.inputValue("#agentCommand"), "unsaved custom program");
+    page.once("dialog", dialog => dialog.accept());
+    await page.click("#reloadAgent");
+    await page.waitForFunction(expected => document.getElementById("agentCommand").value === expected, saved);
+    assert.deepEqual(errors, []);
+  }, { modules: [harness], dashboardHome: false });
+});
+
 test("settings pages fit phone and desktop widths and load only their own controls", { skip: domSkip }, async () => {
   await withPage(async (page, errors) => {
     await page.click("[data-view='settings']");
@@ -1614,8 +1672,9 @@ test("settings page visibility is machine-specific and leaves module edits and f
     await page.click("[data-open-index]");
     await page.waitForSelector(".module-index-item");
     assert.equal(await page.locator("#moduleSearch").inputValue(), "demo-index");
-    assert.equal(await page.evaluate(() => window.originalFrame.isConnected), false);
+    assert.equal(await page.evaluate(() => window.originalFrame.isConnected), true);
     await page.click("[data-settings-tab='modules']");
+    assert.equal(await page.locator("[data-config-field='title']").inputValue(), "draft");
     assert.equal(await page.locator("[data-page-toggle='demo-index']").isChecked(), false);
     await page.click("#browseModuleIndex");
     assert.equal(await page.locator("#moduleSearch").inputValue(), "");
@@ -1634,6 +1693,86 @@ test("settings page visibility is machine-specific and leaves module edits and f
   });
 });
 
+test("app settings keep the same document and drafts while hidden access is paused", { skip: domSkip }, async () => {
+  const editor = { ...demoPage, has_settings: true, config_revision: "config-v1",
+    config_schema: { fields: [{ key: "title", type: "text", label: "Title" }] } };
+  await withPage(async (page, errors) => {
+    page.setDefaultTimeout(5000);
+    const sdk = await readFile(sdkFile(), "utf8");
+    await page.route("**/m/demo-page/settings*", route => route.fulfill({
+      contentType: "text/html",
+      body: `<!doctype html><html><head><script>${sdk.replaceAll("</script", "<\\/script")}</script></head>
+        <body><textarea id="draft" aria-label="App draft"></textarea><script>
+        window.marker = Math.random();
+        orqella.onContext(context => { document.body.dataset.paused = String(context.paused === true); });
+        orqella.ready(() => { document.body.dataset.ready = "yes"; });
+        </script></body></html>`,
+    }));
+    await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='modules']");
+    await page.selectOption("#settingsModuleSelect", "demo-page");
+    const frame = page.frameLocator("[data-settings-frame='demo-page']");
+    await frame.locator('body[data-ready="yes"]').waitFor();
+    const marker = await frame.locator("body").evaluate(() => window.marker);
+    await frame.locator("#draft").fill("private app draft");
+    await page.locator("#settingsModulePanel [data-config-field='title']").fill("generic draft");
+    await page.click("[data-settings-tab='appearance']");
+    await page.waitForFunction(() => document.querySelector("[data-settings-frame='demo-page']")?.isConnected);
+    // Inspect the paused, retained document without bringing it back on screen.
+    await frame.locator('body[data-paused="true"]').waitFor({ state: "attached" });
+    assert.match(await frame.locator("body").evaluate(async () => {
+      try { await orqella.call("module.info"); return "unexpected access"; }
+      catch (error) { return error.message; }
+    }), /paused|disconnected/i);
+    await page.click("[data-settings-tab='modules']");
+    await frame.locator('body[data-paused="false"]').waitFor();
+    await page.evaluate(() => OrqellaSettings.renderSettings());
+    assert.equal(await frame.locator("body").evaluate(() => window.marker), marker);
+    assert.equal(await frame.locator("#draft").inputValue(), "private app draft");
+    assert.equal(await page.locator("#settingsModulePanel [data-config-field='title']").inputValue(), "generic draft");
+    await page.selectOption("#settingsModuleSelect", "other");
+    await page.selectOption("#settingsModuleSelect", "demo-page");
+    assert.equal(await frame.locator("body").evaluate(() => window.marker), marker);
+    assert.equal(await frame.locator("#draft").inputValue(), "private app draft");
+    assert.equal(new URL(page.url()).searchParams.get("settingsApp"), "demo-page");
+    assert.deepEqual(errors, []);
+  }, { modules: [editor, { ...demoPage, id: "other", name: "Other" }], dashboardHome: false });
+});
+
+test("a changed saved app configuration retains its draft and requires an explicit reload", { skip: domSkip }, async () => {
+  const editor = { ...demoPage, config_revision: "config-v1", config: { title: "Original" },
+    config_schema: { fields: [{ key: "title", type: "text", label: "Title" }] } };
+  await withPage(async (page, errors) => {
+    page.setDefaultTimeout(5000);
+    await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='modules']");
+    await page.fill("[data-config-field='title']", "Local draft");
+    const newer = { ...editor, config_revision: "config-v2", config: { title: "Saved elsewhere" } };
+    await page.route("**/nodes/local/modules", route => route.fulfill({ json: [newer] }));
+    const writes = [];
+    await page.route("**/nodes/local/modules/demo-page/checkpoint", route => {
+      writes.push(route.request().postDataJSON());
+      return route.fulfill({ json: { ok: true, module: newer } });
+    });
+    // A normal inventory refresh after another operation discovers the edit.
+    page.once("dialog", dialog => dialog.accept("Checkpoint"));
+    await page.click("[data-git-checkpoint]");
+    const reload = page.getByRole("button", { name: "Reload app settings", exact: true });
+    await reload.waitFor();
+    assert.equal(await page.inputValue("[data-config-field='title']"), "Local draft");
+    assert.equal(await page.locator("[data-config-form] button[type=submit]").isDisabled(), true);
+    page.once("dialog", dialog => dialog.dismiss());
+    await reload.click();
+    assert.equal(await page.inputValue("[data-config-field='title']"), "Local draft");
+    page.once("dialog", dialog => dialog.accept());
+    await reload.click();
+    assert.equal(await page.inputValue("[data-config-field='title']"), "Saved elsewhere");
+    assert.equal(await page.locator("[data-config-form] button[type=submit]").isEnabled(), true);
+    assert.deepEqual(writes, [{ message: "Checkpoint" }]);
+    assert.deepEqual(errors, []);
+  }, { modules: [editor], dashboardHome: false });
+});
+
 test("shared dashboard changes keep in-progress names and focus attached to their rows", { skip: domSkip }, async () => {
   await withPage(async (page, errors) => {
     await page.click("[data-view='settings']");
@@ -1649,6 +1788,10 @@ test("shared dashboard changes keep in-progress names and focus attached to thei
     await page.waitForSelector("[data-dashboard-name='dashboard-other']");
     assert.equal(await page.locator("#newDashboardName").inputValue(), "Draft");
     assert.equal(await page.locator(`${name}:focus`).inputValue(), "Local edit");
+    await page.click("[data-settings-tab='appearance']");
+    await page.click("[data-settings-tab='dashboards']");
+    assert.equal(await page.locator("#newDashboardName").inputValue(), "Draft");
+    assert.equal(await page.locator(name).inputValue(), "Local edit");
     assert.deepEqual(errors, []);
   });
 });

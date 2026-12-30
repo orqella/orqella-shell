@@ -369,6 +369,7 @@
     nativeDisconnect, nativeKeepScreenOn, nativeBackgroundKeepAlive,
     moduleKey, pageVisible, openPermissions, openCard: locateCard,
     moduleFrameSrc, moduleFrameSandbox, moduleUsable,
+    sameModuleDocument: (previous, next) => surfaceHost.sameModuleDocument(previous, next),
   };
 
   function loadSettings() {
