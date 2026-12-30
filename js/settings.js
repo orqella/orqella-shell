@@ -1407,6 +1407,11 @@
         </div>
       </article>
       ${mobileSettings}
+      ${/^1(\.\d+)*$/.test(state.info?.platform?.local?.api) && state.info.platform.local.features?.includes("private.enrollment") ? `
+      <article class="card flat settings-section" id="privateSettings">
+        <div class="card-title settings-section-head"><h2>Private network</h2><span class="small muted">This hub</span></div>
+        <div class="settings-section-body"><p class="small" role="status">Checking access…</p></div>
+      </article>` : ""}
       <article class="card flat settings-section" id="machineSettings">
         <div class="card-title settings-section-head"><h2>Updates &amp; recovery</h2><span class="small muted">Fleet · Each update applies to one machine</span></div>
         <div class="settings-section-body">
@@ -1537,7 +1542,21 @@
     window.OrqellaHistory.mount({ container: $("changeHistory"), state, api, toast, render, defer: true });
     $("developerHistory").onclick = () => openTask("activity");
     const jumps = panel.querySelector(".settings-jumps");
-    for (const id of ["moduleIndexSettings", "themeSettings", "mobileSettings", "machineSettings", "directSettings", "shellSettings", "backupSettings", "changeHistory"]) {
+    const privatePanel = $("privateSettings")?.querySelector(".settings-section-body");
+    if (privatePanel) import("./private.js").then(({ mount }) =>
+      mount(privatePanel, api, () => $("reviewDevices").click(),
+        state.info.platform.local.features.includes("private.turn.tcp"),
+        state.info.platform.local.features.includes("private.invitation"),
+        state.info.platform.local.features.includes("private.discovery.https"),
+        state.info.platform.local.features.includes("private.relay.pair"))
+    ).catch(error => {
+      privatePanel.textContent = error.status === 422
+        ? "Check private-network.json on the hub. Its discovery or relay settings could not be loaded."
+        : error.status === 403 || error.status === 401
+          ? "Open this hub locally with orqella open to manage private access."
+          : "Private network settings are unavailable. Check the hub connection and reopen Settings.";
+    });
+    for (const id of ["moduleIndexSettings", "themeSettings", "mobileSettings", "privateSettings", "machineSettings", "directSettings", "shellSettings", "backupSettings", "changeHistory"]) {
       const section = $(id);
       const heading = section?.querySelector("h2");
       if (!heading) continue;

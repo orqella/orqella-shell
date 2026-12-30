@@ -2145,6 +2145,232 @@ async function withSettingsPage(fn, options = {}) {
   }, options);
 }
 
+test("private enrollment requires a fresh comparison and clears the secret on narrow screens", { skip: domSkip }, async () => {
+  await withSettingsPage(async (page, errors) => {
+    await page.route("**/api/v1/info", route => {
+      const data = info(new URL(route.request().url()).origin);
+      data.platform.local = { api: "1.1", features: ["private.enrollment"] };
+      return route.fulfill({ json: data });
+    });
+    await page.route("**/api/v1/private/network", route =>
+      route.fulfill({ json: { port: 7509, helper: true, urls: [], relay_only: false } }));
+    const writes = [];
+    const expires = Math.floor(Date.now()/1000) + 300;
+    await page.route("**/api/v1/private/approve", route => {
+      writes.push(route.request().postDataJSON());
+      return route.fulfill({ json: { expires, secret: "test-only" } });
+    });
+    await page.reload();
+    await page.getByRole("button", { name: "Open navigation menu" }).press("Enter");
+    await page.locator("[data-mobile-view='settings']").press("Enter");
+    const panel = page.locator("#privateSettings");
+    await panel.locator("[data-add]").click();
+    assert.equal(await panel.locator("[data-phone]").count(), 0);
+    await panel.locator("[name=device]").fill("Phone");
+    const raw = panel.locator("[name=raw]");
+    await raw.fill("{}");
+    await panel.locator("[data-check]").click();
+    assert.ok(await panel.locator("[data-verify]").isHidden());
+    await raw.fill(JSON.stringify({key: "ab".repeat(1952), expires}));
+    await panel.locator("[data-check]").click();
+    const confirmed = panel.locator("[name=matched]");
+    await confirmed.check();
+    await panel.locator("[data-change]").click();
+    await panel.locator("[data-check]").click();
+    await confirmed.waitFor();
+    assert.equal(await confirmed.isChecked(), false);
+    const submit = panel.locator("[type=submit]");
+    await submit.click();
+    assert.equal(writes.length, 0);
+    await confirmed.check();
+    assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+    await submit.click();
+    await panel.locator("[data-finish]").waitFor();
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].kind, "mobile");
+    assert.match(writes[0].fingerprint, /^[a-f0-9]{64}$/);
+    const secret = panel.locator("[data-finish] textarea");
+    assert.match(await secret.inputValue(), /test-only/);
+    await panel.locator("[data-done]").click();
+    assert.equal(await secret.inputValue(), "");
+    assert.deepEqual(errors, []);
+  }, {viewport: {width: 320, height: 640}});
+});
+
+test("staged phone invitations require address review, both comparisons and explicit approval", { skip: domSkip }, async () => {
+  await withSettingsPage(async (page, errors) => {
+    await page.route("**/api/v1/info", route => {
+      const data = info(new URL(route.request().url()).origin);
+      data.platform.local = { api: "1.1", features: ["private.enrollment", "private.invitation", "private.discovery.https", "private.relay.pair"] };
+      return route.fulfill({ json: data });
+    });
+    await page.route("**/api/v1/private/network", route =>
+      route.fulfill({ json: { port: 7509, helper: true, urls: [], relay_only: false } }));
+    const calls = [], origin = "https://mail.example:8443", expires = Math.floor(Date.now()/1000) + 300;
+    const relay = "turns:relay.example:5349?transport=tcp";
+    const fingerprint = "123abcde".repeat(8), approval = "abcdef01".repeat(8);
+    const image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    await page.route("**/api/v1/private/invitation", route => {
+      const input = route.request().postDataJSON();
+      calls.push(input);
+      const responses = {
+        review: { id: "stage", origin, expires, https_discovery: true, relay },
+        begin: { id: "scan", image, expires },
+        read: { fingerprint }, approve: { fingerprint: approval }, cancel: { cancelled: true },
+      };
+      return route.fulfill({ json: responses[input.action] });
+    });
+    await page.reload();
+    await page.getByRole("button", { name: "Open navigation menu" }).press("Enter");
+    await page.locator("[data-mobile-view='settings']").press("Enter");
+    const panel = page.locator("#privateSettings");
+    const box = panel.locator("[data-invitation]");
+    const open = async () => {
+      await panel.locator("[data-phone]").click();
+      await box.locator("[data-origin]:visible").waitFor();
+      assert.equal(await box.locator("[data-origin]").textContent(), origin);
+      assert.match(await box.locator("[data-info]").textContent(), /future connections/);
+      assert.ok((await box.locator("[data-info]").textContent()).includes(relay));
+      await box.locator("[name=phone]").fill("Personal phone");
+      await box.locator("[data-start] button").click();
+      assert.equal(calls.at(-1).action, "review");
+      await box.locator("[name=trusted]").check();
+      await box.locator("[data-start] button").click();
+      await box.locator("img").waitFor();
+      assert.deepEqual(calls.at(-1), {action:"begin", id:"stage", name:"Personal phone", origin, relay});
+    };
+    await open();
+    await box.locator("[data-cancel]").click();
+    await box.waitFor({state:"hidden"});
+    assert.equal(await box.locator("img").count(), 0);
+    await open();
+    await box.locator("[data-authorize]").waitFor();
+    assert.equal(await box.locator("img").getAttribute("src"), null);
+    assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+    const confirm = box.locator("[name=confirmation]"), checked = box.locator("[name=compared]");
+    await checked.check();
+    await confirm.fill("APPROVE 00000000");
+    await box.locator("[data-authorize] button").click();
+    assert.equal(await checked.isChecked(), false);
+    assert.equal(await confirm.inputValue(), "");
+    assert.equal(calls.at(-1).action, "read");
+    await checked.check();
+    await confirm.fill("APPROVE 123abcde");
+    await box.locator("[data-authorize] button").click();
+    await box.getByRole("button", {name:"Done"}).waitFor();
+    assert.match(await box.locator("[data-info]").textContent(), /Access granted.*revoke the device.*Saved pairing/);
+    assert.equal((await box.locator("[data-fingerprint]").innerText()).replaceAll(" ", ""), approval);
+    assert.equal(await confirm.inputValue(), "");
+    await box.locator("[data-cancel]").click();
+    assert.equal(await box.textContent(), "");
+    assert.deepEqual(calls.map(c => c.action), ["review", "begin", "cancel", "review", "begin", "read", "approve"]);
+    assert.deepEqual(calls.at(-1), {action:"approve", id:"scan", fingerprint, confirmation:"APPROVE 123abcde"});
+    assert.deepEqual(errors, []);
+  }, {viewport: {width: 320, height: 640}});
+});
+
+test("private network settings confirm replacement and clear TURN secrets on failure", { skip: domSkip }, async () => {
+  await withSettingsPage(async (page, errors) => {
+    await page.route("**/api/v1/info", route => {
+      const data = info(new URL(route.request().url()).origin);
+      data.platform.local = { api: "1.1", features: ["private.enrollment"] };
+      return route.fulfill({ json: data });
+    });
+    const writes = [];
+    await page.route("**/api/v1/private/network", route => {
+      if (route.request().method() === "GET")
+        return route.fulfill({ json: { port: 7509, helper: false, urls: [], relay_only: false } });
+      writes.push(route.request().postDataJSON());
+      return route.fulfill({ status: 400, json: {} });
+    });
+    await page.reload();
+    await page.click("[data-view='settings']");
+    const panel = page.locator("#privateSettings");
+    await panel.locator("summary").click();
+    assert.ok(await panel.locator("[data-add]").isDisabled());
+    assert.equal(await panel.locator("[name=transport]").count(), 0);
+    await panel.locator("[name=policy]").selectOption("relay");
+    await panel.locator("[name=address]").fill("relay.invalid:0");
+    await panel.locator("[name=user]").fill("test");
+    const password = panel.locator("[name=credential]");
+    await password.fill("fixture");
+    await panel.locator("[name=user]").fill("other");
+    assert.equal(await password.inputValue(), "");
+    await password.fill("fixture");
+    await panel.locator("[name=address]").fill("other.invalid:0");
+    assert.equal(await panel.locator("[name=user]").inputValue(), "");
+    assert.equal(await password.inputValue(), "");
+    assert.equal(await panel.locator("[name=policy]").inputValue(), "relay");
+    await panel.locator("[name=address]").fill("relay.invalid:0");
+    await panel.locator("[name=user]").fill("test");
+    await password.fill("fixture");
+    const save = panel.locator("[data-settings] button");
+    page.once("dialog", dialog => dialog.dismiss());
+    await save.click();
+    assert.equal(writes.length, 0);
+    page.once("dialog", dialog => dialog.accept());
+    await save.click();
+    await panel.getByText("Could not confirm the change.", { exact: false }).waitFor();
+    assert.equal(await password.inputValue(), "");
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].relay_only, true);
+    assert.deepEqual(writes[0].ice_servers[0].urls, ["turn:relay.invalid:0?transport=udp"]);
+    await password.fill("fixture");
+    await panel.locator("[name=policy]").selectOption("direct");
+    assert.equal(await password.inputValue(), "");
+    assert.deepEqual(errors, []);
+  });
+});
+
+test("private TURN settings preserve the current transport and write explicit TCP and TLS choices", { skip: domSkip }, async () => {
+  await withSettingsPage(async (page, errors) => {
+    await page.route("**/api/v1/info", route => {
+      const data = info(new URL(route.request().url()).origin);
+      data.platform.local = { api: "1.1", features: ["private.enrollment", "private.turn.tcp"] };
+      return route.fulfill({ json: data });
+    });
+    const writes = [];
+    let urls = ["turn:relay.invalid:3478?transport=udp"];
+    await page.route("**/api/v1/private/network", route => {
+      if (route.request().method() === "GET")
+        return route.fulfill({ json: { port: 7509, helper: true, urls, relay_only: false } });
+      const body = route.request().postDataJSON();
+      writes.push(body);
+      urls = body.ice_servers[0].urls;
+      return route.fulfill({ json: { saved: true } });
+    });
+    const panel = page.locator("#privateSettings");
+    const transport = panel.locator("[name=transport]");
+    for (const [expected, next, url] of [
+      ["udp", "tcp", "turn:relay.invalid:3478?transport=tcp"],
+      ["tcp", "tls", "turns:relay.invalid:3478?transport=tcp"],
+      ["tls", "udp", "turn:relay.invalid:3478?transport=udp"],
+    ]) {
+      await page.reload();
+      await page.click("[data-view='settings']");
+      await panel.locator("summary").click();
+      assert.equal(await transport.inputValue(), expected);
+      assert.equal(await panel.locator("[name=policy]").inputValue(), "auto");
+      assert.equal(await panel.locator("[name=address]").inputValue(), "relay.invalid:3478");
+      await panel.locator("[name=user]").fill("old");
+      await panel.locator("[name=credential]").fill("fixture");
+      await transport.selectOption(next);
+      assert.equal(await panel.locator("[name=user]").inputValue(), "");
+      assert.equal(await panel.locator("[name=credential]").inputValue(), "");
+      await panel.locator("[name=user]").fill("fixture");
+      const password = panel.locator("[name=credential]");
+      await password.fill("fixture");
+      page.once("dialog", dialog => dialog.accept());
+      await panel.locator("[data-settings] button").click();
+      await panel.getByText("Saved. Restart the hub", { exact: false }).waitFor();
+      assert.equal(await password.inputValue(), "");
+      assert.deepEqual(urls, [url]);
+    }
+    assert.equal(writes.length, 3);
+    assert.deepEqual(errors, []);
+  }, {viewport: {width: 320, height: 640}});
+});
+
 test("manual pairing distinguishes this hub and two same-name devices before revocation", { skip: domSkip }, async () => {
   await withSettingsPage(async (page, errors) => {
     const devices = ["a", "b"].map(suffix => ({

@@ -842,6 +842,32 @@ label.form-label { display: block; color: var(--muted); font-size: 11px; margin-
 .settings-section-head { padding: 16px 18px 0; margin: 0; }
 .settings-section-head h2 { margin: 0; }
 .settings-section-body { padding: 12px 18px 18px; }
+#privateSettings [hidden] { display: none !important; }
+#privateSettings .settings-section-body,
+#privateSettings [data-finish], #privateSettings [data-verify] { display: grid; gap: 12px; min-width: 0; }
+#privateSettings :is(.settings-section-body, [data-finish], [data-verify]) { grid-template-columns: minmax(0, 1fr); }
+#privateSettings .field, #privateSettings .button { max-width: 100%; }
+#privateSettings .button { white-space: normal; }
+#privateSettings [data-entry] textarea { width: 100%; }
+#privateSettings [data-mode] { background: var(--accent-soft); color: var(--accent); padding: 3px 9px; border-radius: 12px; }
+#privateSettings .stack { width: 100%; margin: 0; min-width: 0; }
+#privateSettings [data-pair], #privateSettings [data-finish] {
+  padding: 18px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--panel-2);
+}
+#privateSettings .row .field { flex: 1 1 180px; min-width: 0; }
+#privateSettings h3, #privateSettings p { margin: 0; }
+#privateSettings textarea.field { min-height: 68px; margin-top: 5px; }
+#privateSettings [data-verify], #privateSettings details { border-top: 1px solid var(--line-strong); padding-top: 14px; }
+#privateSettings [data-hash], #privateSettings [data-result] {
+  background: var(--bg-inset); border-left: 3px solid var(--accent); border-radius: 5px;
+  color: var(--accent); padding: 12px 16px; font: 600 16px/1.7 var(--font-mono); max-width: 46ch; user-select: all;
+}
+#privateSettings [role=status]:empty { display: none; }
+#privateSettings [data-status] { color: var(--amber); }
+#privateSettings summary { cursor: pointer; color: var(--muted); }
+#privateSettings [data-servers] { margin: 10px 0; overflow-wrap: anywhere; }
+#privateSettings [data-turn] { padding-left: 12px; border-left: 2px solid var(--line-strong); }
+#privateSettings .button { align-self: flex-start; justify-self: start; }
 .install-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 9px; }
 .install-bar .field { flex: 1 1 220px; min-width: 0; }
 .install-bar .install-branch { flex: 0 1 170px; max-width: 170px; }
