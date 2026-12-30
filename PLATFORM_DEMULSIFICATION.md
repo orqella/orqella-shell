@@ -6,15 +6,16 @@ Branch: `platform-demulsification` · PR target: `main`
 [Full plan](https://github.com/orqella/orqella/blob/platform-demulsification/docs/platform-demulsification/PLAN.md)
 
 This is the long-running research, prototyping, development, integration and
-completion branch for this repository. Status: prepared; awaiting the owner's
-implementation `/goal`.
+completion branch for this repository. Status: active; the owner has authorized
+the entire program. Major product choices are recorded in Core's decisions log.
 
 ## Responsibilities
 
 - M0/P0: validate settings grouping, inventory every existing control and
   preserve device/hub/target-machine scope.
 - M1: implement the settings router/sidebar, small pages, search aliases,
-  lazy data loading, form retention and legacy-link migration.
+   lazy data loading and form retention. D002 removes the old compatibility
+   requirement; preserve saved content and drafts deliberately.
 - M2: consume the shared lifecycle contract; retain Build drafts and avoid
   unnecessary reloads while respecting authorization changes.
 - M3: make Home/search/Browse/Build/settings the control center; launch
@@ -24,6 +25,24 @@ implementation `/goal`.
 Coordinate Kit changes in Core and update verified vendored assets together.
 Integrate pending private-access settings into Access & devices when their
 capability is available. Preserve module-owned settings editors.
+
+## Implemented so far
+
+- Sidebar and separately mounted General, Appearance, Computers, Access &
+  devices, Backups, Browse apps, Interface updates, About and Advanced pages.
+- Page-owned initial reads; General no longer starts the catalog, Direct and
+  interface-update checks together.
+- Stable settings URLs, Back/Forward, scoped reload and wrong-hub/identity
+  handling. Ordinary settings-page drafts survive navigation and refreshes.
+- Diagnostics and event logging moved out of General.
+
+Still required for M1: retained module/agent/board editors, settings search,
+mobile index navigation, and complete cross-page scope/dirty-state acceptance.
+
+Verification for this slice: syntax and whitespace checks passed; the full
+Dashboard suite passed **193 tests with zero skipped**, using local Playwright,
+Chromium and Core's isolated test daemon. Core's progress log records the exact
+command and the remaining acceptance gates.
 
 ## Completion evidence
 

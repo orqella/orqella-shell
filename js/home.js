@@ -60,7 +60,7 @@
   }
 
   function directSettings(selectView) {
-    selectView("settings");
+    selectView("settings", "access");
     const section = document.getElementById("directSettings");
     const heading = section.querySelector("h2");
     heading.tabIndex = -1;

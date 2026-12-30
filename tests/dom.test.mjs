@@ -1400,6 +1400,7 @@ test("index picker manages Git sources and keeps the reviewed peer release on bo
     });
     await page.reload();
     await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='catalog']");
     await page.selectOption("#indexPicker", "local");
     await page.getByText("Local build", { exact: true }).waitFor();
     assert.ok(await page.locator("[data-install-index]").isDisabled());
@@ -1438,6 +1439,7 @@ test("index picker manages Git sources and keeps the reviewed peer release on bo
 test("a late or unavailable HTTPS index cannot replace the active catalog", { skip: domSkip }, async () => {
   await withPage(async (page, errors) => {
     await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='catalog']");
     await page.waitForSelector(".module-index-item");
     assert.ok(await page.locator("#indexSources").isHidden(), "legacy hubs use their default catalog");
     await page.route("**/api/v1/info", route => {
@@ -1458,6 +1460,7 @@ test("a late or unavailable HTTPS index cannot replace the active catalog", { sk
     });
     await page.reload();
     await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='catalog']");
     await page.waitForSelector("#indexPicker");
     const pending = page.waitForRequest(req => req.url().endsWith("/modules/lifecycle") && req.postDataJSON().index_source === endpoint);
     await page.selectOption("#indexPicker", endpoint);
@@ -1479,7 +1482,7 @@ test("a late or unavailable HTTPS index cannot replace the active catalog", { sk
   });
 });
 
-test("settings shortcuts reuse General drafts and checks, loading change history only on request", { skip: domSkip }, async () => {
+test("settings pages retain theme and catalog drafts, loading change history only on request", { skip: domSkip }, async () => {
   await withPage(async (page, errors) => {
     const calls = [];
     page.on("request", (request) => {
@@ -1488,22 +1491,26 @@ test("settings shortcuts reuse General drafts and checks, loading change history
     });
     await page.route("**/api/v1/history", route => route.fulfill({ json: { events: [], audit_enabled: true } }));
     await page.click("[data-view='settings']");
+    assert.equal(await page.locator("#moduleIndexList").count(), 0);
+    assert.equal(await page.locator("#tailnetStatusLine").count(), 0);
+    await page.click("[data-settings-tab='catalog']");
     await page.waitForSelector(".module-index-item");
+    await page.click("[data-settings-tab='appearance']");
     await page.fill("#themePrompt", "draft theme");
-    await page.click("[data-settings-tab='general']");
-    await page.locator(".settings-jumps").getByRole("button", { name: "Add app (module)" }).click();
-    assert.equal(await page.locator("#moduleSearch:focus").count(), 1);
+    await page.click("[data-settings-tab='catalog']");
     await page.fill("#moduleSearch", "demo");
     await page.click("[data-settings-tab='agents']");
     await page.fill("#agentCommand", "unsaved command");
     await page.click("[data-settings-tab='agents']");
     assert.equal(await page.locator("#agentCommand").inputValue(), "unsaved command");
-    await page.click("[data-settings-tab='general']");
+    await page.click("[data-settings-tab='appearance']");
     assert.equal(await page.locator("#themePrompt").inputValue(), "draft theme");
+    await page.click("[data-settings-tab='catalog']");
     assert.equal(await page.locator("#moduleSearch").inputValue(), "demo");
     assert.deepEqual(calls.slice().sort(), [
-      "/api/v1/nodes/local/module-index", "/api/v1/shell/peer-status", "/api/v1/shell/status", "/api/v1/tailnet",
+      "/api/v1/nodes/local/module-index",
     ]);
+    await page.click("[data-settings-tab='advanced']");
     await page.locator("#changeHistory").getByRole("button", { name: "Show changes" }).click();
     await page.locator("#changeHistory", { hasText: "No recent changes" }).waitFor();
     assert.equal(calls.at(-1), "/api/v1/history");
@@ -1513,6 +1520,81 @@ test("settings shortcuts reuse General drafts and checks, loading change history
     }), true);
     assert.deepEqual(errors, []);
   }, { viewport: { width: 390, height: 844 } });
+});
+
+test("Appearance opens without unrelated reads and retains its editor through refresh and About", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    const unrelated = [];
+    page.on("request", request => {
+      const path = new URL(request.url()).pathname;
+      if (/\/(module-index|history|tailnet|shell\/(?:peer-)?status)$/.test(path)) unrelated.push(path);
+    });
+    await page.goto(new URL("/?settings=appearance", page.url()).href);
+    await page.waitForSelector("#themeSettings h2:focus");
+    assert.equal(await page.locator("#generalPanel").count(), 0);
+    await page.fill("#themePrompt", "Keep this draft on the serving hub");
+    await page.evaluate(() => {
+      window.originalThemeEditor = document.getElementById("themePrompt");
+      OrqellaSettings.renderSettings();
+    });
+    assert.equal(await page.evaluate(() => window.originalThemeEditor === document.getElementById("themePrompt")), true);
+    await page.click("[data-settings-tab='about']");
+    assert.equal(await page.locator("#themeSettings").isVisible(), false);
+    assert.equal(new URL(page.url()).searchParams.get("settings"), "about");
+    await page.goBack();
+    await page.waitForSelector("#themeSettings h2:focus");
+    assert.equal(await page.locator("#themePrompt").inputValue(), "Keep this draft on the serving hub");
+    assert.equal(await page.evaluate(() => window.originalThemeEditor === document.getElementById("themePrompt")), true);
+    await page.goForward();
+    await page.waitForSelector("#generalSettings h2:focus");
+    await page.goBack();
+    await page.waitForSelector("#themeSettings h2:focus");
+    const bookmark = new URL(page.url());
+    assert.equal(bookmark.searchParams.get("settingsHub"), "fixture");
+    assert.equal(bookmark.searchParams.get("settingsNode"), "local");
+    assert.equal(bookmark.searchParams.get("settingsMachine"), "fixture");
+    await page.reload();
+    await page.waitForSelector("#themeSettings h2:focus");
+    assert.equal(new URL(page.url()).searchParams.get("settings"), "appearance");
+    assert.deepEqual(unrelated, []);
+    assert.deepEqual(errors, []);
+  });
+});
+
+test("settings bookmarks reject a different hub or computer identity without opening replacement controls", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    const writes = [];
+    page.on("request", request => {
+      if (["POST", "PUT", "DELETE"].includes(request.method())) writes.push(request.url());
+    });
+    for (const scope of ["settingsHub=another-hub", "settingsHub=fixture&settingsNode=local&settingsMachine=replaced"]) {
+      await page.goto(new URL(`/?settings=catalog&${scope}`, page.url()).href);
+      await page.getByRole("heading", { name: "Settings unavailable" }).waitFor();
+      assert.equal(await page.locator("#moduleIndexSettings").count(), 0);
+      assert.equal(await page.locator("#settingsHome:focus").count(), 1);
+      await page.click("#settingsHome");
+      await page.waitForSelector("#ecosystem");
+      assert.equal(new URL(page.url()).searchParams.has("settings"), false);
+    }
+    assert.deepEqual(writes, []);
+    assert.deepEqual(errors, []);
+  });
+});
+
+test("settings pages fit phone and desktop widths and load only their own controls", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.click("[data-view='settings']");
+    for (const width of [320, 390, 700, 1280]) {
+      await page.setViewportSize({ width, height: 844 });
+      for (const id of ["general", "appearance", "access", "computers", "interfaces", "backups", "catalog", "advanced", "about"]) {
+        await page.click(`[data-settings-tab='${id}']`);
+        assert.equal(await page.locator("#settingsPages > section:visible").count(), 1);
+        const overflow = await page.locator("#coreView").evaluate(view => view.scrollWidth - view.clientWidth);
+        assert.ok(overflow <= 1, `${id} at ${width}px overflowed by ${overflow}px`);
+      }
+    }
+    assert.deepEqual(errors, []);
+  });
 });
 
 test("settings page visibility is machine-specific and leaves module edits and frames intact", { skip: domSkip }, async () => {
@@ -1571,20 +1653,26 @@ test("shared dashboard changes keep in-progress names and focus attached to thei
   });
 });
 
-test("settings tabs render and switch", { skip: domSkip }, async () => {
+test("settings sidebar renders small appearance and about pages", { skip: domSkip }, async () => {
   await withPage(async (page, errors) => {
     await page.click("[data-view='settings']");
     await page.waitForSelector("[data-settings-tab='general']");
-    assert.equal(await page.locator("[data-settings-tab]").count(), 5);
-    assert.equal(await page.locator("#generalSettings").count(), 1);
+    assert.equal(await page.locator("[data-settings-tab]").count(), 13);
+    assert.equal(await page.locator("#generalSettings").count(), 0);
     assert.equal(await page.locator("#daemonSettings, #updateSettings, #linkSettings, #peerSettings").count(), 0);
-    await page.waitForSelector(".module-index-item");
-    assert.match(await page.locator(".module-index-item").first().textContent(), /Demo index/);
-    assert.equal(await page.locator("#auditToggle").count(), 1);
+    assert.equal(await page.locator(".module-index-item").count(), 0);
+    assert.equal(await page.locator("#auditToggle").count(), 0);
+    await page.click("[data-settings-tab='interfaces']");
     await page.waitForFunction(() =>
       document.querySelector("#shellStatusLine")?.textContent?.includes("v0.1.0")
     );
     assert.equal(await page.locator("#shellUpdate").isVisible(), true);
+    await page.click("[data-settings-tab='about']");
+    assert.equal(await page.locator("#generalSettings").isVisible(), true);
+    assert.equal(await page.locator("#auditToggle").count(), 0);
+    await page.click("[data-settings-tab='advanced']");
+    assert.equal(await page.locator("#auditToggle").isVisible(), true);
+    assert.equal(await page.locator("#machineSettings").isVisible(), false);
     await page.click("[data-settings-tab='dashboards']");
     await page.waitForSelector("[data-settings-tab='dashboards'].active");
     await page.click("[data-settings-tab='modules']");
@@ -2161,6 +2249,7 @@ test("manual pairing distinguishes this hub and two same-name devices before rev
     });
     await page.getByRole("button", { name: "Open navigation menu" }).press("Enter");
     await page.locator("[data-mobile-view='settings']").press("Enter");
+    await page.click("[data-settings-tab='computers']");
     const panel = page.locator("#pairingPanel");
     await panel.locator("summary").press("Enter");
     const identity = panel.getByText("This hub’s machine ID: fixture", { exact: true });
@@ -2203,6 +2292,7 @@ test("uncertain pairing refreshes devices without replay, losing a new code or t
       return route.abort();
     });
     await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='computers']");
     await page.click("#pairingPanel summary");
     const list = page.locator("#pairedDevices");
     await list.getByText("Checking devices…").waitFor();
@@ -2252,6 +2342,7 @@ test("incomplete revocation keeps a restart warning and requires confirmation of
       return route.fulfill({ json: { ok: true, ...requests.at(-1) } });
     });
     await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='computers']");
     await page.click("#pairingPanel summary");
     const list = page.locator("#pairedDevices");
     page.once("dialog", dialog => dialog.accept());
@@ -2273,6 +2364,7 @@ test("A paused Tailnet pairing explains how to recover without offering Wake or 
   const error = "Tailnet pairing has no verified node ID. Enable Direct and pair again.";
   await withSettingsPage(async (page, errors) => {
     await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='computers']");
     const row = page.locator('#machineList [data-machine="peer"]');
     await row.getByText("paused", { exact: true }).waitFor();
     assert.equal(await row.locator("small").textContent(), error);
@@ -2317,6 +2409,7 @@ test("task links show the access audience, custom Serve port, pending cleanup an
     }
     await page.click("#backupSettings summary");
     assert.match(await page.locator("#backupSettings").innerText(), /2026-12-23.*27 files.*1 interface/);
+    await page.click("[data-settings-tab='about']");
     await page.getByText("App versions and missing controls").click();
     assert.match(await page.locator("#runningSummary").innerText(), /Update the serving hub for Focus.*supported Mobile client.*Demo.*1.0.0/s);
     assert.deepEqual(errors, []);
@@ -2334,6 +2427,7 @@ test("Disable Direct warns about manual forwarding before and after confirmation
       return route.fulfill({ json: { enabled, serve_configured: false } });
     });
     await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='access']");
     const disable = page.getByRole("button", { name: "Disable Direct" });
     for (const accept of [false, true]) {
       const response = page.waitForEvent("dialog").then(async dialog => {
@@ -2367,11 +2461,12 @@ test("Direct requires a confirmed Serve entry and stays retryable after setup er
       return route.fulfill({ json: status });
     });
     await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='access']");
     await page.click("#tailnetToggle");
     await page.waitForSelector("#tailnetRepair");
     assert.match(await page.locator("#tailnetError").textContent(), /Port in use/);
     await page.click("[data-settings-tab='agents']");
-    await page.click("[data-settings-tab='general']");
+    await page.click("[data-settings-tab='access']");
     await page.click("#tailnetRepair");
     await page.waitForFunction(() => document.querySelector("#tailnetError")?.textContent.includes("not ready"));
     assert.equal(await page.locator("#toasts .toast.ok").count(), 0);
@@ -2414,6 +2509,7 @@ test("fleet shell results survive navigation and reload; retries target only unc
       return route.fulfill({ json: receipt(path.split("/").pop()) });
     });
     await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='interfaces']");
     await page.click("#shellUpdateFleet");
     const dialog = page.locator("dialog:has(#confirmShellUpdates)");
     assert.match(await dialog.textContent(), /Alpha.*org\.a.*0\.2\.1/s);
@@ -2429,7 +2525,7 @@ test("fleet shell results survive navigation and reload; retries target only unc
     assert.match(await page.locator("[data-shell-result='b']").textContent(), /Disk full/);
     assert.match(await page.locator("[data-shell-result='c']").textContent(), /missing/);
     await page.click("[data-settings-tab='agents']");
-    await page.click("[data-settings-tab='general']");
+    await page.click("[data-settings-tab='interfaces']");
     await page.click("#shellRetry");
     await page.click("#confirmShellUpdates");
     await page.waitForFunction(() => document.querySelector("[data-shell-result='c']")?.textContent.includes("0.2.2"));
@@ -2438,6 +2534,7 @@ test("fleet shell results survive navigation and reload; retries target only unc
     await page.click("#shellReload");
     await page.waitForSelector("[data-view='settings']");
     await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='interfaces']");
     await page.click("#shellRetry");
     await page.click("#confirmShellUpdates");
     await page.waitForFunction(() => document.querySelector("[data-shell-result='b']")?.textContent.includes("0.2.2"));
@@ -2529,14 +2626,18 @@ test("General distinguishes device, serving hub and selected machine; hub errors
     });
     await page.route("**/api/v1/shell/check/local", (route) => route.fulfill({ json: { ok: false, error: "Signature unavailable" } }));
     await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='appearance']");
     assert.match(await page.locator("#themeSettings").textContent(), /Serving hub: test/);
+    await page.click("[data-settings-tab='catalog']");
     assert.match(await page.locator("#moduleIndexSettings").textContent(), /Selected machine: Peer/);
+    await page.click("[data-settings-tab='general']");
     const mobile = await page.locator("#mobileSettings").textContent();
     assert.match(mobile, /This device/);
     assert.match(mobile, /iOS uses background location/);
     assert.doesNotMatch(mobile, /SSH|tunnel|journal/i);
     await page.click("#disconnectTunnel");
     assert.equal(await page.evaluate(() => window.disconnected), true);
+    await page.click("[data-settings-tab='interfaces']");
     await page.click("#shellCheck");
     await page.waitForSelector("#shellError");
     assert.match(await page.locator("#shellError").textContent(), /Signature unavailable/);
@@ -2601,6 +2702,7 @@ test("btop keeps the install module header clear of the index body", { skip: dom
   await withPage(async (page, errors) => {
     await page.addStyleTag({ path: new URL("../themes/btop.css", import.meta.url).pathname });
     await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='catalog']");
     await page.waitForSelector(".module-index-item");
     const gap = await page.evaluate(() => {
       const head = document.querySelector("#moduleIndexSettings .settings-section-head");
@@ -2725,6 +2827,7 @@ test("a pending update check ignores repeated keys and leaves new focus alone", 
       await route.fallback();
     });
     await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='computers']");
     const action = page.locator("[data-machine-action='local']");
     try {
       const request = page.waitForRequest("**/api/v1/update/check/local");
@@ -2759,6 +2862,7 @@ test("machine check confirms the signed daemon release and reports a manual rest
       status: "pending_restart", version: "2.0.0", sha256: "b".repeat(64), review: "a".repeat(64),
     } }));
     await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='computers']");
     const action = page.locator("[data-machine-action='local']");
     assert.equal(await action.textContent(), "Check for updates");
     await action.press("Enter");
@@ -2832,6 +2936,7 @@ test("theme prompt observes the hub selection without issuing a second selection
       if (req.method() === "POST" && req.url().includes("/config/theme")) writes.push(req.postDataJSON());
     });
     await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='appearance']");
     await page.fill("#themePrompt", "a moonlit theme");
     page.once("dialog", d => d.accept());
     await page.click("#generateTheme");
@@ -3222,6 +3327,7 @@ test("dashboards stored by the daemon appear for a new client", { skip: domSkip 
 test("settings build button opens the build view", { skip: domSkip }, async () => {
   await withPage(async (page, errors) => {
     await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='catalog']");
     await page.click("#moduleIndexSettings summary");
     await page.click("#newModule");
     await page.waitForSelector("#buildPrompt");

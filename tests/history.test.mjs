@@ -27,6 +27,7 @@ test("change history stays on the hub and opens review screens without applying 
     };
     window.calls = [];
     window.state = state;
+    window.OrqellaSettings = { openTask: task => calls.push(`settings:${task}`) };
     document.querySelector("[data-view]").onclick = () => calls.push("build");
     document.getElementById("showModuleHistory").onclick = () => calls.push("review");
     document.querySelector("[data-sidecar-log]").onclick = () => calls.push("unexpected log");
@@ -65,7 +66,7 @@ test("change history stays on the hub and opens review screens without applying 
   await button("Module settings").first().click();
   await button("Review saved copies").first().click();
   assert.deepEqual(await page.evaluate(() => window.calls), [
-    "/api/v1/history", "build", "local:modules:demo", "local:modules:demo", "review",
+    "/api/v1/history", "build", "settings:updates", "local:modules:demo", "local:modules:demo", "review",
     "Select the serving hub", "Select the serving hub",
   ]);
   await page.evaluate(() => { window.failure = { status: 404, message: "private" }; });

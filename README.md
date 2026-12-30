@@ -47,6 +47,25 @@ The shell remembers a module's start page, but doesn't save private links
 to conversations, files or other pages inside it. After a reload choose
 **Reopen module** to start at the module's main page or **Home** to leave.
 
+## Settings
+
+Settings uses sidebar navigation with separately mounted pages. General holds
+device preferences; Appearance, Computers, Access & devices, Backups, Browse
+apps and Interface updates load their own controls when opened. About contains
+version and technical information. Advanced owns event logging and activity;
+reading activity still requires **Show changes**.
+
+Settings URLs retain the page, hub and selected computer. Back and Forward
+restore the destination without reloading the document. A link naming a
+different hub or changed computer identity shows an unavailable state rather
+than substituting another computer. URLs contain destination identifiers, never
+form values or credentials.
+
+Theme, pairing and catalog forms remain mounted during this settings visit.
+Reloading the document does not persist their unsaved values. Retaining app-owned
+editors, agent forms and board forms across all navigation is ongoing work on
+the `platform-demulsification` branch.
+
 ## Machine tabs
 
 In a participating module such as Terminal, **＋** lets you choose a machine
@@ -110,7 +129,7 @@ to keep the current order. New dashboards keep their positions.
 
 ## Module indexes
 
-Choose the destination machine, then **Settings → General → Install module**.
+Choose the destination machine, then **Settings → Browse apps**.
 Use **Module index** to browse one source at a time. **Add another index**
 accepts a Git clone URL over HTTPS (root `index.json` on the default branch)
 or an HTTPS endpoint serving the same JSON. Sources are saved on that

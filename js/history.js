@@ -107,6 +107,7 @@
       } else if (action.startsWith("update.") || action === "peer.update") {
         main.append(element("small", "", "No manual rollback here."));
         actions.append(button("Update controls", () => {
+          global.OrqellaSettings.openTask("updates");
           const control = document.querySelector('[data-machine-action="local"]');
           control?.focus();
           control?.scrollIntoView({ block: "center" });

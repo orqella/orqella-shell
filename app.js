@@ -96,9 +96,79 @@
     railCollapsed: false,
   };
 
+  let settingsRoutingReady = false;
+  let restoringSettingsRoute = false;
+  const settingsRouteKeys = ["settings", "settingsHub", "settingsNode", "settingsMachine", "settingsApp"];
+
   function saveViewState() {
     Store.saveViewState(state);
+    syncSettingsRoute();
   }
+
+  function syncSettingsRoute(replace = false) {
+    if (!settingsRoutingReady || restoringSettingsRoute || state.app || state.view === "settings-unavailable") return;
+    const url = new URL(location.href);
+    if (state.view !== "settings" && !url.searchParams.has("settings")) return;
+    for (const key of settingsRouteKeys) url.searchParams.delete(key);
+    if (state.view === "settings") {
+      url.searchParams.set("settings", state.settingsTab);
+      url.searchParams.set("settingsHub", state.info.config.machine_id);
+      url.searchParams.set("settingsNode", state.node);
+      const machine = state.node === "local" ? state.info.config.machine_id
+        : state.nodes.find(node => node.id === state.node)?.machine_id;
+      if (machine) url.searchParams.set("settingsMachine", machine);
+      if (state.settingsTab === "modules" && state.settingsModule) url.searchParams.set("settingsApp", state.settingsModule);
+    }
+    const entry = { ...history.state, orqellaSettingsRoute: true };
+    if (replace || url.href === location.href) history.replaceState(entry, "", url);
+    else history.pushState(entry, "", url);
+  }
+
+  async function restoreSettingsRoute(url) {
+    const requested = url.searchParams.get("settings");
+    const current = () => window.__orqellaSessionReady && location.href === url.href;
+    try {
+      await loadSettings();
+      if (!current()) return;
+      const hub = url.searchParams.get("settingsHub");
+      const node = url.searchParams.get("settingsNode") || state.node;
+      const machine = url.searchParams.get("settingsMachine");
+      if (hub && hub !== state.info.config.machine_id) throw new Error("This settings link belongs to another hub.");
+      const target = state.nodes.find(item => item.id === node);
+      const identity = node === "local" ? state.info.config.machine_id : target?.machine_id;
+      if (!target || target.access_denied || (machine && machine !== identity)) {
+        throw new Error("The computer in this settings link is unavailable or its identity has changed.");
+      }
+      if (node !== state.node && !await switchNode(node)) throw new Error("This computer is offline. Reconnect before opening its settings.");
+      if (!current()) return;
+      const app = url.searchParams.get("settingsApp");
+      if (app && !state.modules.some(item => item.id === app)) throw new Error("This app is no longer installed on the selected computer.");
+      restoringSettingsRoute = true;
+      if (app) state.settingsModule = app;
+      selectView("settings", Settings.pageForTask(requested));
+      Settings.focusPage(requested);
+    } catch (error) {
+      if (!current()) return;
+      restoringSettingsRoute = true;
+      state.settingsRouteError = error.message;
+      selectView("settings-unavailable");
+    } finally {
+      restoringSettingsRoute = false;
+    }
+  }
+
+  window.addEventListener("popstate", () => {
+    // The app controller owns its opaque history marker and private return.
+    if (!settingsRoutingReady || state.app || history.state?.orqellaApp) return;
+    const url = new URL(location.href);
+    if (url.searchParams.has("settings")) {
+      void restoreSettingsRoute(url);
+    } else if (history.state?.orqellaSettingsRoute || state.view === "settings" || state.view === "settings-unavailable") {
+      restoringSettingsRoute = true;
+      selectView("home");
+      restoringSettingsRoute = false;
+    }
+  });
 
   function saveDashboards() {
     Store.saveDashboards(state);
@@ -393,10 +463,6 @@
       const requestedModule = url.searchParams.get("module");
       const requestedCard = url.searchParams.get("card");
       const task = url.searchParams.get("settings");
-      if (task) {
-        url.searchParams.delete("settings");
-        history.replaceState(null, "", url);
-      }
       if (requestedModule || requestedCard) {
         url.searchParams.delete("module");
         url.searchParams.delete("card");
@@ -421,10 +487,7 @@
       // Show navigation only once it can be bound in this same task.
       revealShell();
       if (task && !requestedModule && !requestedCard && !state.peerEnded) {
-        await loadSettings();
-        if (!window.__orqellaSessionReady) return;
-        selectView("settings");
-        Settings.openTask(task);
+        await restoreSettingsRoute(url);
       } else if (requestedCard && !requestedModule) {
         showCard(requestedCard);
       } else if (!requestedModule || !selectModule(requestedModule)) {
@@ -439,6 +502,8 @@
       document.addEventListener("visibilitychange", () => {
         if (!document.hidden) void loadSharedDashboards();
       });
+      settingsRoutingReady = true;
+      syncSettingsRoute(true);
       window.dispatchEvent(new Event("orqella:shell-ready"));
       watchDashboard(state.info, pendingSaves);
       if (state.info.platform?.features?.includes("shell.focus")) void discoverFocus();
@@ -1758,6 +1823,13 @@
 
   function renderCore() {
     const view = state.view;
+    if (view === "settings-unavailable") {
+      $("coreView").innerHTML = `<div class="empty"><h2>Settings unavailable</h2>
+        <p>${esc(state.settingsRouteError)}</p><button class="button" id="settingsHome">Open this hub</button></div>`;
+      $("settingsHome").onclick = () => selectView("home");
+      $("settingsHome").focus();
+      return;
+    }
     if (view === "peer-ended") {
       const { name, reason } = state.peerEnded;
       $("coreView").innerHTML = `<div class="empty"><h2>Machine access ended</h2>
