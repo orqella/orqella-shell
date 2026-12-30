@@ -1719,6 +1719,7 @@ test("settings page visibility is machine-specific and leaves module edits and f
     assert.equal(await page.locator("[data-config-field='title']").inputValue(), "draft");
     assert.equal(await page.evaluate(() => window.originalFrame?.isConnected), true);
     assert.deepEqual(await page.evaluate(() => OrqellaStore.loadPagePrefs()), { "peer:demo-index": false });
+    await page.click('[data-app-details="repository"] > summary');
     await page.click("[data-open-index]");
     await page.waitForSelector(".module-index-item");
     assert.equal(await page.locator("#moduleSearch").inputValue(), "demo-index");
@@ -1822,6 +1823,7 @@ test("a changed saved app configuration retains its draft and requires an explic
       return route.fulfill({ json: { ok: true, module: newer } });
     });
     // A normal inventory refresh after another operation discovers the edit.
+    await page.click('[data-app-details="repository"] > summary');
     page.once("dialog", dialog => dialog.accept("Checkpoint"));
     await page.click("[data-git-checkpoint]");
     const reload = page.getByRole("button", { name: "Reload app settings", exact: true });
@@ -1873,6 +1875,38 @@ test("Settings drafts survive Home, guard target changes, and clear at session e
     assert.equal(await unload(), true);
     assert.deepEqual(errors, []);
   }, { dashboardHome: false, modules: [demoPage], nodes: launchNodes });
+});
+
+test("app settings keep diagnostics behind details and read logs only on request", { skip: domSkip }, async () => {
+  const editor = { ...demoPage, backend: "sidecar", backend_command: ["fixture-program"],
+    config_revision: "settings-v1", config_schema: { fields: [{ key: "title", type: "text", label: "Title" }] } };
+  await withPage(async (page, errors) => {
+    let logs = 0;
+    await page.route("**/modules/demo-page/log", route => {
+      logs++;
+      return route.fulfill({ json: { module: "demo-page", text: "fixture log output" } });
+    });
+    await page.click("[data-view='settings']");
+    await openSettingsPage(page, "modules");
+    await page.fill("[data-config-field='title']", "Draft preference");
+    assert.equal(await page.locator("[data-app-details][open]").count(), 0);
+    assert.equal(await page.locator("[data-git-checkpoint]").isVisible(), false);
+    assert.equal(await page.locator("[data-remove]").isVisible(), false);
+    assert.equal(await page.locator("[data-sidecar-log]").isVisible(), false);
+    await page.click('[data-app-details="troubleshooting"] > summary');
+    assert.equal(logs, 0);
+    await page.click("[data-sidecar-log]");
+    await page.locator("[data-sidecar-log-panel]", { hasText: "fixture log output" }).waitFor();
+    assert.equal(logs, 1);
+    await page.click(".brand");
+    await page.click("[data-view='settings']");
+    await openSettingsPage(page, "modules");
+    assert.equal(await page.inputValue("[data-config-field='title']"), "Draft preference");
+    assert.equal(await page.locator('[data-app-details="troubleshooting"]').getAttribute("open"), "");
+    assert.equal(logs, 1);
+    assert.ok(await page.locator("#coreView").evaluate(view => view.scrollWidth <= view.clientWidth + 1));
+    assert.deepEqual(errors, []);
+  }, { modules: [editor], dashboardHome: false, viewport: { width: 320, height: 740 } });
 });
 
 test("shared dashboard changes keep in-progress names and focus attached to their rows", { skip: domSkip }, async () => {

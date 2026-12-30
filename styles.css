@@ -551,6 +551,8 @@ label.form-label { display: block; color: var(--muted); font-size: 11px; margin-
 .settings-tab.active { color: var(--ink); background: var(--accent-soft); }
 .settings-tab[hidden] { display: none; }
 .settings-back { display: none; }
+.app-settings-details > summary { cursor: pointer; min-height: 44px; padding: 12px 0; font-weight: 600; }
+.app-settings-details[open] > summary { margin-bottom: 8px; }
 @media (max-width: 680px) {
   .settings-layout { grid-template-columns: minmax(0, 1fr); gap: 18px; }
   .settings-layout[data-settings-index="false"] .settings-tabs { display: none; }

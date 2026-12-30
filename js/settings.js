@@ -2696,36 +2696,40 @@
           <button class="button ghost" data-toggle="${esc(module.id)}" data-enabled="${module.enabled}">${module.enabled ? "Disable" : "Enable"}</button>
         </div>
         ${module.has_page ? `<label class="config-check" style="margin-top:12px"><input type="checkbox" data-page-toggle="${esc(module.id)}" ${pageVisible(module) ? "checked" : ""}><span><b>Show page tab</b> <small class="muted">This device only</small></span></label>` : ""}
+        <details class="app-settings-details" data-app-details="access"><summary>Access &amp; technical details</summary>
         <div class="perm-list">${(module.permissions || []).map((permission) => `<span class="perm" title="${esc(permission === "agent" ? "Runs your configured coding agent with your user privileges" : permission === "backend" ? "Runs a sidecar process" : permission === "downloads" ? "Saves sidecar files to your device" : permission === "mcp" ? "Exposes this module's declared tools to Orqella MCP clients" : permission.startsWith("node.proxy.manage:") ? `Changes the upstream URL for the ${permission.slice("node.proxy.manage:".length)} app proxy` : permission.startsWith("node.proxy:") ? `Uses the ${permission.slice("node.proxy:".length)} app proxy` : "")}">${esc(permission)}</span>`).join("") || '<span class="small muted">No host permissions</span>'}</div>
         ${(module.permissions || []).includes("agent") ? `<p class="small bad" style="margin:8px 0 0">The agent permission can run your configured coding agent, which can execute commands and read files as you. Grant it only to code you trust.</p>` : ""}
         ${(module.permissions || []).includes("mcp") ? `<p class="small bad" style="margin:8px 0 0">The mcp permission exposes this module's declared tools to connected MCP clients. Read the tool descriptions before granting it; mutating tools are only available in the dev profile.</p>` : ""}
         ${(module.mcp?.tools || []).length ? `<div class="stack-sm small" style="margin-top:10px"><b>Agent tools</b><div class="stack-sm">${(module.mcp.tools || []).map((tool) => `<div class="row wrap"><span class="perm mono">module.${esc(module.id)}.${esc(tool.name)}</span><span>${esc(tool.description)}</span><span class="chip ${tool.mutating ? "warn" : "ok"}">${tool.mutating ? "mutating" : "read-only"}</span></div>`).join("")}</div></div>` : ""}
         ${dependencies.length ? `<div class="stack-sm small" style="margin-top:10px"><b>Dependencies</b><div class="row wrap">${dependencyChips}</div></div>` : ""}
         ${settingChanges(module.config_changes).map(line => `<p class="small muted">Last module change · ${esc(line)}</p>`).join("")}
+        </details>
       </article>
       ${showGenericSettings ? `<article class="card flat"><h2>Settings</h2><form class="form-grid config-form" data-config-form="${esc(module.id)}" style="margin-top:12px">${fields.map((field) => fieldControl(module, field)).join("")}<div class="row wrap"><button class="button" type="submit">Save</button><button class="button ghost" type="button" data-reset-config="${esc(module.id)}">Reset</button><span class="small muted" role="status" data-config-status="${esc(module.id)}"></span></div></form></article>` : ""}
       ${showCustomSettings ? `<article class="card flat settings-ui-card">${settingsFrame(module)}</article>` : ""}
-      <article class="card flat">
-        <div class="row spread"><h2>Module repository</h2><span class="small muted">Git</span></div>
+      <details class="card flat app-settings-details" data-app-details="repository">
+        <summary>Source &amp; developer tools</summary>
         <p class="small muted">Source: ${esc(module.source || "unknown")}${module.git_signer ? `<br>Last Git release: <span class="mono">${esc(module.git_signer)}</span>` : ""}</p>
         <p class="small muted" style="margin:8px 0 10px">${gitLine}</p>
         ${indexManaged ? '<button class="button ghost small-button" data-open-index type="button" style="margin-bottom:10px">View in module index</button>' : ""}
         <div class="row wrap"><button class="button ghost small-button" data-git-update="${esc(module.id)}" ${git.is_repo && String(module.source || "").startsWith("git:") ? "" : "disabled"}>Update from git (developer)</button><button class="button ghost small-button" data-git-checkpoint="${esc(module.id)}">Checkpoint</button></div>
-      </article>
-      ${module.backend === "sidecar" ? `<article class="card flat">
-        <div class="row spread"><h2>Sidecar</h2><span data-sidecar-state class="chip ${sidecarChip}">${esc(sidecarState)}</span></div>
+      </details>
+      ${module.backend === "sidecar" ? `<details class="card flat app-settings-details" data-app-details="troubleshooting">
+        <summary>Troubleshooting</summary>
+        <div class="row spread"><h3>Background program</h3><span data-sidecar-state class="chip ${sidecarChip}">${esc(sidecarState)}</span></div>
         <p class="small muted" style="margin:8px 0 0">${unsupported ? `No compatible backend on ${esc(module.backend_platform || "this platform")}. Other module features remain available.` : sidecar.attempts ? `${sidecar.attempts} failed attempt${sidecar.attempts === 1 ? "" : "s"}${sidecar.next_retry_in_secs ? ` · retry in ${sidecar.next_retry_in_secs}s` : ""}` : "Process is managed by the daemon supervisor."}</p>
         ${sidecar.last_error ? `<p class="small bad" style="margin:8px 0 0">${esc(sidecar.last_error)}</p>` : ""}
         <p class="small muted" style="margin:8px 0 0">Command <span class="mono">${esc((module.backend_command || []).join(" ") || "none")}</span> · ${module.backend_network ? "network opt-in requested" : "network policy pending"}${(module.backend_sandbox_effective ?? module.backend_sandbox) === false ? " · unsandboxed" : " · sandboxed"}</p>
         ${(module.backend_read_paths || []).length ? `<p class="small muted" style="margin:8px 0 0">Host read access: ${module.backend_read_paths.map((path) => `<span class="mono">${esc(path)}</span>`).join(", ")}</p>` : ""}
         <div class="row wrap" style="margin-top:12px"><button class="button ghost small-button" data-sidecar-restart="${esc(module.id)}" ${canRestart ? "" : "disabled"}>Restart sidecar</button><button class="button ghost small-button" data-sidecar-log="${esc(module.id)}">Show log</button></div>
         <pre class="build-log" data-sidecar-log-panel="${esc(module.id)}" hidden style="margin-top:10px"></pre>
-      </article>` : ""}
-      <article class="card flat">
-        <div class="row wrap spread"><h2>Export or uninstall</h2><span class="small muted">${esc(module.name)} · ${esc(machineName(state.node))}</span></div>
+      </details>` : ""}
+      <details class="card flat app-settings-details" data-app-details="recovery">
+        <summary>Data &amp; recovery</summary>
+        <p class="small muted">${esc(module.name)} · ${esc(machineName(state.node))}</p>
         <p class="small muted" style="margin:8px 0 12px">Export saves code only. For a <a href="https://orqella.io/docs/#/guides/maintenance" target="_blank" rel="noopener noreferrer">full backup</a>, run <code>orqella backup create</code> on ${esc(machineName(state.node))}.</p>
         <div class="row wrap"><a class="button ghost" data-export>Export code</a><button class="button danger" data-remove="${esc(module.id)}">Uninstall and keep data</button></div>
-      </article>
+      </details>
     </div>`;
     mountSettingsFrames(panel);
     panel.querySelector("[data-locate-card]")?.addEventListener("click", () => {

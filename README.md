@@ -79,6 +79,10 @@ Reload/close requests the browser's leave confirmation when drafts or app
 settings documents are present. Browsers may suppress that confirmation.
 Session end clears retained Settings content. Drafts are not saved to disk.
 
+Apps keeps preferences and access actions visible. Raw access details, source
+tools, troubleshooting and data recovery expand on demand. Opening
+Troubleshooting does not read logs until **Show log** is selected.
+
 ## Machine tabs
 
 In a participating module such as Terminal, **＋** lets you choose a machine

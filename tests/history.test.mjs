@@ -15,7 +15,7 @@ test("change history stays on the hub and opens review screens without applying 
   await page.setContent(`
     <button data-view="build">Build</button>
     <button id="showModuleHistory">History &amp; recovery</button>
-    <div id="settingsModulePanel"><button data-sidecar-log="demo">Show log</button></div>
+    <div id="settingsModulePanel"><details><summary>Troubleshooting</summary><button data-sidecar-log="demo">Show log</button></details></div>
     <button data-machine-action="local">Check for updates</button>
     <div id="history"></div>`);
   await loadActivity(page);

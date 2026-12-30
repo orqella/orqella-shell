@@ -50,14 +50,17 @@ Target changes ask before discarding drafts, preserve the settings page when
 accepted, and clear old-machine content. Session end clears retained content.
 Reload/close uses the browser's leave guard; drafts stay memory-only.
 
-Still required for M1: smaller app detail sections and final cross-page
-scope/dirty-state acceptance.
+App detail keeps raw access metadata, source tools, troubleshooting and data
+recovery behind named expandable sections. Activity opens the relevant section
+without fetching a log automatically.
+
+Still required for M1: final task-based acceptance review. Physical-device and
+independent-host/runtime gates remain part of the broader program.
 
 Verification for this slice: syntax and whitespace checks passed; the full
-Dashboard suite ran **199 tests with zero skipped**: 198 passed and one search
-fixture needed the new owning containers. After updating that fixture, all
-five search tests passed. Core's progress log records the exact command and
-remaining acceptance gates.
+Dashboard suite passed **200 tests, 0 failed, 0 skipped**, including the isolated
+real-daemon integration and updated search fixture. Core's progress log records
+the exact command and remaining acceptance gates.
 
 ## Completion evidence
 

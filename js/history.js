@@ -83,6 +83,8 @@
         // Take the user to the log control. Only the existing Show log
         // action should request potentially sensitive sidecar output.
         target = document.querySelector("#settingsModulePanel [data-sidecar-log]") || target;
+        const details = target?.closest("details");
+        if (details) details.open = true;
       }
       target?.focus();
       target?.scrollIntoView({ block: "center" });
