@@ -80,6 +80,10 @@ passed. The new browser cases cover uncertain revocation, receipt-only requests,
 text-only labels, unknown support and changed-hub reads. Enrollment and standalone
 connection-owner integration remain in progress.
 
+Packaged follow-up: all 33 browser conformance scenarios passed against the
+exact candidate, including the four shared-Connect checks. The saved Connect
+attestation now matches this runtime tree.
+
 ### Build device-local recovery
 
 Build uses the packaged Kit's trusted-host checkpoint manager, backed by the
