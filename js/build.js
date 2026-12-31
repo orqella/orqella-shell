@@ -53,8 +53,8 @@
       }));
       const manager = await checkpoints;
       model.checkpoint = await manager.open(model.key, { schema: "build.workspace", version: 1,
-        restore(saved) {
-          if (model.retired) return false;
+        restore(saved, { explicit }) {
+          if (model.retired || (explicit && model.busy)) return false;
           if (!saved) return true;
           if (!Array.isArray(saved.drafts) || !Array.isArray(saved.retained) ||
               !(saved.target === null || typeof saved.target === "string") ||
@@ -65,7 +65,8 @@
               p && typeof p.text === "string" && typeof p.layout === "string" && typeof p.review === "boolean");
           if (![...saved.drafts, ...saved.retained].every(validDraft) ||
               new Set(saved.drafts.map(([key]) => key)).size !== saved.drafts.length) return false;
-          const drafts = new Map(), retained = [...saved.retained];
+          const drafts = explicit ? new Map(model.drafts) : new Map();
+          const retained = [...(explicit ? model.retained : []), ...saved.retained];
           for (const row of saved.drafts) {
             let identity;
             try { identity = JSON.parse(row[0]); } catch { return false; }
@@ -75,11 +76,19 @@
             // Repair requires a fresh workshop snapshot. Keep its text selectable
             // rather than rebuilding a job object or automatically issuing a fix.
             if (repair || (target && (!module || installation !== (module.recovery_id || module.instance_id)))) retained.push(row);
-            else drafts.set(row[0], row[1]);
+            else {
+              const existing = drafts.get(row[0]);
+              if (existing && (existing.text || existing.pending?.length) &&
+                  JSON.stringify(existing) !== JSON.stringify(row[1])) retained.push([row[0], existing]);
+              drafts.set(row[0], row[1]);
+            }
           }
           model.drafts = drafts;
           model.retained = retained;
-          if (!model.requestedTarget && [...drafts.keys()].some(key => JSON.parse(key)[1] === saved.target)) model.target = saved.target;
+          if ((explicit || !model.requestedTarget) && [...drafts.keys()].some(key => JSON.parse(key)[1] === saved.target)) {
+            model.target = saved.target;
+            if (explicit) { model.repair = null; model.requestedTarget = null; }
+          }
           model.selected = saved.selected;
           return true;
         },
@@ -90,6 +99,48 @@
       if (current(view) && view.model === model) {
         compose(view);
         if (view.jobsLoaded) renderJobs(view);
+      }
+    }
+  }
+
+  async function listSaved(v) {
+    if (v.model.loading || v.model.busy || !v.model.checkpoint) return;
+    const list = $("buildSavedList");
+    try {
+      const copies = await v.model.checkpoint.saved();
+      if (!current(v)) return;
+      v.savedCopies = copies;
+      list.replaceChildren();
+      for (const [index, copy] of copies.entries()) {
+        const button = document.createElement("button");
+        button.type = "button"; button.className = "button ghost small-button";
+        button.dataset.saved = String(index);
+        button.textContent = `Restore copy · ${new Date(copy.updated).toLocaleString()}`;
+        list.append(button);
+      }
+      if (!copies.length) list.textContent = "No other saved work for this computer.";
+      list.hidden = false;
+    } catch (error) {
+      v.model.recoveryError = error.message;
+      if (current(v)) recoveryStatus(v);
+    }
+  }
+  async function restoreSaved(v, index) {
+    const copy = v.savedCopies?.[index];
+    if (!copy || v.model.loading || v.model.busy || !v.model.checkpoint) return;
+    v.model.loading = true;
+    controls(v);
+    try {
+      await v.model.checkpoint.restore(copy.id);
+      await save(v.model);
+      if (current(v)) $("buildFeedback").textContent = "Saved work restored. Conflicting drafts are kept under Retained copies.";
+    } catch (error) { v.model.recoveryError = error.message; }
+    finally {
+      v.model.loading = false;
+      if (current(v)) {
+        compose(v);
+        if (v.jobsLoaded) renderJobs(v);
+        $("buildSavedList").hidden = true;
       }
     }
   }
@@ -230,6 +281,8 @@
               <textarea id="buildRetainedText" class="field" rows="6" readonly aria-label="Retained Build drafts"></textarea>
               <button id="discardBuildCopies" class="button ghost" type="button">Discard retained copies</button>
             </details>
+            <button id="findSavedBuildDrafts" class="button ghost small-button" type="button">Saved work from other windows</button>
+            <div id="buildSavedList" class="row wrap" aria-live="polite" hidden></div>
             <div class="row wrap" id="buildExamples">${examples.map(([label], i) =>
               `<button class="button ghost small-button" data-example="${i}">${label}</button>`).join("")}</div>
             <div class="row wrap spread build-controls">
@@ -276,6 +329,11 @@
       v.model.retained = [];
       for (const d of v.model.drafts.values()) d.pending = [];
       controls(v); void save(v.model);
+    };
+    $("findSavedBuildDrafts").onclick = () => listSaved(v);
+    $("buildSavedList").onclick = event => {
+      const button = event.target.closest("[data-saved]");
+      if (button) void restoreSaved(v, Number(button.dataset.saved));
     };
     $("copyDraft").onclick = async () => {
       const input = $("buildPrompt");
@@ -440,6 +498,7 @@
     for (const id of ["buildNew", "buildEdit", "buildChange", "discardBuildDraft", "discardBuildCopies"]) {
       $(id).disabled = v.model.loading;
     }
+    $("findSavedBuildDrafts").disabled = v.model.loading || busy || !v.model.checkpoint;
     $("buildFollowLabel").hidden = v.options?.viewer === false;
     const policy = d.review ? "Review the proposed files before installing." : target === null
       ? "Valid modules install automatically." : "Valid edits replace installed code only if the original is unchanged.";

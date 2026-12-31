@@ -81,8 +81,11 @@ expiry closes the manager while retaining its saved copy.
 
 The Kit runtime and lock were updated together from the checksum-verified,
 locally built development archive. It is not a signed release artifact.
-Fully closed-window recovery selection and physical-device acceptance remain
-open; this slice does not complete a milestone.
+The **Saved work from other windows** picker verifies the current owner and
+machine before listing copies. Restoring one merges its work with this window;
+conflicting drafts remain selectable under Retained copies. A closed source
+is retired only after a complete save succeeds; an active source stays
+independently writable. Physical-device acceptance remains open.
 
 Verification: syntax and whitespace checks passed; the full Dashboard suite
 passed **201 tests, 0 failed, 0 skipped**. A separate real-daemon journey
@@ -90,6 +93,12 @@ passed across hub stop/restart and fresh local proof, restoring an uncertain
 build request without a second submission or any actual agent invocation.
 The DOM recovery journey also covers repeated reloads, separate new/edit
 drafts, replacement-installation copies and explicit owner clearing.
+
+Closed-window follow-up: the expanded real-daemon journey passed recovery into
+a fresh window with a conflicting draft, retaining both requests and making
+no additional submission. The full 201-test suite and syntax checks passed
+again after this change. The restart fixture now waits for confirmed local
+authentication before closing its temporary unlock document.
 
 Use the full plan's settings, launch and independent-view acceptance journeys.
 Record exact Core/Kit/client pins and distinguish simulated presentation checks

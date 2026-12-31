@@ -19,7 +19,7 @@ test("Build recovers private work across a real hub restart without invoking an 
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
   let starts = 0;
-  await page.route("**/nodes/local/build/workshop", route => {
+  await context.route("**/nodes/local/build/workshop", route => {
     if (route.request().method() !== "POST") return route.continue();
     starts++;
     return route.abort();
@@ -36,14 +36,32 @@ test("Build recovers private work across a real hub restart without invoking an 
   // its history/view identity. Production scoped renewal is a separate gate.
   const unlock = await context.newPage();
   await hub.unlock(unlock, "/__orqella/recovery");
+  await unlock.waitForFunction(async () =>
+    (await (await fetch("/__orqella/session", { cache: "no-store" })).json()).privileged === true);
   await unlock.close();
   await page.reload();
-  await page.locator('[data-view="build"]').click();
+  try { await page.locator('[data-view="build"]').click(); }
+  catch (error) { throw new Error(`${error.message}\n${JSON.stringify(errors)}\n${await page.locator("body").innerText()}`); }
   await page.locator("#buildPrompt:enabled").waitFor();
   assert.equal(await page.inputValue("#buildPrompt"), "Private build instructions");
   assert.equal(await page.locator("#buildUncertain").isVisible(), true);
   assert.equal(starts, 1);
   const jobs = await (await page.request.get(hub.origin + "/api/v1/nodes/local/build")).json();
   assert.deepEqual(jobs, []);
+  await page.close();
+  const fresh = await context.newPage();
+  fresh.setDefaultTimeout(12000);
+  fresh.on("pageerror", error => errors.push(error.message));
+  await fresh.goto(hub.origin + "/");
+  await fresh.locator('[data-view="build"]').click();
+  await fresh.locator("#buildPrompt:enabled").fill("A new conflicting draft");
+  await fresh.locator("#findSavedBuildDrafts:enabled").click();
+  await fresh.getByRole("button", { name: /^Restore copy/ }).first().click();
+  await fresh.locator("#buildFeedback", { hasText: "Saved work restored" }).waitFor();
+  assert.equal(await fresh.inputValue("#buildPrompt"), "Private build instructions");
+  assert.equal(await fresh.locator("#buildUncertain").isVisible(), true);
+  await fresh.locator("#buildRetained summary").click();
+  assert.match(await fresh.inputValue("#buildRetainedText"), /A new conflicting draft/);
+  assert.equal(starts, 1);
   assert.deepEqual(errors, []);
 });

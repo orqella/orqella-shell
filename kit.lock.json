@@ -1,6 +1,6 @@
 {
   "version": "0.1.11",
-  "archive_sha256": "5fd77e3e6d36e6a84612dba09c604898ab711477fd8e83f22e2d3eef836d6f76",
+  "archive_sha256": "c3d124ef645e1c9b5eb17439fde77a665608e0c2a7695cd68e1cbb1fef0de849",
   "files": {
     "js/kit.js": "7ff4f42ed283c635db245b7bf46f934a693b91b040489f46c0b18346e0ee7264",
     "js/surfaces.js": "a9d873b743d95c77725744c9bf099355797b99a6f96f0250d93b3b8bfd8dacce",
@@ -11,7 +11,7 @@
     "js/workspace.js": "f876da936e878bf30a24392477c162700bf3dec9afd2bf592e829100a5ee1ce8",
     "js/admin.js": "00f3e6d3f3df4f364ca02df8cb03ef6dfd4583c0a786c7bfc365cae0796fddfc",
     "js/destinations.js": "a850703f59e2f9970ac87e389a53cfa87de50192896278ac9dcd002cf8558682",
-    "js/checkpoints.js": "3512364bf11c2e3f8a583edb8af54da9217de4caaadd5e22ac0156585899d153",
+    "js/checkpoints.js": "a1d98ea9e4706d2d6d1237bc307b9ec7c269b2ebba5c76e0ac1fad748bcd9306",
     "js/recovery-store.js": "ade5797ec437521e88d497ae19bb2ef6320218fcca251687c6d279fe2c5ad903"
   }
 }
