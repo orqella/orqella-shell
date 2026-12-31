@@ -21,6 +21,7 @@
     { "check": "#buildReview" }, { "click": "#startBuild" }],
   "buildReview": [{ "button": "Review changes" }],
   "buildApply": [{ "button": "Install module" }],
-  "fleet": [{ "click": "[data-view=settings]" }, { "click": "[data-settings-tab=fleet]" },
+  "fleet": [{ "click": "[data-view=settings]" }, { "click": "[data-settings-tab=updates]" },
+    { "click": "#updatesFleet" },
     { "click": ".fleet-table [data-fleet-row-update=widget]" }]
 }
