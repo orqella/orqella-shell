@@ -190,9 +190,10 @@ Orqella update public key, then compare the exact versioned filename and
 archive SHA-256 [before extraction](https://github.com/orqella/orqella/blob/main/shell-kit/README.md#verify-a-release).
 Copy `kit.js`,
 `surfaces.js`, `origins.js`, `broker.js`, `recording.js`, `apps.js`,
-`workspace.js` and `admin.js` into `js/`, then update the lock version, archive SHA-256 and file digests. Packaging checks
-the pin offline. The application signals `orqella:shell-ready` once it has
-rendered navigation.
+`workspace.js`, `admin.js`, `destinations.js`, `checkpoints.js` and
+`recovery-store.js` into `js/`, then update the lock version, archive SHA-256
+and file digests. Packaging checks the pin offline. The application signals
+`orqella:shell-ready` once it has rendered navigation.
 
 ## What lives here
 

@@ -15,7 +15,7 @@ daemon and served from the daemon's origin.
   required (owner decision D002 in Core's program tracker). Version changed
   public contracts explicitly and coordinate Core/Kit/client consumers.
   Missing feature discovery is unknown support, never authorization.
-- Update vendored `js/{kit,surfaces,origins,broker,recording,apps,workspace,admin}.js` and `kit.lock.json` together from a verified
+- Update vendored `js/{kit,surfaces,origins,broker,recording,apps,workspace,admin,destinations,checkpoints,recovery-store}.js` and `kit.lock.json` together from a verified
   Shell Kit distribution. Make runtime changes in the core kit source.
 - Run `node --check app.js && for f in js/*.js; do node --check "$f"; done`
   and `node --test tests/*.test.mjs` before committing.

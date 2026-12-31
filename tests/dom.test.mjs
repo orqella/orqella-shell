@@ -69,6 +69,11 @@ function staticServer() {
       res.end(JSON.stringify({ privileged: true }));
       return;
     }
+    if (path === "/__surface/") {
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end("<!doctype html><title>Surface Host recovery fixture</title>");
+      return;
+    }
     let file;
     if (path === "/" || path === "/index.html") file = join(ROOT, "index.html");
     else if (path.startsWith("/assets/")) file = join(ROOT, path.slice("/assets/".length));
@@ -3804,6 +3809,233 @@ test("Build restores device-local drafts across renderer reload and never repeat
     assert.equal(await page.inputValue("#buildPrompt"), "");
     assert.deepEqual(errors, []);
   }, { modules: [module], viewRecovery: true, dashboardHome: false });
+});
+
+
+async function surfacePage(page) {
+  const surface = await page.context().newPage();
+  await surface.goto(new URL("/__surface/", page.url()).href);
+  return surface;
+}
+
+const surfaceScope = {
+  version: 1,
+  installation: "22222222-2222-4222-8222-222222222222",
+  approval: "33333333-3333-4333-8333-333333333333",
+  generation: "44444444-4444-4444-8444-444444444444",
+  device: "55555555-5555-4555-8555-555555555555",
+  destination: { kind: "module", id: "notes" },
+};
+const surfaceRow = {
+  id: "surface-v3-row", root: "66666666-6666-4666-8666-666666666666",
+  slot: "notes", destination: "module:notes", machine: "desk", module: "notes",
+  owner: "b".repeat(64), binding: "surface-binding", purgeScope: surfaceScope,
+  schema: "fixture", version: 1, state: { text: "Surface v3 draft" },
+  dirty: true, updated: 20,
+};
+
+async function surfaceList(surface) {
+  return surface.evaluate(async () => {
+    const { openRecoveryStore } = await import("/assets/js/recovery-store.js");
+    const store = openRecoveryStore();
+    try {
+      return (await store.list()).map(row => ({
+        id: row.id, schema: row.schema, text: row.state?.text ?? null,
+        drafts: row.state?.drafts ?? null, scope: row.purgeScope?.destination?.id ?? null,
+      }));
+    } finally { await store.close(); }
+  });
+}
+
+test("v2 Build draft survives SurfaceHost v3 upgrade and restores in rendered Build recovery", { skip: domSkip }, async () => {
+  const module = { ...demoPage, recovery_id: "b".repeat(64) };
+  await withPage(async (page, errors) => {
+    const owner = "a".repeat(64), machine = "fixture";
+    const root = "11111111-1111-4111-8111-111111111111";
+    const slotKey = JSON.stringify([machine, "local", machine]);
+    const binding = JSON.stringify(["build", owner, machine]);
+    const legacyId = `${root}:build:${slotKey}`;
+    const seed = await page.evaluate(async ({ root, legacyId, owner, machine, slotKey, binding }) => {
+      const request = indexedDB.open("orqella-view-recovery-v1", 2);
+      request.onupgradeneeded = () => {
+        request.result.createObjectStore("views", { keyPath: "id" });
+        request.result.createObjectStore("epochs", { keyPath: "id" });
+      };
+      const db = await new Promise((resolve, reject) => {
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      try {
+        await new Promise((resolve, reject) => {
+          const tx = db.transaction(["views", "epochs"], "readwrite");
+          tx.objectStore("views").put({
+            id: legacyId, root, slot: slotKey, destination: "build", machine,
+            module: "build", owner, binding, schema: "build.workspace", version: 1,
+            state: {
+              target: null, selected: null, retained: [],
+              drafts: [[JSON.stringify([null, null, null]), {
+                text: "Legacy v2 Build draft", layout: "", review: true, pending: [],
+              }]],
+            },
+            dirty: true, updated: 11, bytes: 240,
+          });
+          tx.objectStore("epochs").put({ id: JSON.stringify([owner, null]), value: "legacy-owner-epoch" });
+          tx.objectStore("epochs").put({ id: JSON.stringify([owner, binding]), value: "legacy-binding-epoch" });
+          tx.oncomplete = resolve;
+          tx.onabort = tx.onerror = () => reject(tx.error);
+        });
+        return { version: db.version };
+      } finally { db.close(); }
+    }, { root, legacyId, owner, machine, slotKey, binding });
+    assert.equal(seed.version, 2);
+
+    const surface = await surfacePage(page);
+    try {
+      const upgraded = await surface.evaluate(async ({ surfaceScope, surfaceRow, legacyId }) => {
+        const { openRecoveryStore } = await import("/assets/js/recovery-store.js");
+        const store = openRecoveryStore();
+        try {
+          const before = (await store.list()).map(row => row.id);
+          // Exercise the authoritative v3 APIs, not a version-string check.
+          const status = await store.purgeStatus(surfaceScope);
+          const epoch = await store.epoch(surfaceRow.owner, surfaceRow.binding, surfaceScope);
+          await store.put(surfaceRow, undefined, epoch);
+          const rows = await store.list();
+          return {
+            before, status, epoch,
+            ids: rows.map(row => row.id).sort(),
+            legacyScope: rows.find(row => row.id === legacyId)?.purgeScope ?? null,
+            surfaceScope: rows.find(row => row.id === surfaceRow.id)?.purgeScope ?? null,
+          };
+        } finally { await store.close(); }
+      }, { surfaceScope, surfaceRow, legacyId });
+      assert.deepEqual(upgraded.before, [legacyId]);
+      assert.equal(upgraded.status, "none");
+      assert.match(upgraded.epoch, /orqella-view-recovery-epoch-v2/);
+      assert.deepEqual(upgraded.ids, [legacyId, surfaceRow.id].sort());
+      assert.equal(upgraded.legacyScope, null);
+      assert.deepEqual(upgraded.surfaceScope, surfaceScope);
+    } finally { await surface.close(); }
+
+    await page.evaluate(root => history.replaceState({
+      ...history.state, "orqellaCheckpoint:build": [root],
+    }, ""), root);
+    await page.click("[data-view='build']");
+    await page.waitForSelector("#buildPrompt:enabled", { timeout: 5000 });
+    assert.equal(await page.inputValue("#buildPrompt"), "Legacy v2 Build draft");
+    assert.equal(await page.locator("#buildRecovery").innerText(), "Device-local draft recovery enabled.");
+
+    await page.fill("#buildPrompt", "Migrated v3 Build draft");
+    await page.waitForFunction(async ({ legacyId, surfaceId }) => {
+      const { openRecoveryStore } = await import("/assets/js/recovery-store.js");
+      const store = openRecoveryStore();
+      try {
+        const rows = await store.list();
+        return rows.some(row => row.schema === "build.workspace"
+            && row.state?.drafts?.some(([, draft]) => draft.text === "Migrated v3 Build draft")
+            && row.root !== "11111111-1111-4111-8111-111111111111")
+          && rows.some(row => row.id === surfaceId)
+          && !rows.some(row => row.id === legacyId);
+      } finally { await store.close(); }
+    }, { legacyId, surfaceId: surfaceRow.id });
+
+    const after = await page.evaluate(async () => {
+      const { openRecoveryStore } = await import("/assets/js/recovery-store.js");
+      const store = openRecoveryStore();
+      try {
+        const rows = await store.list();
+        return {
+          build: rows.filter(row => row.schema === "build.workspace").map(row => ({
+            root: row.root, text: row.state.drafts[0][1].text,
+            hasPurgeScope: Object.hasOwn(row, "purgeScope"), bytes: typeof row.bytes,
+          })),
+          surface: rows.find(row => row.id === "surface-v3-row")?.state?.text,
+        };
+      } finally { await store.close(); }
+    });
+    assert.equal(after.build.length, 1);
+    assert.equal(after.build[0].text, "Migrated v3 Build draft");
+    assert.equal(after.build[0].hasPurgeScope, false);
+    assert.equal(after.build[0].bytes, "number");
+    assert.equal(after.surface, "Surface v3 draft");
+
+    // Settings/native disconnect caller uses clearCheckpoints on the same store.
+    const cleared = await page.evaluate(async () => {
+      const { openRecoveryStore } = await import("/assets/js/recovery-store.js");
+      await OrqellaBuild.clearSaved();
+      const store = openRecoveryStore();
+      try {
+        const rows = await store.list();
+        return { ids: rows.map(row => row.id).sort() };
+      } finally { await store.close(); }
+    });
+    assert.deepEqual(cleared.ids, [surfaceRow.id]);
+    assert.deepEqual(errors, []);
+  }, { modules: [module], viewRecovery: true, dashboardHome: false });
+});
+
+test("Dashboard and independent SurfaceHost preserve drafts in either open order", { skip: domSkip }, async () => {
+  const buildDraft = text => page => page.waitForFunction(async expected => {
+    const { openRecoveryStore } = await import("/assets/js/recovery-store.js");
+    const store = openRecoveryStore();
+    try {
+      return (await store.list()).some(row => row.schema === "build.workspace"
+        && row.state?.drafts?.some(([, draft]) => draft.text === expected));
+    } finally { await store.close(); }
+  }, text);
+
+  for (const order of ["dashboard-first", "surface-first"]) {
+    await withPage(async (page, errors) => {
+      const writeSurface = async () => {
+        const surface = await surfacePage(page);
+        try {
+          return await surface.evaluate(async ({ surfaceScope, surfaceRow }) => {
+            const { openRecoveryStore } = await import("/assets/js/recovery-store.js");
+            const store = openRecoveryStore();
+            try {
+              const before = (await store.list()).map(row => row.id).sort();
+              const epoch = await store.epoch(surfaceRow.owner, surfaceRow.binding, surfaceScope);
+              await store.put(surfaceRow, undefined, epoch);
+              const after = (await store.list()).map(row => row.id).sort();
+              return { before, after };
+            } finally { await store.close(); }
+          }, { surfaceScope, surfaceRow });
+        } finally { await surface.close(); }
+      };
+      if (order === "surface-first") {
+        const result = await writeSurface();
+        assert.deepEqual(result.before, []);
+        assert.deepEqual(result.after, [surfaceRow.id]);
+      }
+      await page.click("[data-view='build']");
+      await page.waitForSelector("#buildPrompt:enabled", { timeout: 5000 });
+      const firstText = order === "dashboard-first" ? "Dashboard first draft" : "Dashboard after surface";
+      await page.fill("#buildPrompt", firstText);
+      await buildDraft(firstText)(page);
+      if (order === "dashboard-first") {
+        const result = await writeSurface();
+        assert.equal(result.before.length, 1);
+        assert.deepEqual(result.after, [result.before[0], surfaceRow.id].sort());
+      }
+      await page.reload();
+      await page.click("[data-view='build']");
+      await page.waitForSelector("#buildPrompt:enabled", { timeout: 5000 });
+      assert.equal(await page.inputValue("#buildPrompt"), firstText);
+      assert.equal(await page.locator("#buildRecovery").innerText(), "Device-local draft recovery enabled.");
+
+      await page.fill("#buildPrompt", `${firstText} edited`);
+      await buildDraft(`${firstText} edited`)(page);
+      const surface = await surfacePage(page);
+      try {
+        const rows = await surfaceList(surface);
+        assert.equal(rows.find(row => row.id === surfaceRow.id)?.text, "Surface v3 draft");
+        assert.equal(rows.find(row => row.schema === "build.workspace")?.text ?? null, null);
+        assert.ok(rows.some(row => row.schema === "build.workspace"
+          && row.drafts?.[0]?.[1]?.text === `${firstText} edited`));
+      } finally { await surface.close(); }
+      assert.deepEqual(errors, []);
+    }, { viewRecovery: true, dashboardHome: false });
+  }
 });
 
 test("Build keeps review explicit, renders untrusted source as text and refreshes the installed result", { skip: domSkip }, async () => {

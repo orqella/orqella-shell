@@ -138,6 +138,41 @@ Use the full plan's settings, launch and independent-view acceptance journeys.
 Record exact Core/Kit/client pins and distinguish simulated presentation checks
 from real transport/authentication and physical-device evidence.
 
+### Same-origin recovery store v2→v3 alignment
+
+Core `e7d4f0d` updates the Shell Kit checkpoint store to IndexedDB schema v3.
+The Dashboard's previously vendored v2 `recovery-store.js` could not open an
+origin database after a Surface Host v3 page upgraded it (`VersionError`). The
+vendored runtime was aligned from the exact locally built Core Kit archive for
+`e7d4f0d` (version `0.1.11`, archive SHA-256
+`e68af23e54b680ba526770c9de55d436b99a8afa9275c344faf73fe86dc4a14d`): all
+vendored files listed by `kit.lock.json` — including `checkpoints.js` and
+`recovery-store.js` — were replaced together and the lock file digests and
+archive hash updated together. `scripts/verify-kit.sh` is unchanged and still
+requires the signed public release; this local milestone candidate is verified
+through the Core archive, package checks and candidate gates, not claimed as a
+published or signed Kit release.
+
+Browser regressions exercise the actual vendored store and rendered Build
+recovery, not a version string:
+
+- A Build-compatible draft is persisted in a v2 IndexedDB, an independent
+  same-origin Surface Host document opens the authoritative v3 store (using its
+  scoped epoch/purge APIs), and Dashboard Build restores the legacy draft,
+  renders it, saves it into the v3 schema and retires the legacy row without
+  losing the Surface Host row. The Settings/native-disconnect `clearSaved`
+  caller also clears only the verified owner after migration.
+- Opening Dashboard first or an independent Surface Host first preserves each
+  consumer's existing draft across later opens, saves and reloads.
+
+Verification: Dashboard syntax checks passed; the full Dashboard suite passed
+**238 tests, 0 failed, 0 skipped**, including the new migration/order
+regressions and the isolated real-daemon test. A fresh genuine Connect
+attestation was generated for tree
+`e7566ede9b55b9f03bdfeffb32e4293288bcc8ec11719bea1b69168679b2bfc5`.
+Candidate/release verification and the signed public Kit release remain
+separate gates.
+
 ## Preparation checks
 
 Dashboard syntax checks passed. Existing tests: 49 passed, 142 skipped because
