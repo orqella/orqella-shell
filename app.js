@@ -237,7 +237,10 @@
 
   function nativeDisconnect() {
     const adapter = window.OrqellaClient;
-    return adapter?.disconnect ? () => adapter.disconnect() : null;
+    return adapter?.disconnect ? async () => {
+      await window.OrqellaBuild?.clearSaved?.();
+      return adapter.disconnect();
+    } : null;
   }
 
   // Native shells that opt in expose a `keepScreenOn` getter and a

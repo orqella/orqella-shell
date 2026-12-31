@@ -19,6 +19,6 @@ archive="orqella-shell-kit-$version.tar.gz"
 mkdir "$destination"
 tar -xzf "$downloads/$archive" -C "$destination" --no-same-owner
 test "$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1])).version' "$destination/package.json")" = "$version"
-for file in kit surfaces origins broker recording apps workspace admin; do
+for file in kit surfaces origins broker recording apps workspace admin destinations checkpoints recovery-store; do
   cmp "js/$file.js" "$destination/$file.js"
 done

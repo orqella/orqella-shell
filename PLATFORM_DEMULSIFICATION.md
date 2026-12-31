@@ -48,7 +48,8 @@ Settings now has a stationary owning root alongside the other control-center
 views. Home, Build and module navigation preserve its forms and iframe documents.
 Target changes ask before discarding drafts, preserve the settings page when
 accepted, and clear old-machine content. Session end clears retained content.
-Reload/close uses the browser's leave guard; drafts stay memory-only.
+Reload/close uses the browser's leave guard. Settings drafts stay memory-only;
+Build's device-local checkpoint adoption is described below.
 
 App detail keeps raw access metadata, source tools, troubleshooting and data
 recovery behind named expandable sections. Activity opens the relevant section
@@ -63,6 +64,32 @@ real-daemon integration and updated search fixture. Core's progress log records
 the exact command and remaining acceptance gates.
 
 ## Completion evidence
+
+### Build device-local recovery
+
+Build uses the packaged Kit's trusted-host checkpoint manager, backed by the
+same bounded transactional store as Surface Host. New/edit drafts, layout/review
+choices, selected job and uncertain submissions stay on this device. Restoration
+verifies principal and exact machine; matching module recovery identities survive
+daemon restart. Repair and changed-installation drafts remain selectable copies
+instead of recreating workshop objects or submitting against a replacement.
+
+Uncertain delivery is saved before dispatch, and restoration never starts a
+job. Explicit discard changes only the selected view's snapshot. Native
+disconnect clears owner checkpoints before ending the connection; ordinary
+expiry closes the manager while retaining its saved copy.
+
+The Kit runtime and lock were updated together from the checksum-verified,
+locally built development archive. It is not a signed release artifact.
+Fully closed-window recovery selection and physical-device acceptance remain
+open; this slice does not complete a milestone.
+
+Verification: syntax and whitespace checks passed; the full Dashboard suite
+passed **201 tests, 0 failed, 0 skipped**. A separate real-daemon journey
+passed across hub stop/restart and fresh local proof, restoring an uncertain
+build request without a second submission or any actual agent invocation.
+The DOM recovery journey also covers repeated reloads, separate new/edit
+drafts, replacement-installation copies and explicit owner clearing.
 
 Use the full plan's settings, launch and independent-view acceptance journeys.
 Record exact Core/Kit/client pins and distinguish simulated presentation checks

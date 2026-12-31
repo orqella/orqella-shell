@@ -256,6 +256,7 @@ async function withPage(fn, {
   nodes = null,
   visualViewport = false,
   viewport = null,
+  viewRecovery = false,
 } = {}) {
   const server = staticServer();
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -352,6 +353,7 @@ async function withPage(fn, {
     const path = url.pathname;
     if (path === "/api/v1/info") {
       const data = info(origin);
+      if (viewRecovery) data.platform.features.push("modules.recovery.v1");
       if (manualServe) data.config.tailnet = { enabled: true, auto_serve: false };
       if (themeCatalog.includes(generatedTheme)) {
         data.config.theme = generatedTheme.id;
@@ -397,6 +399,7 @@ async function withPage(fn, {
       return route.fulfill({ json: { pins: pinsStore, patch: true, revision: pinRevision, conflicts } });
     }
     if (path === "/api/v1/modules") return route.fulfill({ json: modules });
+    if (path === "/api/v1/views/recovery") return route.fulfill({ json: { owner: "a".repeat(64) } });
     if (path === "/api/v1/nodes") return route.fulfill({ json: nodeList });
     if (path.endsWith("/probe")) return route.fulfill({ json: nodeList });
     if (path.endsWith("/wake")) return; // Stalled until the user cancels or the test supplies a receipt.
@@ -2185,6 +2188,73 @@ test("Build keeps drafts separate through target changes, refresh and Edit with 
     assert.match(await page.innerText("#buildTarget"), /Demo page/);
     assert.deepEqual(errors, []);
   }, { modules: [demoModule, demoPage] });
+});
+
+test("Build restores device-local drafts across renderer reload and never repeats an uncertain start", { skip: domSkip }, async () => {
+  const module = { ...demoPage, recovery_id: "b".repeat(64) };
+  await withPage(async (page, errors) => {
+    page.on("dialog", dialog => dialog.accept());
+    let starts = 0;
+    await page.route("**/nodes/local/build", route => route.fulfill({ json: [] }));
+    await page.route("**/nodes/local/build/workshop", route => {
+      if (route.request().method() === "GET") return route.fulfill({
+        json: { protocol: 1, available: true, configured: true, agent: "codex", viewer: false },
+      });
+      starts++;
+      return route.abort();
+    });
+    const saved = (text, pending = false) => page.waitForFunction(async ({ text, pending }) => {
+      const { openRecoveryStore } = await import("/assets/js/recovery-store.js");
+      const store = openRecoveryStore();
+      try {
+        return (await store.list()).some(row => row.schema === "build.workspace" &&
+          row.state.drafts.some(([, d]) => d.text === text && (!pending || d.pending.length)));
+      } finally { await store.close(); }
+    }, { text, pending });
+    await page.click("[data-view='build']");
+    try { await page.waitForSelector("#buildPrompt:enabled", { timeout: 5000 }); }
+    catch (error) { throw new Error(`${error.message}\n${JSON.stringify(errors)}\n${await page.locator("#corePage").innerText()}`); }
+    await page.fill("#buildPrompt", "New app draft");
+    await saved("New app draft");
+    await page.click("#buildEdit");
+    await page.locator("[data-edit-module='demo-page']").click();
+    await page.fill("#buildPrompt", "Edit on original installation");
+    await saved("Edit on original installation");
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await page.reload();
+      await page.click("[data-view='build']");
+      await page.waitForSelector("#buildPrompt:enabled");
+      assert.equal(await page.inputValue("#buildPrompt"), "Edit on original installation");
+    }
+    await page.click("#buildNew");
+    assert.equal(await page.inputValue("#buildPrompt"), "New app draft");
+    await page.locator("#startBuild:enabled").click();
+    await page.locator("#buildFeedback", { hasText: "Could not confirm start" }).waitFor();
+    await saved("New app draft", true);
+    assert.equal(starts, 1);
+    await page.reload();
+    await page.click("[data-view='build']");
+    await page.waitForSelector("#buildPrompt:enabled");
+    assert.equal(await page.inputValue("#buildPrompt"), "New app draft");
+    assert.equal(await page.locator("#buildUncertain").isVisible(), true);
+    assert.equal(starts, 1);
+    module.recovery_id = "c".repeat(64);
+    await page.reload();
+    await page.click("[data-view='build']");
+    await page.waitForSelector("#buildPrompt:enabled");
+    await page.locator("#buildRetained summary").click();
+    assert.match(await page.inputValue("#buildRetainedText"), /Edit on original installation/);
+    await page.click("#buildEdit");
+    await page.locator("[data-edit-module='demo-page']").click();
+    assert.equal(await page.inputValue("#buildPrompt"), "");
+    await page.evaluate(() => OrqellaBuild.clearSaved());
+    await page.evaluate(() => OrqellaBuild.endSession());
+    await page.reload();
+    await page.click("[data-view='build']");
+    await page.waitForSelector("#buildPrompt:enabled");
+    assert.equal(await page.inputValue("#buildPrompt"), "");
+    assert.deepEqual(errors, []);
+  }, { modules: [module], viewRecovery: true, dashboardHome: false });
 });
 
 test("Build keeps review explicit, renders untrusted source as text and refreshes the installed result", { skip: domSkip }, async () => {
