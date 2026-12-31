@@ -145,13 +145,21 @@ The Dashboard's previously vendored v2 `recovery-store.js` could not open an
 origin database after a Surface Host v3 page upgraded it (`VersionError`). The
 vendored runtime was aligned from the exact locally built Core Kit archive for
 `e7d4f0d` (version `0.1.11`, archive SHA-256
-`e68af23e54b680ba526770c9de55d436b99a8afa9275c344faf73fe86dc4a14d`): all
+`a8d1d5154bad43d4cde2d2a45d4a735a3fa7d2e72c721fef874a2bb3545f455d`): all
 vendored files listed by `kit.lock.json` — including `checkpoints.js` and
 `recovery-store.js` — were replaced together and the lock file digests and
 archive hash updated together. `scripts/verify-kit.sh` is unchanged and still
 requires the signed public release; this local milestone candidate is verified
 through the Core archive, package checks and candidate gates, not claimed as a
 published or signed Kit release.
+
+Packaging correction: Core `5c96051` excludes generated Python caches and known
+build junk during Shell Kit staging and adds a deterministic archive regression
+test comparing clean and artifact-injected source copies. The clean reproducible
+archive is `a8d1d5154bad43d4cde2d2a45d4a735a3fa7d2e72c721fef874a2bb3545f455d`
+(uncompressed `202e8987d109351c5dd97972938fc798a25cbd484e34137fdc9e0d7f67d13e32`);
+this replaces the earlier locally contaminated `e68af23e...` archive hash
+without changing any vendored runtime byte or the live Connect tree.
 
 Browser regressions exercise the actual vendored store and rendered Build
 recovery, not a version string:
