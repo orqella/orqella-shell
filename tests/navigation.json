@@ -1,5 +1,6 @@
 {
-  "recovery": [{ "click": "[data-view=settings]" }, { "click": "a[href*='/__orqella/recovery']:visible" }],
+  "recovery": [{ "click": "[data-view=settings]" }, { "click": "[data-settings-tab=advanced]" },
+    { "click": "a[href*='/__orqella/recovery']:visible" }],
   "overview": [{ "click": "#moduleNav [data-dashboard]" }],
   "settings": [{ "click": "[data-view=settings]" }, { "click": "[data-settings-tab=modules]" }],
   "remote": [{ "click": ".brand" }, { "click": "[data-choose-machine=sample]" }, { "click": "#ecoOverlay [data-open-module=sample][data-node=peer]" }],

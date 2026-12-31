@@ -100,6 +100,11 @@ no additional submission. The full 201-test suite and syntax checks passed
 again after this change. The restart fixture now waits for confirmed local
 authentication before closing its temporary unlock document.
 
+Packaged integration follow-up: the official navigation driver now reaches
+recovery through **Settings → Advanced**. The full 201-test suite passed again.
+Website's packaged Connect journey passed with this Dashboard and Atlas; its
+full 77-test suite passed with zero skips using the real rebuilt WASM runtime.
+
 Use the full plan's settings, launch and independent-view acceptance journeys.
 Record exact Core/Kit/client pins and distinguish simulated presentation checks
 from real transport/authentication and physical-device evidence.
