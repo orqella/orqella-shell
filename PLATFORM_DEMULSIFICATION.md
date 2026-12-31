@@ -65,6 +65,21 @@ the exact command and remaining acceptance gates.
 
 ## Completion evidence
 
+### Remembered access management
+
+Access & devices now lists this sign-in's remembered app/board approvals when
+the serving hub advertises `views.approvals.local.v1`. The panel stays scoped to
+that hub independently of the selected computer. Device details and revoked
+history are expandable. Revocation requires explicit confirmation and an exact
+receipt; an uncertain result offers an explicit retry without claiming success.
+Late reads cannot populate a replacement hub's panel.
+
+Verification: 202 Dashboard tests passed; the initially skipped isolated-daemon
+case then passed separately, covering all 203 cases. Syntax and whitespace checks
+passed. The new browser cases cover uncertain revocation, receipt-only requests,
+text-only labels, unknown support and changed-hub reads. Enrollment and standalone
+connection-owner integration remain in progress.
+
 ### Build device-local recovery
 
 Build uses the packaged Kit's trusted-host checkpoint manager, backed by the

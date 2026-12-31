@@ -383,7 +383,7 @@
       { id: "general", label: "General", keywords: "mobile screen sleep background connection disconnect" },
       { id: "appearance", label: "Appearance", keywords: "theme colors preview light dark" },
       { id: "computers", label: "Computers", keywords: "machines pairing paired devices daemon update" },
-      { id: "access", label: "Access & devices", keywords: "direct tailscale network remote serve" },
+      { id: "access", label: "Access & devices", keywords: "direct tailscale network remote serve remembered approvals revoke" },
       { id: "agents", label: "Agents", keywords: "build default command conversation workspace" },
       { id: "dashboards", label: "Boards", keywords: "dashboard cards layouts copy rename sync icon" },
       { id: "modules", label: "Apps", keywords: "modules permissions settings enable sidecar logs uninstall restore data" },
@@ -1722,7 +1722,9 @@
         <div class="peer-list" id="tailnetPeerList"></div>
         </div>
       </article>
+      <div id="rememberedApprovals"></div>
     </div>`;
+    void global.OrqellaApprovals?.mount({ container: $("rememberedApprovals"), state, api });
     $("reviewDevices").onclick = () => {
       showSettingsTab("computers");
       $("pairingPanel").open = true;

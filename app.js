@@ -382,7 +382,7 @@
   function loadSettings() {
     return loadingSettings ??= Promise.all([
       import("./js/settings.js"), import("./js/fleet.js"),
-      import("./js/recipes.js"), import("./js/history.js"),
+      import("./js/recipes.js"), import("./js/history.js"), import("./js/approvals.js"),
     ]).then(() => {
       window.OrqellaSettings.install(settingsContext);
       Settings = window.OrqellaSettings;
