@@ -8,7 +8,7 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/scripts" "$tmp/kit" "$tmp/downloads"
 cp scripts/verify-kit.sh "$tmp/scripts/"
 cp -R js "$tmp/"
-cp js/{kit,surfaces,origins,broker,recording,apps,workspace,admin}.js "$tmp/kit/"
+cp js/{kit,surfaces,origins,broker,recording,apps,workspace,admin,destinations,checkpoints,recovery-store}.js "$tmp/kit/"
 version=$(jq -er .version kit.lock.json)
 archive="orqella-shell-kit-$version.tar.gz"
 cd "$tmp"
