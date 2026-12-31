@@ -111,7 +111,10 @@
       shelf = global.OrqellaWorkspace.draftShelf({ ...scope, target: "local" });
       orders = global.OrqellaWorkspace.draftShelf({ ...scope, target: "dashboard-order" });
       state.node = Store.storage().getItem("orqella.node") || "local";
-      Object.assign(state, loadViewState(), { pagePrefs: loadPagePrefs(), pageOrder: loadPageOrder() });
+      const navigation = performance.getEntriesByType("navigation")[0]?.type;
+      const home = Store.loadStartupMode() === "home" && !["reload", "back_forward"].includes(navigation);
+      Object.assign(state, home ? { node: "local", view: "home", module: null, modulePath: "" } : loadViewState(),
+        { pagePrefs: loadPagePrefs(), pageOrder: loadPageOrder() });
       draft = Store.pending();
       const cached = loadDashboards();
       baseline = draft?.base || sharedDashboards(cached);

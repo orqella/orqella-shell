@@ -470,6 +470,17 @@
       const url = new URL(location.href);
       const requestedModule = url.searchParams.get("module");
       const requestedCard = url.searchParams.get("card");
+      const resume = state.settingsResume;
+      delete state.settingsResume;
+      if (resume && !requestedModule && !requestedCard && !url.searchParams.has("settings")) {
+        url.searchParams.set("settings", resume.page);
+        url.searchParams.set("settingsHub", resume.hub);
+        url.searchParams.set("settingsNode", resume.node);
+        url.searchParams.set("settingsMachine", resume.machine);
+        if (resume.app) url.searchParams.set("settingsApp", resume.app);
+        history.replaceState(null, "", url);
+        Object.assign(state, { node: "local", view: "home", module: null, modulePath: "" });
+      }
       const task = url.searchParams.get("settings");
       if (requestedModule || requestedCard) {
         url.searchParams.delete("module");

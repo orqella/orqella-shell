@@ -46,6 +46,7 @@
   let moduleIndexData = null;
   let moduleIndexNode = null;
   let indexLoad = 0;
+  let appSearchQuery = "";
   const indexChoices = new Map();
   const dashboardSyncBusy = new Set();
   const dashboardRetries = new Map();
@@ -304,6 +305,7 @@
   }
 
   function endSession() {
+    appSearchQuery = "";
     releaseSettingsFrames();
     $("settingsView").replaceChildren();
   }
@@ -382,24 +384,24 @@
     const tabs = [
       { id: "general", label: "General", keywords: "mobile screen sleep background connection disconnect" },
       { id: "appearance", label: "Appearance", keywords: "theme colors preview light dark" },
-      { id: "computers", label: "Computers", keywords: "machines pairing paired devices daemon update" },
+      { id: "computers", label: "Computers", keywords: "machines pairing paired devices update" },
       { id: "access", label: "Access & devices", keywords: "direct tailscale network remote serve remembered approvals revoke" },
       { id: "agents", label: "Agents", keywords: "build default command conversation workspace" },
-      { id: "dashboards", label: "Boards", keywords: "dashboard cards layouts copy rename sync icon" },
-      { id: "modules", label: "Apps", keywords: "modules permissions settings enable sidecar logs uninstall restore data" },
+      { id: "dashboards", label: "Boards", keywords: "dashboard cards layouts copy rename sync icon", aliases: "dashboards" },
+      { id: "modules", label: "Apps", keywords: "permissions settings enable sidecar logs uninstall restore data", aliases: "modules" },
       { id: "catalog", label: "Browse apps", keywords: "install module index source import zip" },
       { id: "interfaces", label: "Interface updates", keywords: "shell update dashboard release" },
       { id: FLEET_TAB, label: "Fleet", keywords: "app updates versions across computers" },
       { id: "backups", label: "Backups", keywords: "archive recovery restore" },
       { id: "advanced", label: "Advanced", keywords: "activity event history audit logging interface recovery" },
-      { id: "about", label: "About Orqella", keywords: "version running diagnostics mcp origin build" },
+      { id: "about", label: "About Orqella", keywords: "version running diagnostics mcp origin build", aliases: "daemon" },
     ];
     root.innerHTML = `<div class="settings-layout" data-settings-node="${esc(state.node)}"><nav class="settings-tabs" aria-label="Settings sections"><h2>Settings</h2>
       <input class="field" id="settingsSearch" type="search" aria-label="Find a setting" placeholder="Find a setting" autocomplete="off">
       <p id="settingsSearchStatus" class="small muted" role="status" hidden></p>${tabs.map((tab) => `
       <button class="settings-tab" data-settings-tab="${esc(tab.id)}">${esc(tab.label)}</button>`).join("")}</nav><div class="settings-content">
       <button class="button ghost settings-back" id="settingsBack" type="button">← Settings</button>
-      <div class="small muted settings-scope">Hub settings · ${hubScope()} · Selected computer: ${esc(machineName(state.node))}</div><div id="settingsPages"></div></div></div>`;
+      <div class="small muted settings-scope">${hubScope()} · Selected computer: ${esc(machineName(state.node))}</div><div id="settingsPages"></div></div></div>`;
     root.firstElementChild.dataset.settingsHub = state.info.config.machine_id;
     root.firstElementChild.dataset.settingsMachine = state.node === "local" ? state.info.config.machine_id
       : state.nodes.find(node => node.id === state.node)?.machine_id || "";
@@ -417,7 +419,7 @@
       let count = 0;
       for (const button of root.querySelectorAll("[data-settings-tab]")) {
         const tab = tabs.find(tab => tab.id === button.dataset.settingsTab);
-        const terms = `${tab.label} ${tab.keywords}`.toLowerCase();
+        const terms = `${tab.label} ${tab.keywords} ${tab.aliases || ""}`.toLowerCase();
         button.hidden = !words.every(word => terms.includes(word));
         if (!button.hidden) count++;
       }
@@ -553,6 +555,19 @@
     section.scrollIntoView({ block: "start" });
   }
 
+  function matchingApps(modules, query) {
+    const words = String(query || "").toLowerCase().trim().split(/\s+/).filter(Boolean);
+    if (!words.length) return modules;
+    return modules.filter((module) => {
+      const terms = `${module.name || ""} ${module.id || ""}`.toLowerCase();
+      return words.every(word => terms.includes(word));
+    });
+  }
+
+  function appOption(module) {
+    return `<option value="${esc(module.id)}" ${module.id === state.settingsModule ? "selected" : ""}>${esc(module.name)}${module.unavailable ? " · unavailable" : module.enabled ? "" : " · disabled"}</option>`;
+  }
+
   function renderSettingsModules() {
     const panel = $("settingsPanel");
     if (!panel) return;
@@ -567,22 +582,24 @@
     }
     modules.sort((a, b) => (a.name || a.id).localeCompare(b.name || b.id));
     if (!modules.some(module => module.id === state.settingsModule)) state.settingsModule = modules[0]?.id || null;
-    const options = modules.map((module) => {
-      return `<option value="${esc(module.id)}" ${module.id === state.settingsModule ? "selected" : ""}>${esc(module.name)}${module.unavailable ? " · unavailable" : module.enabled ? "" : " · disabled"}</option>`;
-    }).join("");
     if (!$("appsPanel")) panel.innerHTML = `<div class="stack" id="appsPanel">
+      <div class="row wrap spread"><h2>Apps</h2><span class="small muted">Selected machine: <b>${esc(machineName(state.node))}</b></span></div>
       <article class="card">
         <label class="settings-module-picker" for="settingsModuleSelect">
-          <span class="form-label">Module</span>
-          <select class="field" id="settingsModuleSelect" ${modules.length ? "" : "disabled"}>${options || '<option value="">No modules installed</option>'}</select>
+          <span class="form-label">App</span>
+          <select class="field" id="settingsModuleSelect" ${modules.length ? "" : "disabled"}></select>
         </label>
+        <label class="settings-module-picker" for="settingsAppSearch" style="margin-top:10px">
+          <span class="form-label">Search apps</span>
+          <input class="field" id="settingsAppSearch" type="search" aria-label="Search apps by name or ID" placeholder="Name or ID" autocomplete="off" aria-controls="settingsModuleSelect" aria-describedby="settingsAppSearchStatus">
+        </label>
+        <p id="settingsAppSearchStatus" class="small muted" role="status" hidden style="margin:6px 0 0"></p>
         <div class="row wrap" style="margin-top:12px">
-          <span class="small muted">Selected machine: <b>${esc(machineName(state.node))}</b></span>
-          <button type="button" class="button ghost small-button" id="browseModuleIndex">Install module</button>
+          <button type="button" class="button ghost small-button" id="browseModuleIndex">Install app</button>
           <button type="button" class="button ghost small-button" id="showModuleHistory" aria-controls="moduleRecovery" aria-expanded="false">History &amp; recovery</button>
         </div>
         <div id="moduleRecovery" hidden>
-          <p class="small muted">All modules on ${esc(machineName(state.node))}. Restore up to five previous code versions per module. Code restore cannot undo data migrations. Restore or permanently delete retained data separately.</p>
+          <p class="small muted">All apps on ${esc(machineName(state.node))}. Restore up to five previous code versions per app. Code restore cannot undo data migrations. Restore or permanently delete retained data separately.</p>
           <div class="stack" id="moduleHistory"></div>
         </div>
       </article>
@@ -596,15 +613,41 @@
       if (!recovery.hidden) void loadRecovery(state.node, $("moduleHistory"));
     };
     const select = $("settingsModuleSelect");
-    select.innerHTML = options || '<option value="">No modules installed</option>';
-    select.disabled = !modules.length;
-    if (select) select.onchange = () => {
+    const search = $("settingsAppSearch");
+    const updatePicker = () => {
+      const matched = matchingApps(modules, appSearchQuery);
+      const selected = modules.find(module => module.id === state.settingsModule);
+      const shown = matched.slice();
+      // Keep the selected app in the native control even when a filter excludes
+      // it. Its panel and draft stay mounted and visible.
+      if (selected && !shown.includes(selected)) shown.unshift(selected);
+      const placeholder = modules.length ? "No matching apps" : "No apps installed";
+      select.innerHTML = shown.map(appOption).join("") || `<option value="">${placeholder}</option>`;
+      select.disabled = !modules.length;
+      if (state.settingsModule && modules.some(module => module.id === state.settingsModule)) select.value = state.settingsModule;
+      const status = $("settingsAppSearchStatus");
+      if (status) {
+        const query = appSearchQuery.trim();
+        const noMatches = Boolean(query) && modules.length > 0 && matched.length === 0;
+        status.hidden = !noMatches;
+        status.textContent = noMatches ? `No apps match “${query}”. The current app stays selected and its draft is kept.` : "";
+      }
+    };
+    if (search) {
+      search.value = appSearchQuery;
+      search.oninput = () => {
+        appSearchQuery = search.value;
+        updatePicker();
+      };
+    }
+    select.onchange = () => {
       state.settingsModule = select.value;
       renderSettingsModules();
       saveViewState();
     };
+    updatePicker();
     if (!state.settingsModule) {
-      $("settingsModulePanels").innerHTML = `<div class="empty"><h2>No modules installed</h2><p>Choose Install module above or build one from the Build page.</p></div>`;
+      $("settingsModulePanels").innerHTML = `<div class="empty"><h3>No apps installed</h3><p>Choose Install app above or build one from the Build page.</p></div>`;
       return;
     }
     const panels = $("settingsModulePanels");
@@ -1629,10 +1672,47 @@
     panel.innerHTML = `<div class="stack" id="generalPanel">
       <article class="card flat settings-section">
         <div class="card-title settings-section-head"><h2>General</h2><span class="small muted">This device</span></div>
-        <div class="settings-section-body"><p>Choose a settings page from the navigation. Each page identifies the device or computer it changes.</p></div>
+        <div class="settings-section-body">
+          <p>Choose a settings page from the navigation. Each page identifies the device or computer it changes.</p>
+          <label class="form-label" for="startupMode">When opening Orqella</label>
+          <select class="field" id="startupMode" style="max-width:360px">
+            <option value="resume">Resume last workspace</option>
+            <option value="home">Always open Home</option>
+          </select>
+          <p class="small muted" style="margin:6px 0 0">Saved for this device and hub. Shortcuts open their own destination; refreshing keeps the current view. Saved drafts are kept with either choice.</p>
+          <p id="startupModeStatus" class="small muted" role="status" style="margin:6px 0 0"></p>
+        </div>
       </article>
       ${mobileSettings}
     </div>`;
+    const loadStartupMode = () => {
+      try { return global.OrqellaStore?.loadStartupMode?.() === "home" ? "home" : "resume"; }
+      catch { return "resume"; }
+    };
+    let savedStartupMode = loadStartupMode();
+    const startupSelect = $("startupMode");
+    const startupStatus = $("startupModeStatus");
+    startupSelect.value = savedStartupMode;
+    startupSelect.onchange = () => {
+      const previous = savedStartupMode;
+      const requested = startupSelect.value === "home" ? "home" : "resume";
+      let saved = false;
+      try {
+        saved = global.OrqellaStore?.saveStartupMode?.(requested) === true;
+      } catch {
+        saved = false;
+      }
+      if (!saved) {
+        startupSelect.value = previous;
+        const message = "Could not save the startup preference. It was not changed.";
+        if (startupStatus) startupStatus.textContent = message;
+        toast("Startup preference not saved", message, "bad");
+        return;
+      }
+      savedStartupMode = requested;
+      if (startupStatus) startupStatus.textContent = "Startup preference saved for this client on this hub.";
+      toast("Startup preference saved", requested === "home" ? "Always open Home" : "Resume last workspace", "ok");
+    };
     $("switchHub")?.addEventListener("click", () => window.OrqellaClient.switchHub());
     $("connectionSettings")?.addEventListener("click", () => window.OrqellaClient.openConnectionSettings());
     if (disconnectTunnel) {
@@ -1910,8 +1990,9 @@
     const pendingPermissions = harness?.pending_permissions?.length || 0;
 
     panel.innerHTML = `<div class="stack" id="agentsPanel">
+      <div class="row wrap spread"><h2>Agents</h2><span class="small muted">${hubScope()}</span></div>
       <article class="card" id="buildSettings">
-        <div class="row wrap spread"><h2>Defaults</h2><span class="small muted">${hubScope()}</span></div>
+        <div class="row wrap spread"><h3>Defaults</h3></div>
         <div class="separator" style="margin:13px 0 15px"></div>
         <div class="row spread"><h3>Build &amp; background jobs</h3><span class="small muted" id="agentCurrent">${agent.command ? esc(agentPreset?.name || agent.preset || "Custom") : "Not configured"}</span></div>
         <p class="small muted" style="margin:8px 0 12px">Used by builds, background jobs, and authorized modules on the serving hub. Other machines use their own defaults.</p>
@@ -1947,7 +2028,7 @@
       </article>
 
       <article class="card">
-        <div class="row wrap spread"><h2>Workspace</h2><span class="small muted">${hubScope()}</span><span class="chip ${workspaceChip}">${esc(workspaceStatus)}</span></div>
+        <div class="row wrap spread"><h3>Workspace</h3><span class="chip ${workspaceChip}">${esc(workspaceStatus)}</span></div>
         <p class="small muted" style="margin:8px 0 12px">Agent Harness is an optional app for conversations, approvals and transcripts. Its default agent is separate from Build.</p>
         <div class="row wrap">
           ${harness ? `<button class="button ghost small-button" type="button" data-open-workspace ${harness.enabled && harness.has_page ? "" : "disabled"}>Open workspace</button><button class="button ghost small-button" type="button" data-open-module-details>Conversation settings</button>` : `<button class="button ghost small-button" type="button" data-open-install>Find Agent Harness</button>`}
@@ -2686,7 +2767,7 @@
       : "Not a git repository";
     panel.innerHTML = `<div class="stack">
       <article class="card">
-        <div class="row spread"><h2>${esc(module.name)}</h2><span class="chip ${module.enabled ? "ok" : "bad"}">${module.enabled ? "enabled" : "disabled"}</span></div>
+        <div class="row spread"><h3>${esc(module.name)}</h3><span class="chip ${module.enabled ? "ok" : "bad"}">${module.enabled ? "enabled" : "disabled"}</span></div>
         <div class="row wrap module-meta"><span class="chip">${esc(module.version)}</span>${module.has_page ? `<span class="chip">page</span>` : ""}${module.has_overview ? `<span class="chip">card</span>` : ""}<span class="chip">${esc(machineName(owner))}</span></div>
         <p class="small" data-access-summary>${esc(accessSummary(module))}</p>
         ${recoverySummary(owner)}
@@ -2707,7 +2788,7 @@
         ${settingChanges(module.config_changes).map(line => `<p class="small muted">Last module change · ${esc(line)}</p>`).join("")}
         </details>
       </article>
-      ${showGenericSettings ? `<article class="card flat"><h2>Settings</h2><form class="form-grid config-form" data-config-form="${esc(module.id)}" style="margin-top:12px">${fields.map((field) => fieldControl(module, field)).join("")}<div class="row wrap"><button class="button" type="submit">Save</button><button class="button ghost" type="button" data-reset-config="${esc(module.id)}">Reset</button><span class="small muted" role="status" data-config-status="${esc(module.id)}"></span></div></form></article>` : ""}
+      ${showGenericSettings ? `<article class="card flat"><h3>Settings</h3><form class="form-grid config-form" data-config-form="${esc(module.id)}" style="margin-top:12px">${fields.map((field) => fieldControl(module, field)).join("")}<div class="row wrap"><button class="button" type="submit">Save</button><button class="button ghost" type="button" data-reset-config="${esc(module.id)}">Reset</button><span class="small muted" role="status" data-config-status="${esc(module.id)}"></span></div></form></article>` : ""}
       ${showCustomSettings ? `<article class="card flat settings-ui-card">${settingsFrame(module)}</article>` : ""}
       <details class="card flat app-settings-details" data-app-details="repository">
         <summary>Source &amp; developer tools</summary>

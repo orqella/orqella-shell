@@ -1963,6 +1963,331 @@ test("settings sidebar renders small appearance and about pages", { skip: domSki
   });
 });
 
+test("settings search aliases map modules, dashboards and daemon to their exact pages", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.click("[data-view='settings']");
+    const search = page.locator("#settingsSearch");
+    for (const [query, id, label] of [
+      ["modules", "modules", "Apps"],
+      ["dashboards", "dashboards", "Boards"],
+      ["daemon", "about", "About Orqella"],
+    ]) {
+      await search.fill(query);
+      const visible = page.locator("[data-settings-tab]:visible");
+      assert.equal(await visible.count(), 1, query);
+      assert.equal(await visible.getAttribute("data-settings-tab"), id, query);
+      assert.equal((await visible.innerText()).trim(), label, query);
+    }
+    await search.fill("daemon");
+    await search.press("Enter");
+    await page.waitForSelector("#settingsPanel h2:focus");
+    assert.equal((await page.locator("#settingsPanel h2").innerText()).trim(), "About Orqella");
+    assert.deepEqual(errors, []);
+  });
+});
+
+test("Apps picker filters names and IDs locally and retains selection, draft and query", { skip: domSkip }, async () => {
+  const modules = [
+    { ...demoPage, id: "alpha-tool", name: "Alpha Tool", has_settings: false, config_revision: "v1",
+      config: { title: "Alpha" }, config_schema: { fields: [{ key: "title", type: "text", label: "Title" }] } },
+    { ...demoPage, id: "beta-notes", name: "Beta Notes", has_settings: false, config_revision: "v1",
+      config: { title: "Beta" }, config_schema: { fields: [{ key: "title", type: "text", label: "Title" }] } },
+    { ...demoPage, id: "gamma-view", name: "Gamma View", has_settings: false },
+  ];
+  await withPage(async (page, errors) => {
+    await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='modules']");
+    await page.waitForSelector("#settingsAppSearch");
+    const search = page.getByRole("searchbox", { name: "Search apps by name or ID" });
+    const select = page.locator("#settingsModuleSelect");
+    await select.selectOption("beta-notes");
+    await page.fill("#settingsModulePanel [data-config-field='title']", "Retained beta draft");
+    const reads = [];
+    page.on("request", request => {
+      if (new URL(request.url()).pathname.startsWith("/api/v1/")) reads.push(request.url());
+    });
+    const optionValues = () => select.locator("option").evaluateAll(options => options.map(option => option.value));
+    await search.fill("alpha-tool");
+    assert.ok((await optionValues()).includes("alpha-tool"));
+    assert.ok((await optionValues()).includes("beta-notes"));
+    assert.equal((await optionValues()).includes("gamma-view"), false);
+    await search.fill("Gamma");
+    assert.ok((await optionValues()).includes("gamma-view"));
+    await search.fill("no-such-app");
+    assert.equal(await select.inputValue(), "beta-notes");
+    assert.ok(await page.locator("#settingsModulePanel").isVisible());
+    assert.equal(await page.locator("#settingsModulePanel [data-config-field='title']").inputValue(), "Retained beta draft");
+    assert.equal(await page.locator("#settingsAppSearchStatus").isVisible(), true);
+    assert.match(await page.locator("#settingsAppSearchStatus").innerText(), /No apps match.*current app stays selected/i);
+    assert.deepEqual(reads, []);
+    await search.fill("gamma-view");
+    await page.evaluate(() => OrqellaSettings.renderSettingsModules());
+    assert.equal(await search.inputValue(), "gamma-view");
+    assert.equal(await select.inputValue(), "beta-notes");
+    assert.equal(await page.locator("#settingsModulePanel [data-config-field='title']").inputValue(), "Retained beta draft");
+    await page.click("[data-settings-tab='appearance']");
+    await page.click("[data-settings-tab='modules']");
+    assert.equal(await page.locator("#settingsAppSearch").inputValue(), "gamma-view");
+    await page.click(".brand");
+    await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='modules']");
+    assert.equal(await page.locator("#settingsAppSearch").inputValue(), "gamma-view");
+    assert.equal(await select.inputValue(), "beta-notes");
+    assert.equal(await page.locator("#settingsModulePanel [data-config-field='title']").inputValue(), "Retained beta draft");
+    assert.deepEqual(errors, []);
+  }, { modules, dashboardHome: false });
+});
+
+test("Agents and Apps expose one page heading and fit 320px with 200% text", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    const assertSettingsFit = async (label) => {
+      assert.equal(await page.locator("#settingsView").isVisible(), true, `${label}: settings view must be visible`);
+      assert.equal(await page.locator("#settingsPanel").isVisible(), true, `${label}: settings panel must be visible`);
+      const overflow = await page.evaluate(() => {
+        const settings = document.querySelector("#settingsView");
+        const panel = document.querySelector("#settingsPanel");
+        const root = document.documentElement;
+        const offenders = [...document.querySelectorAll("#settingsView *")]
+          .filter(element => {
+            if (!element.getClientRects().length || element.clientWidth <= 0) return false;
+            if (getComputedStyle(element).visibility === "hidden") return false;
+            return element.scrollWidth > element.clientWidth + 1;
+          })
+          .map(element => `${element.tagName.toLowerCase()}${element.id ? `#${element.id}` : ""}${typeof element.className === "string" && element.className.trim()
+            ? `.${element.className.trim().replace(/\s+/g, ".")}` : ""} (+${element.scrollWidth - element.clientWidth}px)`)
+          .slice(0, 8);
+        return {
+          settings: settings.scrollWidth - settings.clientWidth,
+          panel: panel.scrollWidth - panel.clientWidth,
+          document: root.scrollWidth - window.innerWidth,
+          offenders,
+        };
+      });
+      assert.ok(overflow.settings <= 1, `${label} #settingsView overflowed by ${overflow.settings}px at 320px with 200% text: ${overflow.offenders.join(", ")}`);
+      assert.ok(overflow.panel <= 1, `${label} #settingsPanel overflowed by ${overflow.panel}px at 320px with 200% text: ${overflow.offenders.join(", ")}`);
+      assert.ok(overflow.document <= 1, `${label} document overflowed by ${overflow.document}px at 320px with 200% text: ${overflow.offenders.join(", ")}`);
+    };
+    await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='agents']");
+    await page.waitForSelector("#settingsPanel h2:focus");
+    assert.equal((await page.locator("#settingsPanel h2").innerText()).trim(), "Agents");
+    assert.equal(await page.locator("#settingsPanel h2").count(), 1);
+    const agentHeadings = await page.locator("#settingsPanel h3:visible").allInnerTexts();
+    assert.ok(agentHeadings.some(text => text.trim() === "Defaults"));
+    assert.ok(agentHeadings.some(text => text.trim() === "Workspace"));
+    await page.addStyleTag({ content: "#settingsView, #settingsView * { font-size: 28px !important; }" });
+    await assertSettingsFit("Agents");
+    await page.click("#settingsBack");
+    await page.click("[data-settings-tab='modules']");
+    await page.waitForSelector("#settingsPanel h2:focus");
+    assert.equal((await page.locator("#settingsPanel h2").innerText()).trim(), "Apps");
+    assert.equal(await page.locator("#settingsPanel h2").count(), 1);
+    const appHeadings = await page.locator("#settingsPanel h3:visible").allInnerTexts();
+    assert.ok(appHeadings.some(text => text.trim() === "Demo page"));
+    await assertSettingsFit("Apps");
+    await page.click("#settingsBack");
+    await page.click("[data-settings-tab='general']");
+    await assertSettingsFit("General");
+    assert.deepEqual(errors, []);
+  }, { viewport: { width: 320, height: 740 }, modules: [demoPage], dashboardHome: false });
+});
+
+test("General startup preference saves without navigation and reverts on failure", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.waitForFunction(() => !!window.OrqellaStore);
+    await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='agents']");
+    await page.fill("#agentCommand", "Retain through startup change");
+    await page.click("[data-settings-tab='general']");
+    const select = page.getByLabel("When opening Orqella");
+    assert.equal(await select.inputValue(), "resume");
+    assert.equal(await page.evaluate(() => OrqellaStore.loadStartupMode()), "resume");
+    const marker = await page.evaluate(() => {
+      window.__documentMarker = crypto.randomUUID();
+      return window.__documentMarker;
+    });
+    const urlBefore = page.url();
+    await select.selectOption("home");
+    await page.waitForFunction(() => document.querySelector("#startupModeStatus")?.textContent.includes("Startup preference saved"));
+    assert.equal(await select.inputValue(), "home");
+    assert.equal(await page.evaluate(() => OrqellaStore.loadStartupMode()), "home");
+    assert.equal(page.url(), urlBefore);
+    assert.equal(await page.evaluate(() => window.__documentMarker), marker);
+    assert.equal(await page.locator("#generalPanel").isVisible(), true);
+    await page.evaluate(() => {
+      window.__originalStorageSetItem = Storage.prototype.setItem;
+      Storage.prototype.setItem = function() { throw new Error("storage unavailable"); };
+    });
+    await select.selectOption("resume");
+    assert.equal(await select.inputValue(), "home");
+    assert.match(await page.locator("#startupModeStatus").innerText(), /Could not save.*not changed/i);
+    await page.locator("#toasts", { hasText: "Startup preference not saved" }).waitFor();
+    assert.equal(await page.evaluate(() => OrqellaStore.loadStartupMode()), "home");
+    assert.equal(page.url(), urlBefore);
+    assert.equal(await page.evaluate(() => window.__documentMarker), marker);
+    await page.evaluate(() => {
+      Storage.prototype.setItem = window.__originalStorageSetItem;
+      delete window.__originalStorageSetItem;
+    });
+    await select.selectOption("resume");
+    await page.waitForFunction(() => document.querySelector("#startupModeStatus")?.textContent.includes("Startup preference saved") &&
+      document.querySelector("#startupMode")?.value === "resume");
+    assert.equal(await select.inputValue(), "resume");
+    assert.equal(await page.evaluate(() => OrqellaStore.loadStartupMode()), "resume");
+    assert.equal(page.url(), urlBefore);
+    assert.equal(await page.evaluate(() => window.__documentMarker), marker);
+    await page.click("[data-settings-tab='agents']");
+    assert.equal(await page.inputValue("#agentCommand"), "Retain through startup change");
+    assert.deepEqual(errors, []);
+  }, { modules: [demoPage], dashboardHome: false });
+});
+
+test("cold root navigation resumes saved board, module, and settings views", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.click("[data-dashboard='dashboard-home']");
+    await page.waitForSelector("[data-dashboard='dashboard-home'].active");
+    await page.waitForSelector("[data-overview-card='demo']");
+    await page.goto(new URL("/", page.url()).href);
+    await page.waitForSelector("[data-dashboard='dashboard-home'].active");
+    await page.waitForSelector("[data-overview-card='demo']");
+    assert.equal(await page.locator("#ecosystem").isVisible(), false);
+    assert.deepEqual(errors, []);
+  }, { dashboardHome: false, modules: [demoModule, demoPage] });
+  await withPage(async (page, errors) => {
+    await page.click("[data-module='demo-page']");
+    await page.waitForSelector("#moduleHost:not([hidden])");
+    await page.goto(new URL("/", page.url()).href);
+    await page.waitForSelector("#moduleHost:not([hidden])");
+    await page.waitForSelector('#moduleFrame[src*="/m/demo-page/"]');
+    assert.equal(await page.locator("[data-module='demo-page'].active").count(), 1);
+    assert.deepEqual(errors, []);
+  }, { dashboardHome: false, modules: [demoModule, demoPage] });
+  await withPage(async (page, errors) => {
+    await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='modules']");
+    await page.waitForSelector("#settingsAppSearch");
+    assert.equal(await page.locator("#settingsModuleSelect").inputValue(), "demo-page");
+    assert.match(page.url(), /settingsApp=demo-page/);
+    await page.goto(new URL("/", page.url()).href);
+    await page.waitForSelector("#settingsAppSearch");
+    assert.equal(await page.locator("#settingsModuleSelect").inputValue(), "demo-page");
+    assert.equal((await page.locator("#settingsPanel h2").innerText()).trim(), "Apps");
+    const url = new URL(page.url());
+    assert.equal(url.searchParams.get("settings"), "modules");
+    assert.equal(url.searchParams.get("settingsHub"), "fixture");
+    assert.equal(url.searchParams.get("settingsNode"), "local");
+    assert.equal(url.searchParams.get("settingsMachine"), "fixture");
+    assert.equal(url.searchParams.get("settingsApp"), "demo-page");
+    assert.deepEqual(errors, []);
+  }, { dashboardHome: false, modules: [demoPage] });
+});
+
+test("home startup mode opens Home, reload retains the view, and explicit URLs override it", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.click("[data-module='demo-page']");
+    await page.waitForSelector("#moduleHost:not([hidden])");
+    await page.evaluate(() => OrqellaStore.saveStartupMode("home"));
+    const root = new URL("/", page.url()).href;
+    await page.goto(root);
+    await page.waitForSelector("#ecosystem");
+    assert.equal(await page.locator("#ecosystem").isVisible(), true);
+    assert.equal(await page.locator("#moduleHost").isVisible(), false);
+    await page.click("[data-module='demo-page']");
+    await page.waitForSelector("#moduleHost:not([hidden])");
+    await page.reload();
+    await page.waitForSelector("#moduleHost:not([hidden])");
+    await page.waitForSelector('#moduleFrame[src*="/m/demo-page/"]');
+    await page.goto(root + "?module=demo-page");
+    await page.waitForSelector("#moduleHost:not([hidden])");
+    await page.waitForSelector('#moduleFrame[src*="/m/demo-page/"]');
+    assert.equal(new URL(page.url()).searchParams.has("module"), false);
+    await page.goto(root + "?settings=appearance&settingsHub=fixture&settingsNode=local&settingsMachine=fixture");
+    await page.waitForSelector("#themeSettings h2:focus");
+    assert.equal(await page.locator("#settingsView").isVisible(), true);
+    assert.equal(await page.evaluate(() => OrqellaStore.loadStartupMode()), "home");
+    assert.deepEqual(errors, []);
+  }, { dashboardHome: false, modules: [demoPage] });
+});
+
+test("resumed settings scope refuses changed hub, changed target machine, and removed apps", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='modules']");
+    await page.waitForSelector("#settingsAppSearch");
+    const oldKey = "orqella.preferences.v1:io.orqella.shell:official:fixture::orqella.view.v1";
+    const saved = await page.evaluate(key => localStorage.getItem(key), oldKey);
+    assert.ok(saved && saved.includes("settings") && saved.includes("demo-page"));
+    const writes = [];
+    page.on("request", request => {
+      if (["POST", "PUT", "DELETE"].includes(request.method())) writes.push(request.url());
+    });
+    await page.route("**/api/v1/info", route => {
+      const data = info(new URL(route.request().url()).origin);
+      data.config.machine_id = "replacement";
+      return route.fulfill({ json: data });
+    });
+    await page.goto(new URL("/", page.url()).href);
+    await page.waitForSelector("#ecosystem");
+    assert.equal(await page.locator("#ecosystem").isVisible(), true);
+    assert.equal(await page.locator("#settingsAppSearch").count(), 0);
+    assert.equal(await page.locator("#settingsModulePanel").count(), 0);
+    assert.equal(await page.evaluate(key => localStorage.getItem(key), oldKey), saved);
+    assert.deepEqual(writes, []);
+    assert.deepEqual(errors, []);
+  }, { dashboardHome: false, modules: [demoPage] });
+  await withPage(async (page, errors) => {
+    await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='modules']");
+    await page.waitForSelector("#settingsAppSearch");
+    const url = new URL(page.url());
+    assert.equal(url.searchParams.get("settingsNode"), "peer");
+    assert.equal(url.searchParams.get("settingsMachine"), "peer-a");
+    const writes = [];
+    page.on("request", request => {
+      if (["POST", "PUT", "DELETE"].includes(request.method())) writes.push(request.url());
+    });
+    await page.route("**/api/v1/nodes", route => route.fulfill({ json: [
+      { id: "local", name: "Here", online: true, local: true, machine_id: "fixture" },
+      { id: "peer", name: "Peer", online: true, machine_id: "peer-b" },
+    ] }));
+    await page.goto(new URL("/", page.url()).href);
+    await page.getByRole("heading", { name: "Settings unavailable" }).waitFor();
+    assert.match(await page.locator("#corePage").innerText(), /identity has changed/i);
+    assert.equal(await page.locator("#settingsAppSearch").count(), 0);
+    assert.equal(await page.locator("#settingsModulePanel").count(), 0);
+    assert.equal(await page.locator("#settingsHome:focus").count(), 1);
+    assert.deepEqual(writes, []);
+    assert.deepEqual(errors, []);
+  }, {
+    dashboardHome: false, modules: [demoPage], localStorage: { "orqella.node": "peer" },
+    nodes: [
+      { id: "local", name: "Here", online: true, local: true, machine_id: "fixture" },
+      { id: "peer", name: "Peer", online: true, machine_id: "peer-a" },
+    ],
+  });
+  await withPage(async (page, errors) => {
+    await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='modules']");
+    await page.waitForSelector("#settingsAppSearch");
+    assert.equal(new URL(page.url()).searchParams.get("settingsApp"), "demo-page");
+    const writes = [];
+    page.on("request", request => {
+      if (["POST", "PUT", "DELETE"].includes(request.method())) writes.push(request.url());
+    });
+    const remaining = [{ ...demoPage, id: "other", name: "Other" }];
+    await page.route("**/api/v1/nodes/local/modules", route => route.fulfill({ json: remaining }));
+    await page.route("**/api/v1/modules", route => route.fulfill({ json: remaining }));
+    await page.goto(new URL("/", page.url()).href);
+    await page.getByRole("heading", { name: "Settings unavailable" }).waitFor();
+    assert.match(await page.locator("#corePage").innerText(), /no longer installed/i);
+    assert.equal(await page.locator("#settingsAppSearch").count(), 0);
+    assert.equal(await page.locator("#settingsModuleSelect").count(), 0);
+    assert.equal(await page.locator("#settingsHome:focus").count(), 1);
+    assert.deepEqual(writes, []);
+    assert.deepEqual(errors, []);
+  }, { dashboardHome: false, modules: [demoPage] });
+});
+
 test("permission dialog wraps Tab and returns focus on Escape or Cancel", { skip: domSkip }, async () => {
   await withPage(async (page, errors) => {
     await page.click("[data-view='settings']");
