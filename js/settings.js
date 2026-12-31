@@ -173,8 +173,8 @@
 
   async function reviewChange(node, request) {
     const change = await previewChange(node, request);
-    const current = () => state.node === node && (!request.catalog || (state.view === "settings" &&
-      state.settingsTab === "catalog" && request.catalog === moduleIndexData && window.__orqellaSessionReady));
+    const current = () => state.node === node && (!request.catalog || (state.view === "catalog" &&
+      request.catalog === moduleIndexData && window.__orqellaSessionReady));
     if (!change || !current()) return null;
     const item = request.catalog?.modules.find(m => m.id === change.plan.id);
     if (item) {
@@ -288,7 +288,7 @@
   }
 
   function migrateV1SettingsTab() {
-    const settingsTabs = new Set(["index", "general", "appearance", "computers", "access", "backups", "interfaces", "catalog", "advanced", "about", "agents", "dashboards", "modules", FLEET_TAB]);
+    const settingsTabs = new Set(["index", "general", "appearance", "computers", "access", "updates", "backups", "interfaces", "advanced", "about", "agents", "dashboards", "modules", FLEET_TAB]);
     if (!settingsTabs.has(state.settingsTab)) {
       const legacyModule = selectedModules().find((module) => module.id === state.settingsTab);
       if (legacyModule) {
@@ -304,35 +304,59 @@
     if (state.settingsFrames.size) global.OrqellaFrames.releaseSurface("settings");
   }
 
+  function resetCatalogState() {
+    moduleIndexData = null;
+    moduleIndexNode = null;
+    indexLoad++;
+    indexChoices.clear();
+  }
+
   function endSession() {
     appSearchQuery = "";
+    resetCatalogState();
     releaseSettingsFrames();
     $("settingsView").replaceChildren();
+    $("catalogView")?.replaceChildren();
   }
 
   function hasDrafts() {
-    const root = $("settingsView");
-    if ([...root.querySelectorAll("[data-config-form], #buildSettings")].some(form => form.settingsDirty?.())) return true;
-    if ([...root.querySelectorAll("[data-dashboard-name]")].some(input => input.value !== input.defaultValue)) return true;
-    if (root.querySelector('[data-dashboard-icon=""]')?.dataset.pattern) return true;
-    return ["themePrompt", "newDashboardName", "pairTargetUrl", "pairCodeInput",
-      "installPath", "installBranch", "indexAddress", "moduleZip"].some(id => !!$(id)?.value);
+    const roots = [$("settingsView"), $("catalogView")].filter(Boolean);
+    if (roots.some(root => [...root.querySelectorAll("[data-config-form], #buildSettings")].some(form => form.settingsDirty?.()))) return true;
+    if (roots.some(root => [...root.querySelectorAll("[data-dashboard-name]")].some(input => input.value !== input.defaultValue))) return true;
+    if (roots.some(root => root.querySelector('[data-dashboard-icon=""]')?.dataset.pattern)) return true;
+    if (["themePrompt", "newDashboardName", "pairTargetUrl", "pairCodeInput", "moduleSearch",
+      "installPath", "installBranch", "indexAddress", "moduleZip"].some(id => !!$(id)?.value)) return true;
+    return Boolean($("indexPicker")?.value);
   }
 
   function confirmTargetChange(node) {
     if (node === state.node || (!hasDrafts() && !state.settingsFrames.size)) return true;
-    return confirm(`Switch to ${machineName(node)}? Settings drafts on ${machineName(state.node)} will be discarded and app settings documents will close.`);
+    return confirm(`Switch to ${machineName(node)}? Settings drafts and Browse apps drafts on ${machineName(state.node)} will be discarded and app settings documents will close.`);
+  }
+
+  function machineIdentity(nodeId = state.node) {
+    if (nodeId === "local") return state.info?.config?.machine_id;
+    const target = state.nodes.find(node => node.id === nodeId);
+    return target?.machine_id || target?.id;
   }
 
   function reconcileOwner() {
     const root = $("settingsView");
     const owner = root.firstElementChild?.dataset;
-    const machine = state.node === "local" ? state.info?.config?.machine_id
-      : state.nodes.find(node => node.id === state.node)?.machine_id;
-    if (owner && (owner.settingsNode !== state.node ||
-        owner.settingsHub !== state.info?.config?.machine_id ||
-        owner.settingsMachine !== (machine || ""))) endSession();
+    const machine = machineIdentity();
+    const settingsStale = owner && (owner.settingsNode !== state.node ||
+      owner.settingsHub !== state.info?.config?.machine_id ||
+      owner.settingsMachine !== (machine || ""));
+    const catalog = $("catalogView")?.firstElementChild;
+    const catalogOwner = catalog?.dataset;
+    const catalogStale = catalogOwner && Object.hasOwn(catalogOwner, "catalogNode") &&
+      (catalogOwner.catalogNode !== state.node ||
+        catalogOwner.catalogHub !== state.info?.config?.machine_id ||
+        catalogOwner.catalogMachine !== (machine || ""));
+    const purged = Boolean(settingsStale || catalogStale);
+    if (purged) endSession();
     if (root.hidden) global.OrqellaFrames.updateSettingsVisibility();
+    return purged;
   }
 
   function accessSummary(module) {
@@ -382,31 +406,38 @@
     }
     releaseSettingsFrames();
     const tabs = [
-      { id: "general", label: "General", keywords: "mobile screen sleep background connection disconnect" },
-      { id: "appearance", label: "Appearance", keywords: "theme colors preview light dark" },
-      { id: "computers", label: "Computers", keywords: "machines pairing paired devices update" },
-      { id: "access", label: "Access & devices", keywords: "direct tailscale network remote serve remembered approvals revoke" },
-      { id: "agents", label: "Agents", keywords: "build default command conversation workspace" },
-      { id: "dashboards", label: "Boards", keywords: "dashboard cards layouts copy rename sync icon", aliases: "dashboards" },
-      { id: "modules", label: "Apps", keywords: "permissions settings enable sidecar logs uninstall restore data", aliases: "modules" },
-      { id: "catalog", label: "Browse apps", keywords: "install module index source import zip" },
-      { id: "interfaces", label: "Interface updates", keywords: "shell update dashboard release" },
-      { id: FLEET_TAB, label: "Fleet", keywords: "app updates versions across computers" },
-      { id: "backups", label: "Backups", keywords: "archive recovery restore" },
-      { id: "advanced", label: "Advanced", keywords: "activity event history audit logging interface recovery" },
-      { id: "about", label: "About Orqella", keywords: "version running diagnostics mcp origin build", aliases: "daemon" },
+      { id: "general", label: "General", group: "experience", keywords: "mobile screen sleep background connection disconnect" },
+      { id: "appearance", label: "Appearance", group: "experience", keywords: "theme colors preview light dark" },
+      { id: "modules", label: "Apps", group: "workspace", keywords: "permissions settings enable sidecar logs uninstall restore data", aliases: "modules" },
+      { id: "dashboards", label: "Boards", group: "workspace", keywords: "dashboard cards layouts copy rename sync icon", aliases: "dashboards" },
+      { id: "agents", label: "Agents", group: "workspace", keywords: "build default command conversation workspace" },
+      { id: "computers", label: "Computers", group: "system", keywords: "machines pairing paired devices update" },
+      { id: "access", label: "Access & devices", group: "system", keywords: "direct tailscale network remote serve remembered approvals revoke" },
+      { id: "updates", label: "Updates", group: "system", keywords: "components component applications apps interface interfaces shell fleet software versions machines computers restart", aliases: "fleet interface updates" },
+      { id: "backups", label: "Backups", group: "system", keywords: "archive recovery restore" },
+      { id: "advanced", label: "Advanced", group: "system", keywords: "activity event history audit logging interface recovery" },
+      { id: "about", label: "About Orqella", group: "footer", keywords: "version running diagnostics mcp origin build", aliases: "daemon" },
     ];
+    const groups = [
+      { key: "experience", label: "Your experience" },
+      { key: "workspace", label: "Workspace" },
+      { key: "system", label: "System" },
+    ];
+    const tabButton = tab => `<button type="button" class="settings-tab" data-settings-tab="${esc(tab.id)}">${esc(tab.label)}</button>`;
     root.innerHTML = `<div class="settings-layout" data-settings-node="${esc(state.node)}"><nav class="settings-tabs" aria-label="Settings sections"><h2>Settings</h2>
       <input class="field" id="settingsSearch" type="search" aria-label="Find a setting" placeholder="Find a setting" autocomplete="off">
-      <p id="settingsSearchStatus" class="small muted" role="status" hidden></p>${tabs.map((tab) => `
-      <button class="settings-tab" data-settings-tab="${esc(tab.id)}">${esc(tab.label)}</button>`).join("")}</nav><div class="settings-content">
+      <p id="settingsSearchStatus" class="small muted" role="status" hidden></p>
+      <div class="settings-nav-groups">${groups.map((group) => `<div class="settings-nav-group" data-settings-group="${group.key}">
+        <p class="settings-nav-label" id="settingsGroup-${group.key}">${esc(group.label)}</p>
+        <div class="settings-nav-items" role="group" aria-labelledby="settingsGroup-${group.key}">${tabs.filter(tab => tab.group === group.key).map(tabButton).join("")}</div>
+      </div>`).join("")}</div>
+      <div class="settings-nav-footer" data-settings-group="footer">${tabs.filter(tab => tab.group === "footer").map(tabButton).join("")}</div></nav><div class="settings-content">
       <button class="button ghost settings-back" id="settingsBack" type="button">← Settings</button>
       <div class="small muted settings-scope">${hubScope()} · Selected computer: ${esc(machineName(state.node))}</div><div id="settingsPages"></div></div></div>`;
     root.firstElementChild.dataset.settingsHub = state.info.config.machine_id;
-    root.firstElementChild.dataset.settingsMachine = state.node === "local" ? state.info.config.machine_id
-      : state.nodes.find(node => node.id === state.node)?.machine_id || "";
+    root.firstElementChild.dataset.settingsMachine = machineIdentity() || "";
     $("settingsBack").onclick = () => {
-      showSettingsTab("index");
+      showSettingsTab(state.settingsTab === "interfaces" || state.settingsTab === FLEET_TAB ? "updates" : "index");
       focusPage();
     };
     root.querySelectorAll("[data-settings-tab]").forEach((button) => button.onclick = () => {
@@ -422,6 +453,9 @@
         const terms = `${tab.label} ${tab.keywords} ${tab.aliases || ""}`.toLowerCase();
         button.hidden = !words.every(word => terms.includes(word));
         if (!button.hidden) count++;
+      }
+      for (const group of root.querySelectorAll("[data-settings-group]")) {
+        group.hidden = ![...group.querySelectorAll("[data-settings-tab]")].some(button => !button.hidden);
       }
       const status = $("settingsSearchStatus");
       status.hidden = !words.length;
@@ -445,7 +479,7 @@
 
   const tasks = new Map([
     ["apps", "modules"], ["boards", "dashboards"], ["agents", "agents"],
-    ["access", "access"], ["updates", "computers"], ["recovery", "backups"],
+    ["access", "access"], ["updates", "updates"], ["recovery", "backups"],
     ["appearance", "appearance"], ["interface", "interfaces"], ["running", "about"],
     ["activity", "advanced"],
   ]);
@@ -477,16 +511,17 @@
     migrateV1SettingsTab();
     tab = state.settingsTab;
     $("settingsView").firstElementChild.dataset.settingsIndex = String(tab === "index");
+    const navTab = tab === "interfaces" || tab === FLEET_TAB ? "updates" : tab;
     $("settingsView").querySelectorAll("[data-settings-tab]").forEach((button) => {
-      const active = button.dataset.settingsTab === tab;
+      const active = button.dataset.settingsTab === navTab;
       button.classList.toggle("active", active);
       button.setAttribute("aria-current", active ? "page" : "false");
     });
     // Page mounts stay in place: moving an iframe between DOM parents would
     // destroy its document. Only the current mount has the legacy panel ID.
     const retained = { general: "generalPanel", appearance: "appearancePanel", about: "aboutPanel", advanced: "advancedPanel",
-      computers: "computersPanel", access: "accessPanel", backups: "backupsPanel", interfaces: "updatesPanel", catalog: "catalogPanel",
-      agents: "agentsPanel", dashboards: "boardsPanel", modules: "appsPanel" };
+      computers: "computersPanel", access: "accessPanel", backups: "backupsPanel", updates: "updatesLandingPanel",
+      interfaces: "updatesPanel", agents: "agentsPanel", dashboards: "boardsPanel", modules: "appsPanel" };
     const pages = $("settingsPages");
     for (const content of pages.children) {
       content.removeAttribute("id");
@@ -519,22 +554,34 @@
       if (!$("accessPanel")) renderSettingsAccess();
     } else if (tab === "backups") {
       if (!$("backupsPanel")) renderSettingsBackups();
+    } else if (tab === "updates") {
+      if (!$("updatesLandingPanel")) renderSettingsUpdatesLanding();
     } else if (tab === "interfaces") {
       if (!$("updatesPanel")) renderSettingsUpdates();
-    } else if (tab === "catalog") {
-      if (!$("catalogPanel")) renderSettingsCatalog();
     } else if (state.settingsTab === AGENTS_TAB) {
       if (!$("agentsPanel")) renderSettingsAgents();
     }
     else if (state.settingsTab === "dashboards") renderSettingsDashboards();
-    else if (state.settingsTab === FLEET_TAB) fleet.renderSettingsFleet();
+    else if (state.settingsTab === FLEET_TAB) {
+      fleet.renderSettingsFleet();
+      addFleetUpdatesBack();
+    }
     else renderSettingsModules();
     global.OrqellaFrames.updateSettingsVisibility();
     saveViewState();
   }
 
+  function focusCatalogPage() {
+    const heading = $("catalogPanel")?.querySelector("h2");
+    if (!heading) return;
+    heading.tabIndex = -1;
+    heading.focus({ preventScroll: true });
+  }
+
   function openModuleIndex(query = "", starter = false) {
-    if (state.settingsTab !== "catalog" || !$("catalogPanel")) showSettingsTab("catalog");
+    if (state.view !== "catalog") selectView("catalog");
+    else if (!$("catalogPanel")) renderSettingsCatalog();
+    if (state.view !== "catalog" || !$("catalogPanel")) return;
     if (starter) indexChoices.set(state.node, "official");
     const picker = $("indexPicker");
     const requested = indexChoices.get(state.node);
@@ -544,9 +591,11 @@
       picker.onchange();
     }
     const search = $("moduleSearch");
-    search.value = query;
-    search.dataset.starter = starter ? query.toLowerCase().replaceAll(" ", "-") : "";
-    renderModuleIndex();
+    if (query) {
+      search.value = query;
+      search.dataset.starter = starter ? query.toLowerCase().replaceAll(" ", "-") : "";
+      renderModuleIndex();
+    }
     const section = $("moduleIndexSettings");
     // A prefilled result should be visible without opening the phone keyboard.
     const target = query ? section.querySelector("h2") : search;
@@ -595,7 +644,7 @@
         </label>
         <p id="settingsAppSearchStatus" class="small muted" role="status" hidden style="margin:6px 0 0"></p>
         <div class="row wrap" style="margin-top:12px">
-          <button type="button" class="button ghost small-button" id="browseModuleIndex">Install app</button>
+          <button type="button" class="button ghost small-button" id="browseModuleIndex">Browse apps</button>
           <button type="button" class="button ghost small-button" id="showModuleHistory" aria-controls="moduleRecovery" aria-expanded="false">History &amp; recovery</button>
         </div>
         <div id="moduleRecovery" hidden>
@@ -1489,31 +1538,29 @@
       // Disabling Install while the preview loads prevents the dialog from
       // restoring focus itself. Leave a newer selection or destination alone.
       if (button.isConnected && document.activeElement === document.body &&
-          state.view === "settings" && state.settingsTab === "catalog" &&
-          (state.node || "local") === node && moduleIndexData?.modules.includes(module)) {
+          state.view === "catalog" && (state.node || "local") === node &&
+          moduleIndexData?.modules.includes(module)) {
         button.focus();
       }
     }
   }
 
   async function refreshAfterInstall(result) {
-    // refresh() already renders the current view. Select the result first so
-    // it doesn't rebuild General and re-fetch the entire catalog on the way.
+    // Keep the catalog document and drafts mounted. After a successful
+    // refresh, open the installed app's settings and permissions.
     const id = result?.module?.id;
-    if (!id || state.view !== "settings" || state.settingsTab !== "catalog") return refresh();
+    if (!id || state.view !== "catalog") return refresh();
+    const node = state.node;
     const previousModule = state.settingsModule;
-    state.settingsTab = "modules";
     state.settingsModule = id;
     try {
       await refresh();
     } catch (error) {
-      if (state.settingsTab === "modules" && state.settingsModule === id && $("catalogPanel")?.closest("[data-settings-page]")?.hidden === false) {
-        state.settingsTab = "catalog";
-        state.settingsModule = previousModule;
-      }
+      if (state.settingsModule === id) state.settingsModule = previousModule;
       throw error;
     }
-    if (state.view === "settings" && state.settingsTab === "modules" && state.settingsModule === id) {
+    if (state.view === "catalog" && state.node === node && state.settingsModule === id) {
+      selectView("settings", "modules");
       $("coreView").scrollTop = 0;
       $("settingsModuleSelect")?.focus({ preventScroll: true });
     }
@@ -1827,8 +1874,62 @@
     </div>`;
   }
 
+  function updatesBackControl(id) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "button ghost settings-back-to-updates";
+    button.id = id;
+    button.dataset.backToUpdates = "";
+    button.setAttribute("aria-label", "Back to Updates");
+    button.textContent = "← Back to Updates";
+    button.onclick = () => {
+      showSettingsTab("updates");
+      focusPage("updates");
+    };
+    return button;
+  }
+
+  function addFleetUpdatesBack() {
+    const panel = $("settingsPanel");
+    const stack = panel?.firstElementChild?.classList.contains("stack") ? panel.firstElementChild : panel;
+    if (!stack || stack.querySelector("[data-back-to-updates]")) return;
+    stack.prepend(updatesBackControl("fleetBackToUpdates"));
+  }
+
+  function renderSettingsUpdatesLanding() {
+    $("settingsPanel").innerHTML = `<div class="stack" id="updatesLandingPanel">
+      <div class="row wrap spread"><h2>Updates</h2><span class="small muted">${hubScope()} · Selected computer: ${esc(machineName(state.node))}</span></div>
+      <article class="card flat settings-section" data-updates-action="computers">
+        <div class="card-title settings-section-head"><div><h3>Computer updates</h3><p class="small muted">Per computer</p></div><button type="button" class="button ghost" id="updatesComputers" data-updates-open="computers">Review computer updates</button></div>
+        <div class="settings-section-body">
+          <p>Daemon and component reviews live on Computers for one selected computer at a time. Installing can restart Orqella and interrupt its apps and Terminal sessions; save work there first.</p>
+        </div>
+      </article>
+      <article class="card flat settings-section" data-updates-action="interfaces">
+        <div class="card-title settings-section-head"><div><h3>Interface updates</h3><p class="small muted">Serving hub</p></div><button type="button" class="button ghost" id="updatesInterfaces" data-updates-open="interfaces">Review interface updates</button></div>
+        <div class="settings-section-body">
+          <p>Interface updates replace the dashboard files served by this hub while the daemon keeps running. Reloading to use them can discard unsaved work in this tab; finish or copy drafts first.</p>
+        </div>
+      </article>
+      <article class="card flat settings-section" data-updates-action="fleet">
+        <div class="card-title settings-section-head"><div><h3>App fleet updates</h3><p class="small muted">Each target computer</p></div><button type="button" class="button ghost" id="updatesFleet" data-updates-open="fleet">Review fleet updates</button></div>
+        <div class="settings-section-body">
+          <p>App updates are reviewed on Fleet for each app and computer. Applying can restart an app or its background program and interrupt active work; customized code and source changes need individual review.</p>
+        </div>
+      </article>
+    </div>`;
+    const open = tab => {
+      showSettingsTab(tab);
+      focusPage(tab);
+    };
+    $("updatesComputers").onclick = () => open("computers");
+    $("updatesInterfaces").onclick = () => open("interfaces");
+    $("updatesFleet").onclick = () => open("fleet");
+  }
+
   function renderSettingsUpdates() {
     $("settingsPanel").innerHTML = `<div class="stack" id="updatesPanel">
+      <button type="button" class="button ghost settings-back-to-updates" id="interfacesBackToUpdates" data-back-to-updates aria-label="Back to Updates">← Back to Updates</button>
       <article class="card flat settings-section" id="shellSettings">
         <div class="card-title settings-section-head"><div><h2>Shell updates</h2><p class="small muted">${hubScope()}</p><p class="small muted" style="margin:4px 0 0" id="shellStatusLine">Loading…</p></div><button class="button ghost small-button" id="shellCheck">Check hub for updates</button></div>
         <div class="settings-section-body">
@@ -1843,13 +1944,31 @@
         </div>
       </article>
     </div>`;
+    $("interfacesBackToUpdates").onclick = () => {
+      showSettingsTab("updates");
+      focusPage("updates");
+    };
     fleet.bindShellSettings();
   }
 
   function renderSettingsCatalog() {
-    $("settingsPanel").innerHTML = `<div class="stack" id="catalogPanel">
+    const container = $("catalogView");
+    if (!container) return;
+    const identity = { hub: state.info?.config?.machine_id, node: state.node, machine: machineIdentity() };
+    const existing = container.firstElementChild;
+    if (existing) {
+      if (existing.dataset.catalogHub === (identity.hub || "") &&
+          existing.dataset.catalogNode === (identity.node || "") &&
+          existing.dataset.catalogMachine === (identity.machine || "")) {
+        const scope = existing.querySelector("[data-catalog-scope]");
+        if (scope) scope.innerHTML = `Selected machine: <b>${esc(machineName(state.node))}</b>. Installs and builds run on this machine.`;
+        return;
+      }
+      resetCatalogState();
+    }
+    container.innerHTML = `<div class="stack catalog-layout" id="catalogPanel" data-catalog-hub="${esc(identity.hub || "")}" data-catalog-node="${esc(identity.node || "")}" data-catalog-machine="${esc(identity.machine || "")}">
       <article class="card flat settings-section" id="moduleIndexSettings">
-        <div class="card-title settings-section-head"><div><h2>Browse apps</h2><p class="small muted" style="margin:4px 0 0">Selected machine: <b>${esc(machineName(state.node))}</b>. Installs and builds run on this machine.</p></div><div class="row wrap"><button class="button ghost small-button" type="button" id="moduleIndexRefresh">Refresh</button><button class="button small-button" id="newModule">Build</button></div></div>
+        <div class="card-title settings-section-head"><div><h2>Browse apps</h2><p class="small muted" style="margin:4px 0 0" data-catalog-scope>Selected machine: <b>${esc(machineName(state.node))}</b>. Installs and builds run on this machine.</p></div><div class="row wrap"><button class="button ghost small-button" type="button" id="moduleIndexRefresh">Refresh</button><button class="button small-button" id="newModule">Build</button></div></div>
         <div class="settings-section-body">
           <details class="module-install-advanced">
             <summary>Install from a URL or local path</summary>
@@ -2794,7 +2913,7 @@
         <summary>Source &amp; developer tools</summary>
         <p class="small muted">Source: ${esc(module.source || "unknown")}${module.git_signer ? `<br>Last Git release: <span class="mono">${esc(module.git_signer)}</span>` : ""}</p>
         <p class="small muted" style="margin:8px 0 10px">${gitLine}</p>
-        ${indexManaged ? '<button class="button ghost small-button" data-open-index type="button" style="margin-bottom:10px">View in module index</button>' : ""}
+        ${indexManaged ? '<button class="button ghost small-button" data-open-index type="button" style="margin-bottom:10px">View in Browse apps</button>' : ""}
         <div class="row wrap"><button class="button ghost small-button" data-git-update="${esc(module.id)}" ${git.is_repo && String(module.source || "").startsWith("git:") ? "" : "disabled"}>Update from git (developer)</button><button class="button ghost small-button" data-git-checkpoint="${esc(module.id)}">Checkpoint</button></div>
       </details>
       ${module.backend === "sidecar" ? `<details class="card flat app-settings-details" data-app-details="troubleshooting">
@@ -2997,6 +3116,7 @@
   global.OrqellaSettings = {
     pageForTask,
     focusPage,
+    focusCatalogPage,
     openTask,
     refreshAccess,
     get themeBusy() { return themeBusy; },
@@ -3011,6 +3131,7 @@
     confirmTargetChange,
     install,
     renderSettings,
+    renderSettingsCatalog,
     renderSettingsModules,
     renderSettingsDashboards,
     renderSettingsGeneral,

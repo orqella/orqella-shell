@@ -179,3 +179,44 @@ test("loadViewState keeps private module paths as a return screen", () => {
   assert.deepEqual(saved.returnLauncher, { node: "local", id: "demo-page" });
   assert.doesNotMatch(JSON.stringify(JSON.parse(Store.storage().getItem("orqella.view.v1"))), /private|handoff|secret/);
 });
+
+test("catalog view state persists checked target identity and migrates legacy settings/catalog state", () => {
+  const { Store } = load();
+  Store.saveViewState({
+    view: "catalog", node: "local",
+    info: { config: { machine_id: "fixture" } }, nodes: [],
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(Store.loadViewState().catalogResume)), {
+    app: "apps", hub: "fixture", node: "local", machine: "fixture",
+  });
+  const stored = JSON.parse(Store.storage().getItem("orqella.view.v1"));
+  assert.equal(stored.view, "catalog");
+  assert.deepEqual(stored.catalog, { app: "apps", hub: "fixture", node: "local", machine: "fixture" });
+  Store.saveViewState({
+    view: "catalog", node: "peer",
+    info: { config: { machine_id: "fixture" } },
+    nodes: [{ id: "peer", machine_id: "peer-a" }],
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(Store.loadViewState().catalogResume)), {
+    app: "apps", hub: "fixture", node: "peer", machine: "peer-a",
+  });
+  Store.saveViewState({
+    view: "catalog", node: "peer-machine",
+    info: { config: { machine_id: "fixture" } },
+    nodes: [{ id: "peer-machine" }],
+  });
+  assert.equal(Store.loadViewState().catalogResume.machine, "peer-machine");
+  Store.storage().setItem("orqella.view.v1", JSON.stringify({
+    view: "settings",
+    settings: { page: "catalog", hub: "fixture", node: "local", machine: "fixture" },
+  }));
+  assert.deepEqual(JSON.parse(JSON.stringify(Store.loadViewState().catalogResume)), {
+    app: "apps", hub: "fixture", node: "local", machine: "fixture",
+  });
+  Store.storage().setItem("orqella.view.v1", JSON.stringify({
+    view: "catalog",
+    catalog: { app: "apps", hub: "local", node: "local", machine: "local" },
+  }));
+  assert.equal(Store.loadViewState().catalogResume, undefined);
+  assert.equal(Store.loadViewState().view, "home");
+});

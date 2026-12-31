@@ -16,7 +16,7 @@
   const VIEW_KEY = "orqella.view.v1";
   const STARTUP_KEY = "orqella.startup.v1";
   const settingsPages = new Set(["index", "general", "appearance", "computers", "access",
-    "agents", "dashboards", "modules", "catalog", "interfaces", "fleet", "backups", "advanced", "about"]);
+    "agents", "dashboards", "modules", "updates", "interfaces", "fleet", "backups", "advanced", "about"]);
   const identifier = value => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$/.test(value);
 
   // Only migrate stock data whose previous owner is known. Never assign
@@ -196,15 +196,32 @@
       const view = stored.view;
       if (view === "settings" && stored.settings) {
         const saved = stored.settings;
-        if (!settingsPages.has(saved.page) || !identifier(saved.hub) || saved.hub === "local" ||
-            !identifier(saved.node) || !identifier(saved.machine) || saved.machine === "local" ||
-            (saved.node === "local" && saved.machine !== saved.hub) ||
+        const validTarget = identifier(saved.hub) && saved.hub !== "local" &&
+          identifier(saved.node) && identifier(saved.machine) && saved.machine !== "local" &&
+          !(saved.node === "local" && saved.machine !== saved.hub);
+        if (saved.page === "catalog") {
+          if (!validTarget) return fallback;
+          return { ...fallback, catalogResume: {
+            app: "apps", hub: saved.hub, node: saved.node, machine: saved.machine,
+          } };
+        }
+        if (!settingsPages.has(saved.page) || !validTarget ||
             (saved.app != null && !identifier(saved.app))) return fallback;
         // Restore through the ordinary checked settings route after fresh
         // inventory. Do not mount a remembered target's controls beforehand.
         return { ...fallback, settingsResume: {
           page: saved.page, hub: saved.hub, node: saved.node, machine: saved.machine,
           ...(saved.app && { app: saved.app }),
+        } };
+      }
+      if (view === "catalog" && stored.catalog) {
+        const saved = stored.catalog;
+        if (saved.app !== "apps" || !identifier(saved.hub) || saved.hub === "local" ||
+            !identifier(saved.node) || !identifier(saved.machine) || saved.machine === "local" ||
+            (saved.node === "local" && saved.machine !== saved.hub)) return fallback;
+        // Restore through the validated browse route after fresh inventory.
+        return { ...fallback, catalogResume: {
+          app: "apps", hub: saved.hub, node: saved.node, machine: saved.machine,
         } };
       }
       if ((view === "app-return" || view === "module-return") && typeof stored.launcher?.node === "string" &&
@@ -257,9 +274,20 @@
   function saveViewState(state) {
     try {
       let { view, node } = state;
+      if (view === "catalog") {
+        const hub = state.info?.config?.machine_id;
+        const target = state.nodes?.find(item => item.id === node);
+        const machine = node === "local" ? hub : target?.machine_id || target?.id;
+        if (identifier(hub) && hub !== "local" && identifier(node) && identifier(machine) &&
+            machine !== "local" && !(node === "local" && machine !== hub)) {
+          storage().setItem(VIEW_KEY, JSON.stringify({ view, catalog: { app: "apps", hub, node, machine } }));
+          return;
+        }
+      }
       if (view === "settings") {
         const hub = state.info?.config?.machine_id;
-        const machine = node === "local" ? hub : state.nodes?.find(item => item.id === node)?.machine_id;
+        const target = state.nodes?.find(item => item.id === node);
+        const machine = node === "local" ? hub : target?.machine_id || target?.id;
         if (identifier(hub) && hub !== "local" && identifier(node) && identifier(machine) &&
             machine !== "local" && settingsPages.has(state.settingsTab)) {
           storage().setItem(VIEW_KEY, JSON.stringify({ view, settings: {

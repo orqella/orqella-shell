@@ -17,6 +17,7 @@ test("change history stays on the hub and opens review screens without applying 
     <button id="showModuleHistory">History &amp; recovery</button>
     <div id="settingsModulePanel"><details><summary>Troubleshooting</summary><button data-sidecar-log="demo">Show log</button></details></div>
     <button data-machine-action="local">Check for updates</button>
+    <h2 id="updatesHeading" tabindex="-1">Updates</h2>
     <div id="history"></div>`);
   await loadActivity(page);
   await page.addScriptTag({ path: new URL("../js/history.js", import.meta.url).pathname });
@@ -27,7 +28,12 @@ test("change history stays on the hub and opens review screens without applying 
     };
     window.calls = [];
     window.state = state;
-    window.OrqellaSettings = { openTask: task => calls.push(`settings:${task}`) };
+    window.OrqellaSettings = {
+      openTask: task => {
+        calls.push(`settings:${task}`);
+        if (task === "updates") document.getElementById("updatesHeading").focus({ preventScroll: true });
+      },
+    };
     document.querySelector("[data-view]").onclick = () => calls.push("build");
     document.getElementById("showModuleHistory").onclick = () => calls.push("review");
     document.querySelector("[data-sidecar-log]").onclick = () => calls.push("unexpected log");
@@ -58,7 +64,8 @@ test("change history stays on the hub and opens review screens without applying 
   assert.doesNotMatch(await history.innerText(), /private/);
   await button("Build sessions").click();
   await button("Update controls").click();
-  assert.equal(await page.evaluate(() => document.activeElement.dataset.machineAction), "local");
+  assert.equal(await page.evaluate(() => document.activeElement.id), "updatesHeading");
+  assert.notEqual(await page.evaluate(() => document.activeElement.dataset.machineAction), "local");
   await button("Go to sidecar log").click();
   assert.equal(await page.evaluate(() => document.activeElement.dataset.sidecarLog), "demo");
   await button("Review saved copies").first().click();

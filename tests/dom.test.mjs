@@ -595,9 +595,32 @@ async function withPage(fn, {
 }
 
 async function openSettingsPage(page, id) {
-  await page.locator(".settings-layout").waitFor();
-  if (await page.locator("#settingsBack").isVisible()) await page.click("#settingsBack");
-  await page.click(`[data-settings-tab='${id}']`);
+  await page.waitForSelector("#app:visible");
+  if (!(await page.locator("#settingsView").isVisible())) {
+    await page.click("[data-view='settings']");
+    await page.waitForSelector(".settings-layout:visible");
+  }
+  while (await page.locator("#settingsBack").isVisible() &&
+      await page.locator(".settings-layout[data-settings-index='true']").count() === 0) {
+    await page.click("#settingsBack");
+  }
+  if (id === "interfaces" || id === "fleet") {
+    await page.click("[data-settings-tab='updates']");
+    await page.click(`[data-updates-open='${id}']`);
+  } else {
+    await page.click(`[data-settings-tab='${id}']`);
+  }
+}
+
+async function openCatalog(page) {
+  await page.waitForSelector("#app:visible");
+  if (await page.locator("#catalogView").isVisible() && await page.locator("#catalogPanel:visible").count()) return;
+  if (!(await page.locator("#ecosystem").isVisible().catch(() => false))) {
+    await page.click(".brand");
+    await page.waitForSelector("#ecosystem");
+  }
+  await page.click("#ecoAdd");
+  await page.waitForSelector("#catalogPanel:visible");
 }
 
 test("two verified browsers merge stale edits against an isolated real daemon",
@@ -1408,8 +1431,7 @@ test("index picker manages Git sources and keeps the reviewed peer release on bo
       return route.fulfill({ json: body.preview ? { plan } : { ok: true, module: plan } });
     });
     await page.reload();
-    await page.click("[data-view='settings']");
-    await page.click("[data-settings-tab='catalog']");
+    await openCatalog(page);
     await page.selectOption("#indexPicker", "local");
     await page.getByText("Local build", { exact: true }).waitFor();
     assert.ok(await page.locator("[data-install-index]").isDisabled());
@@ -1441,14 +1463,17 @@ test("index picker manages Git sources and keeps the reviewed peer release on bo
     }
     assert.equal(writes[2].preview, true);
     assert.equal(writes[3].confirmation, "c".repeat(64));
+    await page.goBack();
+    await page.waitForSelector("#catalogPanel:visible");
+    assert.equal(new URL(page.url()).searchParams.get("browse"), "apps");
+    assert.equal(await page.inputValue("#indexPicker"), peer);
     assert.deepEqual(errors, []);
   }, { viewport: { width: 390, height: 800 } });
 });
 
 test("a late or unavailable HTTPS index cannot replace the active catalog", { skip: domSkip }, async () => {
   await withPage(async (page, errors) => {
-    await page.click("[data-view='settings']");
-    await page.click("[data-settings-tab='catalog']");
+    await openCatalog(page);
     await page.waitForSelector(".module-index-item");
     assert.ok(await page.locator("#indexSources").isHidden(), "legacy hubs use their default catalog");
     await page.route("**/api/v1/info", route => {
@@ -1468,8 +1493,7 @@ test("a late or unavailable HTTPS index cannot replace the active catalog", { sk
       delayed = route;
     });
     await page.reload();
-    await page.click("[data-view='settings']");
-    await page.click("[data-settings-tab='catalog']");
+    await openCatalog(page);
     await page.waitForSelector("#indexPicker");
     const pending = page.waitForRequest(req => req.url().endsWith("/modules/lifecycle") && req.postDataJSON().index_source === endpoint);
     await page.selectOption("#indexPicker", endpoint);
@@ -1491,6 +1515,853 @@ test("a late or unavailable HTTPS index cannot replace the active catalog", { sk
   });
 });
 
+test("Browse apps is a separate retained view with canonical route, lazy reads, and local-only drafts", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    const indexRequests = [];
+    page.on("request", request => {
+      if (new URL(request.url()).pathname.endsWith("/module-index")) indexRequests.push(new URL(request.url()).pathname);
+    });
+    await page.waitForSelector("#ecosystem");
+    assert.equal(indexRequests.length, 0);
+    assert.equal(await page.locator("#catalogView").isVisible(), false);
+    assert.equal(await page.locator("#catalogPanel").count(), 0);
+    await page.click("#ecoAdd");
+    await page.waitForSelector("#catalogPanel:visible");
+    await page.waitForSelector(".module-index-item");
+    assert.equal(await page.locator("#settingsView").isVisible(), false);
+    assert.equal(await page.locator("#corePage").isVisible(), false);
+    assert.equal((await page.locator("#catalogPanel h2").innerText()).trim(), "Browse apps");
+    let url = new URL(page.url());
+    assert.equal(url.searchParams.get("browse"), "apps");
+    assert.equal(url.searchParams.get("browseHub"), "fixture");
+    assert.equal(url.searchParams.get("browseNode"), "local");
+    assert.equal(url.searchParams.get("browseMachine"), "fixture");
+    assert.equal(url.searchParams.has("settings"), false);
+    assert.ok(indexRequests.length > 0);
+    await page.locator("#moduleIndexSettings details.module-install-advanced > summary").first().click();
+    await page.fill("#installPath", "git+https://example.test/private-source.git");
+    await page.fill("#installBranch", "private-branch");
+    await page.fill("#moduleSearch", "Demo");
+    await page.evaluate(() => {
+      window.__catalogDraft = {
+        panel: document.getElementById("catalogPanel"),
+        search: document.getElementById("moduleSearch"),
+        path: document.getElementById("installPath"),
+        branch: document.getElementById("installBranch"),
+      };
+    });
+    const indexCount = indexRequests.length;
+    await page.click(".brand");
+    await page.waitForSelector("#ecosystem:visible");
+    assert.equal(await page.locator("#catalogView").isVisible(), false);
+    assert.equal(await page.evaluate(() => window.__catalogDraft.panel.isConnected), true);
+    assert.equal(await page.evaluate(() => document.getElementById("installPath").value), "git+https://example.test/private-source.git");
+    await page.goBack();
+    await page.waitForSelector("#catalogPanel:visible");
+    assert.equal(new URL(page.url()).searchParams.get("browse"), "apps");
+    assert.equal(await page.evaluate(() => window.__catalogDraft.panel === document.getElementById("catalogPanel")), true);
+    assert.equal(await page.inputValue("#installPath"), "git+https://example.test/private-source.git");
+    assert.equal(await page.inputValue("#moduleSearch"), "Demo");
+    await page.goForward();
+    await page.waitForSelector("#ecosystem:visible");
+    assert.equal(await page.locator("#catalogView").isVisible(), false);
+    assert.equal(await page.evaluate(() => document.getElementById("installPath").value), "git+https://example.test/private-source.git");
+    await page.click("[data-view='settings']");
+    await page.waitForSelector(".settings-layout:visible");
+    assert.equal(await page.locator("#catalogView").isVisible(), false);
+    await page.click("[data-settings-tab='appearance']");
+    await page.waitForSelector("#themeSettings h2:focus");
+    assert.equal(await page.evaluate(() => document.getElementById("moduleSearch").value), "Demo");
+    await page.click("[data-view='build']");
+    await page.waitForSelector("#buildPrompt:visible");
+    assert.equal(await page.evaluate(() => window.__catalogDraft.panel.isConnected), true);
+    await page.click(".brand");
+    await page.waitForSelector("#ecosystem:visible");
+    await page.click("#ecoAdd");
+    await page.waitForSelector("#catalogPanel:visible");
+    assert.equal(await page.evaluate(() => window.__catalogDraft.panel === document.getElementById("catalogPanel")), true);
+    assert.equal(await page.evaluate(() => window.__catalogDraft.search === document.getElementById("moduleSearch")), true);
+    assert.equal(await page.inputValue("#installPath"), "git+https://example.test/private-source.git");
+    assert.equal(await page.inputValue("#installBranch"), "private-branch");
+    assert.equal(await page.inputValue("#moduleSearch"), "Demo");
+    assert.equal(indexRequests.length, indexCount);
+    const stored = await page.evaluate(() => JSON.stringify({
+      local: Object.fromEntries(Object.keys(localStorage).map(key => [key, localStorage.getItem(key)])),
+      session: Object.fromEntries(Object.keys(sessionStorage).map(key => [key, sessionStorage.getItem(key)])),
+      history: history.state,
+      url: location.href,
+    }));
+    assert.doesNotMatch(stored, /private-source|private-branch/);
+    page.once("dialog", dialog => dialog.accept());
+    await page.reload();
+    await page.waitForSelector("#catalogPanel:visible");
+    await page.waitForSelector(".module-index-item");
+    url = new URL(page.url());
+    assert.equal(url.searchParams.get("browse"), "apps");
+    assert.equal(url.searchParams.get("browseNode"), "local");
+    assert.equal(url.searchParams.get("browseMachine"), "fixture");
+    assert.equal(await page.evaluate(() => document.getElementById("installPath").value), "");
+    assert.equal(await page.evaluate(() => document.getElementById("installBranch").value), "");
+    assert.equal(await page.evaluate(() => document.getElementById("moduleSearch").value), "");
+    assert.deepEqual(errors, []);
+  }, { dashboardHome: false, modules: [demoPage] });
+});
+
+test("Browse apps deep links redirect legacy settings/catalog, validate scope, and obey explicit routes", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    const root = new URL("/", page.url()).href;
+    const canonical = `${root}?browse=apps&browseHub=fixture&browseNode=local&browseMachine=fixture`;
+    await page.goto(canonical);
+    await page.waitForSelector("#catalogPanel h2:focus");
+    assert.equal(await page.locator("#catalogView").isVisible(), true);
+    assert.equal(await page.locator("#settingsView").isVisible(), false);
+    await page.goto(`${root}?settings=catalog`);
+    await page.waitForSelector("#catalogPanel h2:focus");
+    let url = new URL(page.url());
+    assert.equal(url.searchParams.get("browse"), "apps");
+    assert.equal(url.searchParams.get("browseHub"), "fixture");
+    assert.equal(url.searchParams.get("browseNode"), "local");
+    assert.equal(url.searchParams.get("browseMachine"), "fixture");
+    assert.equal(url.searchParams.has("settings"), false);
+    const writes = [];
+    page.on("request", request => {
+      if (["POST", "PUT", "DELETE"].includes(request.method())) writes.push(request.url());
+    });
+    for (const query of [
+      "browse=apps&browseHub=another-hub&browseNode=local&browseMachine=fixture",
+      "browse=apps&browseHub=fixture&browseNode=local&browseMachine=replaced",
+      "browse=wrong",
+      "browse=",
+    ]) {
+      await page.goto(`${root}?${query}`);
+      await page.getByRole("heading", { name: "Browse apps unavailable" }).waitFor();
+      assert.equal(await page.locator("#moduleIndexSettings").count(), 0);
+      assert.equal(await page.locator("#browseHome:focus").count(), 1);
+      await page.click("#browseHome");
+      await page.waitForSelector("#ecosystem");
+      url = new URL(page.url());
+      assert.equal(url.searchParams.has("browse"), false);
+      assert.equal(url.searchParams.has("settings"), false);
+    }
+    assert.deepEqual(writes, []);
+    await page.evaluate(() => OrqellaStore.saveStartupMode("home"));
+    await page.goto(canonical);
+    await page.waitForSelector("#catalogPanel h2:focus");
+    assert.equal(await page.evaluate(() => OrqellaStore.loadStartupMode()), "home");
+    await page.reload();
+    await page.waitForSelector("#catalogPanel h2:focus");
+    assert.equal(await page.locator("#catalogView").isVisible(), true);
+    await page.goto(root);
+    await page.waitForSelector("#ecosystem:visible");
+    assert.equal(await page.locator("#catalogView").isVisible(), false);
+    assert.deepEqual(errors, []);
+  }, { dashboardHome: false, modules: [demoPage] });
+});
+
+test("Browse apps remote node identity falls back to verified node ID and rejects replacement", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    const root = new URL("/", page.url()).href;
+    await page.waitForSelector("#ecosystem");
+    await page.click("#ecoAdd");
+    await page.waitForSelector("#catalogPanel:visible");
+    let url = new URL(page.url());
+    assert.equal(url.searchParams.get("browseNode"), "peer-machine");
+    assert.equal(url.searchParams.get("browseMachine"), "peer-machine");
+    assert.match(await page.locator("[data-catalog-scope]").innerText(), /Studio/);
+    assert.equal(await page.getAttribute("#catalogPanel", "data-catalog-node"), "peer-machine");
+    assert.equal(await page.getAttribute("#catalogPanel", "data-catalog-machine"), "peer-machine");
+    await page.goto(root);
+    await page.waitForSelector("#catalogPanel h2:focus");
+    url = new URL(page.url());
+    assert.equal(url.searchParams.get("browse"), "apps");
+    assert.equal(url.searchParams.get("browseNode"), "peer-machine");
+    assert.equal(url.searchParams.get("browseMachine"), "peer-machine");
+    assert.match(await page.locator("[data-catalog-scope]").innerText(), /Studio/);
+    const writes = [];
+    page.on("request", request => {
+      if (["POST", "PUT", "DELETE"].includes(request.method())) writes.push(request.url());
+    });
+    await page.route("**/api/v1/nodes", route => route.fulfill({ json: [
+      { id: "local", name: "Here", online: true, local: true },
+      { id: "peer-machine-replaced", name: "Studio", online: true },
+    ] }));
+    await page.goto(root);
+    await page.getByRole("heading", { name: "Browse apps unavailable" }).waitFor();
+    assert.match(await page.locator("#corePage").innerText(), /unavailable|identity has changed/i);
+    assert.equal(await page.locator("#moduleIndexSettings").count(), 0);
+    assert.equal(await page.locator("#browseHome:focus").count(), 1);
+    assert.deepEqual(writes, []);
+    assert.deepEqual(errors, []);
+  }, {
+    dashboardHome: false,
+    localStorage: { "orqella.node": "peer-machine" },
+    modules: [demoPage],
+    modulesByNode: { "peer-machine": [demoPage] },
+    nodes: [
+      { id: "local", name: "Here", online: true, local: true },
+      { id: "peer-machine", name: "Studio", online: true },
+    ],
+  });
+});
+
+test("Browse apps drafts guard target changes and purge on target change, hub change, and session end", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.route("**/api/v1/nodes/peer/module-index", route => route.fulfill({ json: demoIndex }));
+    await page.waitForSelector("#ecosystem");
+    await page.click("#ecoAdd");
+    await page.waitForSelector("#catalogPanel:visible");
+    await page.waitForSelector(".module-index-item");
+    await page.locator("#moduleIndexSettings details.module-install-advanced > summary").first().click();
+    await page.fill("#installPath", "git+https://example.test/draft.git");
+    await page.fill("#moduleSearch", "Demo");
+    await page.evaluate(() => { window.__catalogPanelBefore = document.getElementById("catalogPanel"); });
+    page.once("dialog", dialog => dialog.dismiss());
+    await page.click("#nodeButton");
+    await page.click('[data-node-id="peer"]');
+    await page.locator("#toasts", { hasText: "Machine switch cancelled. Your Settings drafts are unchanged." }).waitFor();
+    assert.equal(await page.textContent("#railNode"), "Here");
+    assert.equal(await page.locator("#catalogView").isVisible(), true);
+    assert.equal(await page.evaluate(() => window.__catalogPanelBefore === document.getElementById("catalogPanel")), true);
+    assert.equal(await page.inputValue("#installPath"), "git+https://example.test/draft.git");
+    const peerIndex = page.waitForRequest(request => new URL(request.url()).pathname === "/api/v1/nodes/peer/module-index");
+    page.once("dialog", dialog => dialog.accept());
+    await page.click("#nodeButton");
+    await page.click('[data-node-id="peer"]');
+    await page.waitForFunction(() => document.querySelector("#railNode")?.textContent === "Peer");
+    await peerIndex;
+    await page.waitForSelector("#catalogPanel[data-catalog-node='peer']:visible");
+    assert.equal(await page.getAttribute("#catalogPanel", "data-catalog-machine"), "peer");
+    assert.equal(await page.evaluate(() => window.__catalogPanelBefore === document.getElementById("catalogPanel")), false);
+    assert.equal(await page.inputValue("#installPath"), "");
+    assert.equal(await page.inputValue("#moduleSearch"), "");
+    const url = new URL(page.url());
+    assert.equal(url.searchParams.get("browseNode"), "peer");
+    assert.equal(url.searchParams.get("browseMachine"), "peer");
+    assert.deepEqual(errors, []);
+  }, { dashboardHome: false, modules: [demoPage], modulesByNode: { peer: [demoPage] }, nodes: launchNodes });
+
+  await withPage(async (page, errors) => {
+    await page.waitForSelector("#ecosystem");
+    await page.click("#ecoAdd");
+    await page.waitForSelector("#catalogPanel:visible");
+    await page.fill("#moduleSearch", "Hidden draft");
+    await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='appearance']");
+    await page.waitForSelector("#themeSettings h2:focus");
+    page.once("dialog", dialog => {
+      assert.match(dialog.message(), /Settings drafts/);
+      dialog.dismiss();
+    });
+    await page.click("#nodeButton");
+    await page.click('[data-node-id="peer"]');
+    await page.locator("#toasts", { hasText: "Machine switch cancelled. Your Settings drafts are unchanged." }).waitFor();
+    assert.equal(await page.textContent("#railNode"), "Here");
+    assert.equal(await page.evaluate(() => document.getElementById("moduleSearch")?.value), "Hidden draft");
+    page.once("dialog", dialog => dialog.accept());
+    await page.click("#nodeButton");
+    await page.click('[data-node-id="peer"]');
+    await page.waitForFunction(() => document.querySelector("#railNode")?.textContent === "Peer");
+    await page.waitForSelector("#themeSettings:visible");
+    assert.equal(await page.locator("#catalogPanel").count(), 0);
+    await page.click(".brand");
+    await page.waitForSelector("#ecosystem:visible");
+    await page.click("#ecoAdd");
+    await page.waitForSelector("#catalogPanel:visible");
+    assert.equal(await page.getAttribute("#catalogPanel", "data-catalog-node"), "peer");
+    assert.equal(await page.inputValue("#moduleSearch"), "");
+    assert.deepEqual(errors, []);
+  }, { dashboardHome: false, modules: [demoPage], modulesByNode: { peer: [demoPage] }, nodes: launchNodes });
+
+  await withPage(async (page, errors) => {
+    await page.waitForSelector("#ecosystem");
+    await page.click("#ecoAdd");
+    await page.waitForSelector("#catalogPanel:visible");
+    await page.fill("#moduleSearch", "Hidden hub draft");
+    await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='agents']");
+    await page.route("**/api/v1/info", route => {
+      const data = info(new URL(route.request().url()).origin);
+      data.config.machine_id = "replacement-hub";
+      data.config.agent = { ...data.config.agent, command: "replacement-command" };
+      return route.fulfill({ json: data });
+    });
+    await page.click("#reloadAgent");
+    await page.waitForFunction(() => document.getElementById("agentCommand")?.value === "replacement-command");
+    await page.click(".brand");
+    await page.waitForSelector("#ecosystem:visible");
+    assert.equal(await page.locator("#catalogPanel").count(), 0);
+    assert.equal(await page.locator("#settingsView").evaluate(view => view.childElementCount), 0);
+    await page.click("#ecoAdd");
+    await page.waitForSelector("#catalogPanel:visible");
+    assert.equal(await page.inputValue("#moduleSearch"), "");
+    assert.equal(new URL(page.url()).searchParams.get("browseHub"), "replacement-hub");
+    await page.fill("#moduleSearch", "Purge on session end");
+    assert.equal(await page.evaluate(() => {
+      const event = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    }), true);
+    await page.evaluate(() => OrqellaSettings.endSession());
+    assert.equal(await page.locator("#catalogPanel").count(), 0);
+    assert.equal(await page.locator("#catalogView").evaluate(view => view.childElementCount), 0);
+    assert.equal(await page.locator("#settingsView").evaluate(view => view.childElementCount), 0);
+    assert.equal(await page.evaluate(() => {
+      const event = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    }), false);
+    assert.deepEqual(errors, []);
+  }, { dashboardHome: false, modules: [demoPage] });
+});
+
+test("Browse apps retains the selected source and result across Home, Settings, and Build", { skip: domSkip }, async () => {
+  const support = { api: "1.1", sdk: 1, broker: 1, features: ["modules.index.sources", "modules.lifecycle.release-review"] };
+  const endpoint = "https://example.test/team-index.json";
+  const calls = [];
+  await withPage(async (page, errors) => {
+    await page.route("**/api/v1/info", route => {
+      const data = info(new URL(route.request().url()).origin);
+      data.platform.local = support;
+      return route.fulfill({ json: data });
+    });
+    await page.route("**/api/v1/nodes/local/modules/lifecycle", route => {
+      const body = route.request().postDataJSON();
+      if (body.action === "index_sources") return route.fulfill({ json: { sources: [
+        { source: "", name: "Official" }, { source: endpoint, name: "Team" },
+      ] } });
+      if (body.action === "index_catalog") {
+        calls.push(body.index_source);
+        return route.fulfill({ json: { index_url: endpoint, modules: [
+          { ...demoIndex.modules[0], name: "Team app", official: false, source_type: "git" },
+        ] } });
+      }
+      return route.fulfill({ json: {} });
+    });
+    await page.reload();
+    await page.waitForSelector("#ecosystem");
+    await openCatalog(page);
+    await page.waitForSelector("#indexPicker:visible");
+    await page.selectOption("#indexPicker", endpoint);
+    await page.getByText("Team app", { exact: true }).waitFor();
+    const catalogCalls = calls.filter(source => source === endpoint).length;
+    assert.equal(catalogCalls, 1);
+    await page.click(".brand");
+    await page.waitForSelector("#ecosystem:visible");
+    await page.click("[data-view='settings']");
+    await page.waitForSelector(".settings-layout:visible");
+    await page.click("[data-settings-tab='appearance']");
+    await page.waitForSelector("#themeSettings h2:focus");
+    await page.click("[data-view='build']");
+    await page.waitForSelector("#buildPrompt:visible");
+    await page.click(".brand");
+    await page.waitForSelector("#ecosystem:visible");
+    await page.click("#ecoAdd");
+    await page.waitForSelector("#catalogPanel:visible");
+    assert.equal(await page.inputValue("#indexPicker"), endpoint);
+    await page.getByText("Team app", { exact: true }).waitFor();
+    assert.equal(calls.filter(source => source === endpoint).length, catalogCalls);
+    assert.deepEqual(errors, []);
+  }, { dashboardHome: false, modules: [demoModule] });
+});
+
+test("Browse apps cancels an in-flight install review when navigation leaves the view", { skip: domSkip }, async () => {
+  const support = { api: "1.1", sdk: 1, broker: 1, features: ["modules.index.sources", "modules.lifecycle.release-review"] };
+  await withPage(async (page, errors) => {
+    let releasePreview;
+    const previewPending = new Promise(resolve => { releasePreview = resolve; });
+    const submissions = [];
+    await page.route("**/api/v1/info", route => {
+      const data = info(new URL(route.request().url()).origin);
+      data.platform.local = support;
+      return route.fulfill({ json: data });
+    });
+    await page.route("**/api/v1/nodes/local/module-index", route => route.fulfill({ json: {
+      ...demoIndex, modules: [{ ...demoIndex.modules[0], change_action: "install", index_digest: "b".repeat(64) }],
+    } }));
+    await page.route("**/api/v1/nodes/local/modules/lifecycle", async route => {
+      const body = route.request().postDataJSON();
+      if (body.action === "index_sources") return route.fulfill({ json: { sources: [{ source: "", name: "Official" }] } });
+      if (body.action === "index_catalog") return route.fulfill({ json: { modules: [
+        { ...demoIndex.modules[0], change_action: "install", index_digest: "b".repeat(64) },
+      ] } });
+      submissions.push(body);
+      if (body.preview) {
+        await previewPending;
+        return route.fulfill({ json: { plan: {
+          id: "demo-index", source: "index:demo-index", version: "1.0.0", digest: "a".repeat(64),
+          confirmation: "c".repeat(64), action: "install", customized: false, source_changed: false,
+          signer_changed: false, changed_files: [], added_permissions: [], pending_permissions: [],
+          removed_permissions: [], shared_files: [],
+        } } });
+      }
+      return route.fulfill({ json: { ok: true, module: { ...demoPage, id: "demo-index" } } });
+    });
+    await page.reload();
+    await page.waitForSelector("#ecosystem");
+    await openCatalog(page);
+    await page.waitForSelector("[data-install-index]");
+    await page.click("[data-install-index]");
+    await page.waitForFunction(() => document.querySelector("[data-install-index]")?.disabled === true);
+    await page.click(".brand");
+    await page.waitForSelector("#ecosystem:visible");
+    releasePreview();
+    await page.waitForTimeout(120);
+    assert.equal(submissions.filter(body => !body.preview).length, 0);
+    assert.equal(await page.locator("dialog.change-review").count(), 0);
+    assert.deepEqual(errors, []);
+  }, { dashboardHome: false, modules: [demoModule] });
+});
+
+test("overlapping route restores cannot let an aborted navigation replace the latest route", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    const root = new URL("/", page.url()).href;
+    await page.goto(`${root}?settings=appearance&settingsHub=fixture&settingsNode=local&settingsMachine=fixture`);
+    await page.waitForSelector("#themeSettings h2:focus");
+    let requests = 0;
+    let firstSeen;
+    const firstRequest = new Promise(resolve => { firstSeen = resolve; });
+    let releaseGate;
+    const gate = new Promise(resolve => { releaseGate = resolve; });
+    await page.route("**/api/v1/nodes/peer/modules", async route => {
+      requests++;
+      if (requests === 1) firstSeen();
+      await gate;
+      await route.fallback();
+    });
+    const remote = `${root}?settings=appearance&settingsHub=fixture&settingsNode=peer&settingsMachine=peer`;
+    await page.evaluate(url => {
+      history.pushState({ orqellaSettingsRoute: true }, "", url);
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    }, remote);
+    await firstRequest;
+    await page.waitForTimeout(80);
+    releaseGate();
+    await page.waitForSelector("#themeSettings h2:focus");
+    assert.equal(await page.locator("#railNode").innerText(), "Peer");
+    assert.equal(await page.getByRole("heading", { name: "Settings unavailable" }).count(), 0);
+    assert.equal(new URL(page.url()).searchParams.get("settingsNode"), "peer");
+    assert.equal(new URL(page.url()).searchParams.get("settingsMachine"), "peer");
+    assert.deepEqual(errors, []);
+  }, {
+    dashboardHome: false,
+    modules: [demoModule, demoPage],
+    modulesByNode: { peer: [demoModule, demoPage] },
+    nodes: launchNodes,
+  });
+});
+
+test("in-app route restore rechecks fresh target identity before mounting controls", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    const root = new URL("/", page.url()).href;
+    await page.goto(`${root}?settings=appearance&settingsHub=fixture&settingsNode=local&settingsMachine=fixture`);
+    await page.waitForSelector("#themeSettings h2:focus");
+    const writes = [];
+    page.on("request", request => {
+      if (["POST", "PUT", "DELETE"].includes(request.method())) writes.push(request.url());
+    });
+    await page.route("**/api/v1/nodes", route => route.fulfill({ json: [
+      { id: "local", name: "Here", online: true, local: true },
+      { id: "peer", name: "Peer", online: true, machine_id: "peer-b" },
+    ] }));
+    const pop = url => page.evaluate(target => {
+      history.pushState({ orqellaSettingsRoute: true }, "", target);
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    }, url);
+    await pop(`${root}?settings=appearance&settingsHub=fixture&settingsNode=peer&settingsMachine=peer-a`);
+    await page.getByRole("heading", { name: "Settings unavailable" }).waitFor();
+    assert.match(await page.locator("#corePage").innerText(), /identity has changed/i);
+    assert.equal(await page.locator("#settingsView").isVisible(), false);
+    assert.equal(await page.locator("#themeSettings").isVisible(), false);
+    assert.equal(await page.locator("[data-settings-tab]:visible").count(), 0);
+    await pop(`${root}?settings=appearance&settingsHub=fixture&settingsNode=peer&settingsMachine=peer-b`);
+    await page.waitForSelector("#themeSettings h2:focus");
+    assert.equal(await page.locator("#railNode").innerText(), "Peer");
+    assert.equal(new URL(page.url()).searchParams.get("settingsMachine"), "peer-b");
+    assert.deepEqual(writes, []);
+    assert.deepEqual(errors, []);
+  }, {
+    dashboardHome: false,
+    modules: [demoPage],
+    modulesByNode: { peer: [demoPage] },
+    nodes: [
+      { id: "local", name: "Here", online: true, local: true },
+      { id: "peer", name: "Peer", online: true, machine_id: "peer-a" },
+    ],
+  });
+});
+
+test("route restore refuses cached identity when fresh inventory fails and retries with retained drafts", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    const root = new URL("/", page.url()).href;
+    await page.goto(`${root}?settings=appearance&settingsHub=fixture&settingsNode=local&settingsMachine=fixture`);
+    await page.waitForSelector("#themeSettings h2:focus");
+    await page.fill("#themePrompt", "Keep this local draft");
+    const writes = [];
+    page.on("request", request => {
+      if (["POST", "PUT", "DELETE"].includes(request.method())) writes.push(request.url());
+    });
+    let failNodes = true;
+    await page.route("**/api/v1/nodes", route => {
+      if (failNodes) return route.fulfill({ status: 503, json: { error: "inventory unavailable" } });
+      return route.fallback();
+    });
+    await page.evaluate(url => {
+      history.pushState({ orqellaSettingsRoute: true }, "", url);
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    }, `${root}?settings=modules&settingsHub=fixture&settingsNode=local&settingsMachine=fixture`);
+    await page.getByRole("heading", { name: "Settings unavailable" }).waitFor();
+    assert.match(await page.locator("#corePage").innerText(), /could not refresh computers.*try again/i);
+    assert.equal(await page.locator("#settingsRetry:focus").count(), 1);
+    assert.equal(await page.locator("#settingsView").isVisible(), false);
+    assert.equal(await page.locator("#appsPanel").count(), 0);
+    assert.equal(await page.locator("[data-settings-tab]:visible").count(), 0);
+    assert.equal(await page.evaluate(() => document.getElementById("themePrompt")?.isConnected === true &&
+      document.getElementById("themePrompt").value), "Keep this local draft");
+    assert.equal(new URL(page.url()).searchParams.get("settings"), "modules");
+    assert.deepEqual(writes, []);
+    failNodes = false;
+    await page.click("#settingsRetry");
+    await page.waitForSelector("#settingsPanel h2:focus");
+    assert.equal((await page.locator("#settingsPanel h2:focus").innerText()).trim(), "Apps");
+    assert.equal(await page.locator("#settingsView").isVisible(), true);
+    assert.equal(await page.locator("#appsPanel").isVisible(), true);
+    assert.equal(await page.evaluate(() => document.getElementById("themePrompt")?.isConnected === true &&
+      document.getElementById("themePrompt").value), "Keep this local draft");
+    assert.equal(new URL(page.url()).searchParams.get("settings"), "modules");
+    assert.deepEqual(writes, []);
+    assert.deepEqual(errors, []);
+  }, { dashboardHome: false, modules: [demoPage] });
+});
+
+test("Browse apps route restore refuses cached identity on fresh inventory failure and retries with retained drafts", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    const root = new URL("/", page.url()).href;
+    const canonical = `${root}?browse=apps&browseHub=fixture&browseNode=local&browseMachine=fixture`;
+    await page.goto(canonical);
+    await page.waitForSelector("#catalogPanel h2:focus");
+    await page.evaluate(() => { document.getElementById("installPath").value = "git+https://example.test/retained-browse.git"; });
+    const writes = [];
+    page.on("request", request => {
+      if (["POST", "PUT", "DELETE"].includes(request.method())) writes.push(request.url());
+    });
+    let failNodes = true;
+    await page.route("**/api/v1/nodes", route => {
+      if (failNodes) return route.fulfill({ status: 503, json: { error: "inventory unavailable" } });
+      return route.fallback();
+    });
+    await page.click(".brand");
+    await page.waitForSelector("#ecosystem:visible");
+    await page.evaluate(url => {
+      history.pushState({ orqellaSettingsRoute: true }, "", url);
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    }, canonical);
+    await page.getByRole("heading", { name: "Browse apps unavailable" }).waitFor();
+    assert.match(await page.locator("#corePage").innerText(), /could not refresh computers.*try again/i);
+    assert.equal(await page.locator("#browseRetry:focus").count(), 1);
+    assert.equal(await page.locator("#catalogView").isVisible(), false);
+    assert.equal(await page.locator("[data-install-index]:visible").count(), 0);
+    assert.equal(await page.evaluate(() => document.getElementById("installPath")?.isConnected === true &&
+      document.getElementById("installPath").value), "git+https://example.test/retained-browse.git");
+    assert.deepEqual(writes, []);
+    failNodes = false;
+    await page.click("#browseRetry");
+    await page.waitForSelector("#catalogPanel h2:focus");
+    assert.equal(await page.locator("#catalogView").isVisible(), true);
+    assert.equal(await page.inputValue("#installPath"), "git+https://example.test/retained-browse.git");
+    assert.equal(new URL(page.url()).searchParams.get("browse"), "apps");
+    assert.deepEqual(writes, []);
+    assert.deepEqual(errors, []);
+  }, { dashboardHome: false, modules: [demoPage] });
+});
+
+test("a stale rejected inventory refresh cannot overwrite a newer route", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    const root = new URL("/", page.url()).href;
+    await page.goto(`${root}?settings=appearance&settingsHub=fixture&settingsNode=local&settingsMachine=fixture`);
+    await page.waitForSelector("#themeSettings h2:focus");
+    let firstSeen;
+    const firstRequest = new Promise(resolve => { firstSeen = resolve; });
+    let releaseFirst;
+    const gate = new Promise(resolve => { releaseFirst = resolve; });
+    let calls = 0;
+    await page.route("**/api/v1/nodes", async route => {
+      calls++;
+      if (calls === 1) {
+        firstSeen();
+        await gate;
+        await route.fulfill({ status: 503, json: { error: "inventory unavailable" } }).catch(() => {});
+        return;
+      }
+      await route.fallback();
+    });
+    const pop = target => page.evaluate(url => {
+      history.pushState({ orqellaSettingsRoute: true }, "", url);
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    }, target);
+    await pop(`${root}?settings=modules&settingsHub=fixture&settingsNode=local&settingsMachine=fixture`);
+    await firstRequest;
+    await pop(`${root}?settings=about&settingsHub=fixture&settingsNode=local&settingsMachine=fixture`);
+    await page.waitForSelector("#aboutPanel h2:focus");
+    assert.equal(new URL(page.url()).searchParams.get("settings"), "about");
+    releaseFirst();
+    await page.waitForTimeout(150);
+    assert.equal(await page.getByRole("heading", { name: "Settings unavailable" }).count(), 0);
+    assert.equal(await page.locator("#aboutPanel").isVisible(), true);
+    assert.equal(await page.locator("#appsPanel").count(), 0);
+    assert.equal(new URL(page.url()).searchParams.get("settings"), "about");
+    assert.deepEqual(errors, []);
+  }, { dashboardHome: false, modules: [demoPage] });
+});
+
+test("cross-node route restores switch machines and superseded switches cannot mutate a newer route", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    const root = new URL("/", page.url()).href;
+    await page.goto(`${root}?settings=appearance&settingsHub=fixture&settingsNode=local&settingsMachine=fixture`);
+    await page.waitForSelector("#themeSettings h2:focus");
+    let peerSeen;
+    const peerRequest = new Promise(resolve => { peerSeen = resolve; });
+    let releasePeer;
+    const peerGate = new Promise(resolve => { releasePeer = resolve; });
+    await page.route("**/api/v1/nodes/peer/modules", async route => {
+      peerSeen();
+      await peerGate;
+      await route.fallback().catch(() => {});
+    });
+    const pop = target => page.evaluate(url => {
+      history.pushState({ orqellaSettingsRoute: true }, "", url);
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    }, target);
+    await pop(`${root}?settings=appearance&settingsHub=fixture&settingsNode=peer&settingsMachine=peer`);
+    await peerRequest;
+    await pop(`${root}?settings=about&settingsHub=fixture&settingsNode=local&settingsMachine=fixture`);
+    await page.waitForSelector("#aboutPanel h2:focus");
+    assert.equal(new URL(page.url()).searchParams.get("settings"), "about");
+    releasePeer();
+    await page.waitForTimeout(150);
+    assert.equal(await page.locator("#railNode").innerText(), "Here");
+    assert.equal(await page.evaluate(() => OrqellaStore.storage().getItem("orqella.node")), "local");
+    assert.equal(await page.locator("#aboutPanel").isVisible(), true);
+    assert.equal(await page.getByRole("heading", { name: "Settings unavailable" }).count(), 0);
+    assert.equal(new URL(page.url()).searchParams.get("settings"), "about");
+    assert.equal(new URL(page.url()).searchParams.get("settingsNode"), "local");
+    await page.unroute("**/api/v1/nodes/peer/modules");
+    await pop(`${root}?settings=appearance&settingsHub=fixture&settingsNode=peer&settingsMachine=peer`);
+    await page.waitForSelector("#themeSettings h2:focus");
+    assert.equal(await page.locator("#railNode").innerText(), "Peer");
+    assert.equal(await page.evaluate(() => OrqellaStore.storage().getItem("orqella.node")), "peer");
+    const url = new URL(page.url());
+    assert.equal(url.searchParams.get("settingsNode"), "peer");
+    assert.equal(url.searchParams.get("settingsMachine"), "peer");
+    assert.equal(await page.locator("#settingsView").isVisible(), true);
+    assert.deepEqual(errors, []);
+  }, {
+    dashboardHome: false,
+    modules: [demoPage],
+    modulesByNode: { peer: [demoPage] },
+    nodes: launchNodes,
+  });
+});
+
+test("every settings page deep-links and reloads without a full settings-root loss", { skip: domSkip }, async () => {
+  const pages = [
+    ["general", "General"], ["appearance", "Appearance"], ["modules", "Apps"],
+    ["dashboards", "Dashboards"], ["agents", "Agents"], ["computers", "Computers"],
+    ["access", "Access & devices"], ["updates", "Updates"], ["backups", "Backups"],
+    ["advanced", "Advanced"], ["about", "About Orqella"], ["interfaces", "Shell updates"],
+    ["fleet", "Fleet"],
+  ];
+  await withPage(async (page, errors) => {
+    const root = new URL("/", page.url()).href;
+    for (const [id, heading] of pages) {
+      await page.goto(`${root}?settings=${id}&settingsHub=fixture&settingsNode=local&settingsMachine=fixture`);
+      await page.waitForSelector("#settingsPanel h2:focus");
+      assert.equal((await page.locator("#settingsPanel h2:focus").innerText()).replace(/ \(\d+\)$/, "").trim(), heading, id);
+      assert.equal(new URL(page.url()).searchParams.get("settings"), id);
+      assert.equal(await page.locator("#settingsView").isVisible(), true);
+      await page.reload();
+      await page.waitForSelector("#settingsPanel h2:focus");
+      assert.equal((await page.locator("#settingsPanel h2:focus").innerText()).replace(/ \(\d+\)$/, "").trim(), heading, id);
+      assert.equal(new URL(page.url()).searchParams.get("settings"), id);
+    }
+    assert.deepEqual(errors, []);
+  }, { dashboardHome: false, modules: [demoPage] });
+});
+
+test("settings and Browse apps navigation works by keyboard with focus and Back/Forward", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.waitForSelector("#ecosystem");
+    await page.locator("#ecoAdd").focus();
+    await page.keyboard.press("Enter");
+    await page.waitForSelector("#catalogPanel:visible");
+    await page.waitForFunction(() => document.activeElement?.id === "moduleSearch");
+    await page.keyboard.type("Demo");
+    assert.equal(await page.locator(".module-index-item").count(), 1);
+    await page.locator("[data-view='settings']").focus();
+    await page.keyboard.press("Enter");
+    await page.waitForSelector(".settings-layout:visible");
+    await page.locator("#settingsSearch").focus();
+    await page.keyboard.press("Tab");
+    assert.equal(await page.evaluate(() => document.activeElement?.dataset.settingsTab), "general");
+    const appearance = page.locator("[data-settings-tab='appearance']");
+    await appearance.focus();
+    await page.keyboard.press("Enter");
+    await page.waitForSelector("#themeSettings h2:focus");
+    await page.locator("#settingsSearch").focus();
+    await page.keyboard.type("fleet");
+    assert.equal(await page.locator("[data-settings-tab]:visible").count(), 1);
+    await page.keyboard.press("Enter");
+    await page.waitForSelector("#updatesLandingPanel h2:focus");
+    const interfacesButton = page.locator("[data-updates-open='interfaces']");
+    await interfacesButton.focus();
+    await page.keyboard.press("Enter");
+    await page.waitForSelector("#shellSettings h2:focus");
+    const back = page.locator("#interfacesBackToUpdates");
+    await back.focus();
+    await page.keyboard.press("Enter");
+    await page.waitForSelector("#updatesLandingPanel h2:focus");
+    await page.goBack();
+    await page.waitForSelector("#shellSettings h2:focus");
+    await page.goForward();
+    await page.waitForSelector("#updatesLandingPanel h2:focus");
+    assert.deepEqual(errors, []);
+  }, { dashboardHome: false, modules: [demoPage] });
+
+  await withPage(async (page, errors) => {
+    await page.click("[data-view='settings']");
+    await page.waitForSelector("#settingsSearch");
+    const updates = page.locator("[data-settings-tab='updates']");
+    await updates.focus();
+    await page.keyboard.press("Enter");
+    await page.waitForSelector("#updatesLandingPanel h2:focus");
+    const interfacesButton = page.locator("[data-updates-open='interfaces']");
+    await interfacesButton.focus();
+    await page.keyboard.press("Enter");
+    await page.waitForSelector("#shellSettings h2:focus");
+    const back = page.locator("#settingsBack");
+    await back.focus();
+    await page.keyboard.press("Enter");
+    await page.waitForSelector("#updatesLandingPanel h2:focus");
+    await page.locator("#settingsBack").focus();
+    await page.keyboard.press("Enter");
+    await page.waitForSelector("#settingsSearch:focus");
+    await page.click("[data-view='home']");
+    await page.waitForSelector("#ecosystem");
+    await page.keyboard.press("Control+k");
+    await page.getByRole("searchbox").fill("browse apps");
+    await page.keyboard.press("Enter");
+    await page.waitForSelector("#catalogPanel:visible");
+    assert.equal(await page.locator("#catalogView").isVisible(), true);
+    await page.waitForFunction(() => document.activeElement?.id === "moduleSearch");
+    assert.deepEqual(errors, []);
+  }, { viewport: { width: 320, height: 740 }, dashboardHome: false, modules: [demoPage] });
+});
+
+test("all settings pages and Browse apps fit 320px with 200% text", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.click("[data-view='settings']");
+    await page.addStyleTag({ content: "#settingsView, #settingsView *, #catalogView, #catalogView * { font-size: 28px !important; }" });
+    assert.equal(await page.locator("#settingsView").isVisible(), true);
+    const indexOverflow = await page.evaluate(() => {
+      const view = document.querySelector("#settingsView");
+      return {
+        view: view.scrollWidth - view.clientWidth,
+        document: document.documentElement.scrollWidth - window.innerWidth,
+      };
+    });
+    assert.ok(indexOverflow.view <= 1, `index #settingsView overflowed by ${indexOverflow.view}px at 320px/200%`);
+    assert.ok(indexOverflow.document <= 1, `index document overflowed by ${indexOverflow.document}px at 320px/200%`);
+    const ids = ["general", "appearance", "modules", "dashboards", "agents", "computers",
+      "access", "updates", "interfaces", "backups", "advanced", "about", "fleet"];
+    const measure = (label, viewSelector, panelSelector) => page.evaluate(({ label, viewSelector, panelSelector }) => {
+      const view = document.querySelector(viewSelector);
+      const panel = document.querySelector(panelSelector);
+      const offenders = [...document.querySelectorAll(`${viewSelector} *`)]
+        .filter(element => {
+          if (!element.getClientRects().length || element.clientWidth <= 0) return false;
+          if (getComputedStyle(element).visibility === "hidden") return false;
+          return element.scrollWidth > element.clientWidth + 1;
+        })
+        .map(element => `${element.tagName.toLowerCase()}${element.id ? `#${element.id}` : ""}${typeof element.className === "string" && element.className.trim()
+          ? `.${element.className.trim().replace(/\s+/g, ".")}` : ""} (+${element.scrollWidth - element.clientWidth}px)`)
+        .slice(0, 8);
+      return {
+        view: view.scrollWidth - view.clientWidth,
+        panel: panel.scrollWidth - panel.clientWidth,
+        document: document.documentElement.scrollWidth - window.innerWidth,
+        offenders,
+      };
+    }, { label, viewSelector, panelSelector });
+    for (const id of ids) {
+      await openSettingsPage(page, id);
+      await page.waitForSelector("#settingsPanel:visible");
+      assert.equal(await page.locator("#settingsView").isVisible(), true, `${id}: settings view must be visible`);
+      const overflow = await measure(id, "#settingsView", "#settingsPanel");
+      assert.ok(overflow.view <= 1, `${id} #settingsView overflowed by ${overflow.view}px at 320px/200%: ${overflow.offenders.join(", ")}`);
+      assert.ok(overflow.panel <= 1, `${id} #settingsPanel overflowed by ${overflow.panel}px at 320px/200%: ${overflow.offenders.join(", ")}`);
+      assert.ok(overflow.document <= 1, `${id} document overflowed by ${overflow.document}px at 320px/200%: ${overflow.offenders.join(", ")}`);
+    }
+    await openCatalog(page);
+    await page.waitForSelector("#moduleIndexSettings:visible");
+    assert.equal(await page.locator("#catalogView").isVisible(), true);
+    assert.equal(await page.locator("#settingsView").isVisible(), false);
+    const catalogOverflow = await measure("Browse apps", "#catalogView", "#catalogPanel");
+    assert.ok(catalogOverflow.view <= 1, `Browse apps #catalogView overflowed by ${catalogOverflow.view}px at 320px/200%: ${catalogOverflow.offenders.join(", ")}`);
+    assert.ok(catalogOverflow.panel <= 1, `Browse apps #catalogPanel overflowed by ${catalogOverflow.panel}px at 320px/200%: ${catalogOverflow.offenders.join(", ")}`);
+    assert.ok(catalogOverflow.document <= 1, `Browse apps document overflowed by ${catalogOverflow.document}px at 320px/200%: ${catalogOverflow.offenders.join(", ")}`);
+    assert.deepEqual(errors, []);
+  }, { viewport: { width: 320, height: 740 }, dashboardHome: false, modules: [demoPage] });
+});
+
+test("settings and Browse apps keep page-owned lazy reads", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.route("**/api/v1/history", route => route.fulfill({ json: { events: [], audit_enabled: true } }));
+    const requests = [];
+    page.on("request", request => {
+      const path = new URL(request.url()).pathname;
+      if (path.startsWith("/api/v1/")) requests.push(path);
+    });
+    await page.waitForSelector("#ecosystem");
+    await page.waitForTimeout(100);
+    await page.click("[data-view='settings']");
+    await page.waitForSelector(".settings-layout:visible");
+    const mark = () => requests.length;
+    let since = mark();
+    await openSettingsPage(page, "general");
+    await page.waitForTimeout(80);
+    assert.deepEqual(requests.slice(since).filter(path => /\/(module-index|history|tailnet|shell\/|update\/)/.test(path)), []);
+    since = mark();
+    await openSettingsPage(page, "access");
+    await page.waitForFunction(() => document.querySelector("#tailnetStatusLine")?.textContent !== "Checking…");
+    assert.ok(requests.slice(since).some(path => path === "/api/v1/tailnet"));
+    assert.deepEqual(requests.slice(since).filter(path => /\/(module-index|history|shell\/|update\/)/.test(path)), []);
+    since = mark();
+    await openSettingsPage(page, "interfaces");
+    await page.waitForFunction(() => document.querySelector("#shellStatusLine")?.textContent?.includes("v0.1.0"));
+    assert.ok(requests.slice(since).some(path => path.startsWith("/api/v1/shell/")));
+    assert.deepEqual(requests.slice(since).filter(path => /\/(module-index|history|tailnet|update\/)/.test(path)), []);
+    since = mark();
+    await openSettingsPage(page, "updates");
+    await page.waitForSelector("#updatesLandingPanel h2:focus");
+    await page.waitForTimeout(80);
+    assert.deepEqual(requests.slice(since).filter(path => /\/(module-index|history|tailnet|shell\/|update\/|nodes)/.test(path)), []);
+    since = mark();
+    await openCatalog(page);
+    await page.waitForSelector(".module-index-item");
+    assert.ok(requests.slice(since).some(path => path.endsWith("/module-index")));
+    assert.deepEqual(requests.slice(since).filter(path => /\/(history|tailnet|shell\/|update\/)/.test(path)), []);
+    since = mark();
+    await openSettingsPage(page, "advanced");
+    await page.waitForSelector("#advancedPanel:visible");
+    await page.waitForTimeout(80);
+    assert.deepEqual(requests.slice(since).filter(path => path === "/api/v1/history"), []);
+    await page.locator("#changeHistory").getByRole("button", { name: "Show changes" }).click();
+    await page.locator("#changeHistory", { hasText: "No recent changes" }).waitFor();
+    assert.ok(requests.slice(since).includes("/api/v1/history"));
+    assert.deepEqual(errors, []);
+  }, { dashboardHome: false, modules: [demoPage] });
+});
+
 test("settings pages retain theme and catalog drafts, loading change history only on request", { skip: domSkip }, async () => {
   await withPage(async (page, errors) => {
     const calls = [];
@@ -1502,11 +2373,11 @@ test("settings pages retain theme and catalog drafts, loading change history onl
     await page.click("[data-view='settings']");
     assert.equal(await page.locator("#moduleIndexList").count(), 0);
     assert.equal(await page.locator("#tailnetStatusLine").count(), 0);
-    await page.click("[data-settings-tab='catalog']");
+    await openCatalog(page);
     await page.waitForSelector(".module-index-item");
     await openSettingsPage(page, "appearance");
     await page.fill("#themePrompt", "draft theme");
-    await openSettingsPage(page, "catalog");
+    await openCatalog(page);
     await page.fill("#moduleSearch", "demo");
     await openSettingsPage(page, "agents");
     await page.fill("#agentCommand", "unsaved command");
@@ -1521,7 +2392,7 @@ test("settings pages retain theme and catalog drafts, loading change history onl
     page.once("dialog", dialog => dialog.dismiss());
     await page.click("#reloadAgent");
     assert.equal(await page.locator("#agentCommand").inputValue(), "unsaved command");
-    await openSettingsPage(page, "catalog");
+    await openCatalog(page);
     assert.equal(await page.locator("#moduleSearch").inputValue(), "demo");
     assert.deepEqual(calls.slice().sort(), [
       "/api/v1/nodes/local/module-index",
@@ -1586,12 +2457,13 @@ test("settings bookmarks reject a different hub or computer identity without ope
     });
     for (const scope of ["settingsHub=another-hub", "settingsHub=fixture&settingsNode=local&settingsMachine=replaced"]) {
       await page.goto(new URL(`/?settings=catalog&${scope}`, page.url()).href);
-      await page.getByRole("heading", { name: "Settings unavailable" }).waitFor();
+      await page.getByRole("heading", { name: "Browse apps unavailable" }).waitFor();
       assert.equal(await page.locator("#moduleIndexSettings").count(), 0);
-      assert.equal(await page.locator("#settingsHome:focus").count(), 1);
-      await page.click("#settingsHome");
+      assert.equal(await page.locator("#browseHome:focus").count(), 1);
+      await page.click("#browseHome");
       await page.waitForSelector("#ecosystem");
       assert.equal(new URL(page.url()).searchParams.has("settings"), false);
+      assert.equal(new URL(page.url()).searchParams.has("browse"), false);
     }
     assert.deepEqual(writes, []);
     assert.deepEqual(errors, []);
@@ -1620,7 +2492,7 @@ test("settings search finds owning pages without loading them and keeps the acti
     assert.equal(await page.locator("[data-settings-tab]:visible").count(), 0);
     await page.getByRole("status", { name: "" }).filter({ hasText: "No matching settings" }).waitFor();
     await search.press("Escape");
-    assert.equal(await page.locator("[data-settings-tab]:visible").count(), 13);
+    assert.equal(await page.locator("[data-settings-tab]:visible").count(), 11);
     await page.click("[data-settings-tab='appearance']");
     assert.equal(await page.inputValue("#themePrompt"), "Keep this draft");
     assert.deepEqual(errors, []);
@@ -1682,8 +2554,14 @@ test("phone settings opens an index and keeps drafts through its Back action and
     assert.equal(await page.inputValue("#newDashboardName"), "Phone board draft");
     await page.click("#settingsBack");
     await page.addStyleTag({ content: ".settings-tab, #settingsSearch { font-size: 26px; }" });
-    assert.equal(await page.locator("[data-settings-tab]:visible").count(), 13);
-    assert.ok(await page.locator("#coreView").evaluate(view => view.scrollWidth <= view.clientWidth + 1));
+    assert.equal(await page.locator("[data-settings-tab]:visible").count(), 11);
+    assert.equal(await page.locator("#settingsView").isVisible(), true);
+    const indexOverflow = await page.evaluate(() => ({
+      view: document.querySelector("#settingsView").scrollWidth - document.querySelector("#settingsView").clientWidth,
+      document: document.documentElement.scrollWidth - window.innerWidth,
+    }));
+    assert.ok(indexOverflow.view <= 1, `index #settingsView overflowed by ${indexOverflow.view}px`);
+    assert.ok(indexOverflow.document <= 1, `index document overflowed by ${indexOverflow.document}px`);
     await page.setViewportSize({ width: 1280, height: 844 });
     await page.click("[data-settings-tab='appearance']");
     assert.equal(await page.locator("#settingsBack").isVisible(), false);
@@ -1697,11 +2575,23 @@ test("settings pages fit phone and desktop widths and load only their own contro
     await page.click("[data-view='settings']");
     for (const width of [320, 390, 700, 1280]) {
       await page.setViewportSize({ width, height: 844 });
-      for (const id of ["general", "appearance", "access", "computers", "interfaces", "backups", "catalog", "advanced", "about"]) {
+      for (const id of ["general", "appearance", "access", "computers", "updates", "interfaces", "backups", "advanced", "about"]) {
         await openSettingsPage(page, id);
         assert.equal(await page.locator("#settingsPages > section:visible").count(), 1);
-        const overflow = await page.locator("#coreView").evaluate(view => view.scrollWidth - view.clientWidth);
-        assert.ok(overflow <= 1, `${id} at ${width}px overflowed by ${overflow}px`);
+        assert.equal(await page.locator("#settingsView").isVisible(), true, `${id}: settings view must be visible`);
+        assert.equal(await page.locator("#settingsPanel").isVisible(), true, `${id}: settings panel must be visible`);
+        const overflow = await page.evaluate(() => {
+          const settings = document.querySelector("#settingsView");
+          const panel = document.querySelector("#settingsPanel");
+          return {
+            settings: settings.scrollWidth - settings.clientWidth,
+            panel: panel.scrollWidth - panel.clientWidth,
+            document: document.documentElement.scrollWidth - window.innerWidth,
+          };
+        });
+        assert.ok(overflow.settings <= 1, `${id} at ${width}px #settingsView overflowed by ${overflow.settings}px`);
+        assert.ok(overflow.panel <= 1, `${id} at ${width}px #settingsPanel overflowed by ${overflow.panel}px`);
+        assert.ok(overflow.document <= 1, `${id} at ${width}px document overflowed by ${overflow.document}px`);
       }
     }
     assert.deepEqual(errors, []);
@@ -1727,11 +2617,12 @@ test("settings page visibility is machine-specific and leaves module edits and f
     await page.waitForSelector(".module-index-item");
     assert.equal(await page.locator("#moduleSearch").inputValue(), "demo-index");
     assert.equal(await page.evaluate(() => window.originalFrame.isConnected), true);
-    await page.click("[data-settings-tab='modules']");
+    await openSettingsPage(page, "modules");
     assert.equal(await page.locator("[data-config-field='title']").inputValue(), "draft");
     assert.equal(await page.locator("[data-page-toggle='demo-index']").isChecked(), false);
     await page.click("#browseModuleIndex");
-    assert.equal(await page.locator("#moduleSearch").inputValue(), "");
+    assert.equal(await page.locator("#moduleSearch").inputValue(), "demo-index");
+    assert.equal(await page.evaluate(() => window.originalFrame.isConnected), true);
     assert.deepEqual(errors, []);
   }, {
     dashboardHome: false,
@@ -1800,6 +2691,20 @@ test("app settings keep the same document and drafts while hidden access is paus
       assert.equal(await frame.locator("#draft").inputValue(), "private app draft");
       assert.equal(await page.locator("#settingsModulePanel [data-config-field='title']").inputValue(), "generic draft");
     }
+    await page.click(".brand");
+    await page.waitForSelector("#ecosystem:visible");
+    await page.click("#ecoAdd");
+    await page.waitForSelector("#catalogPanel:visible");
+    assert.equal(await page.locator("#catalogView").isVisible(), true);
+    assert.equal(await page.locator("#settingsView").isVisible(), false);
+    await frame.locator('body[data-paused="true"]').waitFor({ state: "attached" });
+    assert.equal(await page.evaluate(() => document.querySelector("[data-settings-frame='demo-page']")?.isConnected), true);
+    await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='modules']");
+    await frame.locator('body[data-paused="false"]').waitFor();
+    assert.equal(await frame.locator("body").evaluate(() => window.marker), marker);
+    assert.equal(await frame.locator("#draft").inputValue(), "private app draft");
+    assert.equal(await page.locator("#settingsModulePanel [data-config-field='title']").inputValue(), "generic draft");
     await page.click("[data-open='demo-page']");
     await page.waitForSelector("#moduleHost");
     await page.click("[data-view='settings']");
@@ -1808,6 +2713,54 @@ test("app settings keep the same document and drafts while hidden access is paus
     assert.equal(await frame.locator("#draft").inputValue(), "private app draft");
     assert.deepEqual(errors, []);
   }, { modules: [editor, { ...demoPage, id: "other", name: "Other" }], dashboardHome: false });
+});
+
+test("target changes guard retained app settings documents and purge them when accepted", { skip: domSkip }, async () => {
+  const editor = { ...demoPage, has_settings: true };
+  await withPage(async (page, errors) => {
+    page.setDefaultTimeout(5000);
+    const sdk = await readFile(sdkFile(), "utf8");
+    await page.route("**/m/demo-page/settings*", route => route.fulfill({
+      contentType: "text/html",
+      body: `<!doctype html><html><head><script>${sdk.replaceAll("</script", "<\\/script")}</script></head>
+        <body><textarea id="draft" aria-label="App draft"></textarea><script>
+        window.marker = Math.random();
+        orqella.ready(() => { document.body.dataset.ready = "yes"; });
+        </script></body></html>`,
+    }));
+    await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='modules']");
+    const frame = page.frameLocator("[data-settings-frame='demo-page']");
+    await frame.locator('body[data-ready="yes"]').waitFor();
+    const marker = await frame.locator("body").evaluate(() => window.marker);
+    await frame.locator("#draft").fill("iframe-only draft");
+    await page.evaluate(() => { window.__settingsFrame = document.querySelector("[data-settings-frame='demo-page']"); });
+    page.once("dialog", dialog => {
+      assert.match(dialog.message(), /Settings drafts.*app settings documents will close/);
+      dialog.dismiss();
+    });
+    await page.click("#nodeButton");
+    await page.click('[data-node-id="peer"]');
+    await page.locator("#toasts", { hasText: "Machine switch cancelled. Your Settings drafts are unchanged." }).waitFor();
+    assert.equal(await page.textContent("#railNode"), "Here");
+    assert.equal(await page.evaluate(() => window.__settingsFrame.isConnected), true);
+    assert.equal(await frame.locator("body").evaluate(() => window.marker), marker);
+    assert.equal(await frame.locator("#draft").inputValue(), "iframe-only draft");
+    page.once("dialog", dialog => dialog.accept());
+    await page.click("#nodeButton");
+    await page.click('[data-node-id="peer"]');
+    await page.waitForFunction(() => document.querySelector("#railNode")?.textContent === "Peer");
+    await page.waitForSelector("#settingsModuleSelect");
+    assert.equal(await page.evaluate(() => window.__settingsFrame.isConnected), false);
+    assert.equal(await page.locator("[data-settings-frame='demo-page']").count(), 0);
+    assert.equal(await page.locator("#settingsModuleSelect").inputValue(), "demo-page");
+    assert.deepEqual(errors, []);
+  }, {
+    dashboardHome: false,
+    modules: [editor],
+    modulesByNode: { peer: [demoPage] },
+    nodes: launchNodes,
+  });
 });
 
 test("a changed saved app configuration retains its draft and requires an explicit reload", { skip: domSkip }, async () => {
@@ -1907,7 +2860,20 @@ test("app settings keep diagnostics behind details and read logs only on request
     assert.equal(await page.inputValue("[data-config-field='title']"), "Draft preference");
     assert.equal(await page.locator('[data-app-details="troubleshooting"]').getAttribute("open"), "");
     assert.equal(logs, 1);
-    assert.ok(await page.locator("#coreView").evaluate(view => view.scrollWidth <= view.clientWidth + 1));
+    assert.equal(await page.locator("#settingsView").isVisible(), true);
+    assert.equal(await page.locator("#settingsPanel").isVisible(), true);
+    const detailOverflow = await page.evaluate(() => {
+      const view = document.querySelector("#settingsView");
+      const panel = document.querySelector("#settingsPanel");
+      return {
+        view: view.scrollWidth - view.clientWidth,
+        panel: panel.scrollWidth - panel.clientWidth,
+        document: document.documentElement.scrollWidth - window.innerWidth,
+      };
+    });
+    assert.ok(detailOverflow.view <= 1, `app detail #settingsView overflowed by ${detailOverflow.view}px`);
+    assert.ok(detailOverflow.panel <= 1, `app detail #settingsPanel overflowed by ${detailOverflow.panel}px`);
+    assert.ok(detailOverflow.document <= 1, `app detail document overflowed by ${detailOverflow.document}px`);
     assert.deepEqual(errors, []);
   }, { modules: [editor], dashboardHome: false, viewport: { width: 320, height: 740 } });
 });
@@ -1939,12 +2905,12 @@ test("settings sidebar renders small appearance and about pages", { skip: domSki
   await withPage(async (page, errors) => {
     await page.click("[data-view='settings']");
     await page.waitForSelector("[data-settings-tab='general']");
-    assert.equal(await page.locator("[data-settings-tab]").count(), 13);
+    assert.equal(await page.locator("[data-settings-tab]").count(), 11);
     assert.equal(await page.locator("#generalSettings").count(), 0);
     assert.equal(await page.locator("#daemonSettings, #updateSettings, #linkSettings, #peerSettings").count(), 0);
     assert.equal(await page.locator(".module-index-item").count(), 0);
     assert.equal(await page.locator("#auditToggle").count(), 0);
-    await page.click("[data-settings-tab='interfaces']");
+    await openSettingsPage(page, "interfaces");
     await page.waitForFunction(() =>
       document.querySelector("#shellStatusLine")?.textContent?.includes("v0.1.0")
     );
@@ -1961,6 +2927,201 @@ test("settings sidebar renders small appearance and about pages", { skip: domSki
     await page.waitForSelector("[data-settings-tab='modules'].active");
     assert.deepEqual(errors, []);
   });
+});
+
+test("settings navigation groups pages and hides empty groups during search", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.click("[data-view='settings']");
+    await page.waitForSelector("[data-settings-tab='updates']");
+    assert.deepEqual(await page.locator(".settings-nav-label:visible").evaluateAll(labels =>
+      labels.map(label => label.textContent.trim())), ["Your experience", "Workspace", "System"]);
+    const groupTabs = group => page.locator(`[data-settings-group='${group}'] [data-settings-tab]`)
+      .evaluateAll(buttons => buttons.map(button => [button.dataset.settingsTab, button.textContent.trim()]));
+    assert.deepEqual(await groupTabs("experience"), [["general", "General"], ["appearance", "Appearance"]]);
+    assert.deepEqual(await groupTabs("workspace"), [["modules", "Apps"], ["dashboards", "Boards"], ["agents", "Agents"]]);
+    assert.deepEqual(await groupTabs("system"), [
+      ["computers", "Computers"], ["access", "Access & devices"], ["updates", "Updates"],
+      ["backups", "Backups"], ["advanced", "Advanced"],
+    ]);
+    assert.equal(await page.locator("[data-settings-group='footer'] [data-settings-tab='about']").count(), 1);
+    assert.equal(await page.locator("[data-settings-tab='catalog'], [data-settings-tab='interfaces'], [data-settings-tab='fleet']").count(), 0);
+    const search = page.locator("#settingsSearch");
+    await search.fill("fleet");
+    assert.equal(await page.locator("[data-settings-tab]:visible").count(), 1);
+    assert.equal(await page.locator("[data-settings-tab='updates']").isVisible(), true);
+    assert.deepEqual(await page.locator(".settings-nav-label:visible").evaluateAll(labels =>
+      labels.map(label => label.textContent.trim())), ["System"]);
+    assert.equal(await page.locator("[data-settings-group='footer']").isVisible(), false);
+    await search.press("Enter");
+    await page.waitForSelector("#updatesLandingPanel h2:focus");
+    assert.equal((await page.locator("#updatesLandingPanel h2").innerText()).trim(), "Updates");
+    await search.fill("interface updates");
+    assert.equal(await page.locator("[data-settings-tab]:visible").count(), 1);
+    assert.equal(await page.locator("[data-settings-tab='updates']").isVisible(), true);
+    await search.press("Enter");
+    await page.waitForSelector("#updatesLandingPanel h2:focus");
+    await search.fill("theme");
+    assert.equal(await page.locator("[data-settings-tab]:visible").count(), 1);
+    assert.equal(await page.locator("[data-settings-tab='appearance']").isVisible(), true);
+    assert.deepEqual(await page.locator(".settings-nav-label:visible").evaluateAll(labels =>
+      labels.map(label => label.textContent.trim())), ["Your experience"]);
+    await search.fill("no such setting");
+    assert.equal(await page.locator(".settings-nav-label:visible").count(), 0);
+    assert.equal(await page.locator("[data-settings-group]:visible").count(), 0);
+    assert.equal(await page.locator("#settingsSearchStatus").isVisible(), true);
+    await search.press("Escape");
+    assert.equal(await page.locator("[data-settings-tab]:visible").count(), 11);
+    assert.equal(await page.locator(".settings-nav-label:visible").count(), 3);
+    assert.deepEqual(errors, []);
+  });
+});
+
+test("Updates landing scopes actions and loads update data only on drilldown", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.click("[data-view='settings']");
+    const requests = [];
+    page.on("request", request => {
+      const path = new URL(request.url()).pathname;
+      if (path.startsWith("/api/v1/")) requests.push(path);
+    });
+    await page.click("[data-settings-tab='updates']");
+    await page.waitForSelector("#updatesLandingPanel h2:focus");
+    assert.equal((await page.locator("#updatesLandingPanel h2").innerText()).trim(), "Updates");
+    await page.waitForTimeout(120);
+    const lazy = requests.filter(path => /^\/api\/v1\/(?:nodes(?:\/|$)|shell(?:\/|$)|update(?:\/|$)|module-index(?:\/|$))/.test(path));
+    assert.deepEqual(lazy, []);
+    assert.equal(await page.locator("#machineSettings, #shellSettings, #fleetTable, #shellStatusLine, #fleetSearch").count(), 0);
+    for (const action of ["computers", "interfaces", "fleet"]) {
+      const card = page.locator(`[data-updates-action='${action}']`);
+      assert.equal(await card.isVisible(), true);
+      assert.equal(await card.locator("button").count(), 1);
+    }
+    const computers = await page.locator("[data-updates-action='computers']").innerText();
+    assert.match(computers, /Per computer/i);
+    assert.match(computers, /restart Orqella.*apps.*Terminal sessions.*save work/is);
+    const interfaces = await page.locator("[data-updates-action='interfaces']").innerText();
+    assert.match(interfaces, /Serving hub/i);
+    assert.match(interfaces, /daemon keeps running.*unsaved work.*finish or copy drafts/is);
+    const fleet = await page.locator("[data-updates-action='fleet']").innerText();
+    assert.match(fleet, /Each target computer/i);
+    assert.match(fleet, /background program.*individual review/is);
+    await page.click("[data-updates-open='computers']");
+    await page.waitForSelector("#machineSettings h2:focus");
+    assert.equal(await page.locator("[data-settings-tab='updates']").getAttribute("aria-current"), "false");
+    await page.click("[data-settings-tab='updates']");
+    await page.waitForSelector("#updatesLandingPanel h2:focus");
+    await page.click("[data-updates-open='interfaces']");
+    await page.waitForSelector("#shellSettings h2:focus");
+    await page.waitForFunction(() => document.querySelector("#shellStatusLine")?.textContent?.includes("v0.1.0"));
+    assert.equal(await page.locator("[data-settings-tab='updates']").getAttribute("aria-current"), "page");
+    assert.equal(await page.locator("#interfacesBackToUpdates").isVisible(), true);
+    assert.equal(await page.locator("#interfacesBackToUpdates").getAttribute("aria-label"), "Back to Updates");
+    assert.equal(await page.locator("#shellSettings").count(), 1);
+    assert.ok(requests.includes("/api/v1/shell/status"), "interfaces drilldown owns the shell status read");
+    await page.click("#interfacesBackToUpdates");
+    await page.waitForSelector("#updatesLandingPanel h2:focus");
+    assert.equal(await page.locator("[data-settings-tab='updates']").getAttribute("aria-current"), "page");
+    const fleetRead = page.waitForRequest(request => new URL(request.url()).pathname === "/api/v1/nodes");
+    await page.click("[data-updates-open='fleet']");
+    await fleetRead;
+    await page.waitForSelector("#fleetTable");
+    assert.equal(await page.locator("[data-settings-tab='updates']").getAttribute("aria-current"), "page");
+    assert.equal(await page.locator("#fleetBackToUpdates").isVisible(), true);
+    assert.equal(await page.locator("#fleetBackToUpdates").getAttribute("aria-label"), "Back to Updates");
+    assert.equal(await page.locator("[data-back-to-updates]:visible").count(), 1);
+    assert.equal(await page.locator("#fleetTable").count(), 1);
+    await page.click("#fleetBackToUpdates");
+    await page.waitForSelector("#updatesLandingPanel h2:focus");
+    assert.deepEqual(errors, []);
+  }, { modules: [demoModule, demoPage], nodes: launchNodes });
+});
+
+test("Updates drilldowns keep deep links, history, retained editors and phone Back through Updates", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='agents']");
+    await page.fill("#agentCommand", "Keep agent editor across Updates");
+    await page.evaluate(() => { window.__agentEditor = document.getElementById("agentCommand"); });
+    await page.click("[data-settings-tab='updates']");
+    await page.waitForSelector("#updatesLandingPanel h2:focus");
+    await page.click("[data-updates-open='interfaces']");
+    await page.waitForSelector("#shellSettings h2:focus");
+    assert.equal(await page.locator("#updatesLandingPanel").isVisible(), false);
+    await page.click("#interfacesBackToUpdates");
+    await page.waitForSelector("#updatesLandingPanel h2:focus");
+    assert.equal(await page.locator("#updatesLandingPanel").isVisible(), true);
+    await page.click("[data-settings-tab='agents']");
+    await page.waitForSelector("#settingsPanel h2:focus");
+    assert.equal(await page.locator("#agentCommand").inputValue(), "Keep agent editor across Updates");
+    assert.equal(await page.evaluate(() => window.__agentEditor === document.getElementById("agentCommand")), true);
+    await page.click("[data-settings-tab='updates']");
+    await page.waitForSelector("#updatesLandingPanel h2:focus");
+    await page.goto(new URL("/", page.url()).href);
+    await page.waitForSelector("#updatesLandingPanel h2:focus");
+    assert.equal(new URL(page.url()).searchParams.get("settings"), "updates");
+    await page.goto(new URL("/?settings=interfaces", page.url()).href);
+    await page.waitForSelector("#shellSettings h2:focus");
+    assert.equal(await page.locator("[data-settings-tab='updates']").getAttribute("aria-current"), "page");
+    assert.equal(await page.locator("#interfacesBackToUpdates").isVisible(), true);
+    await page.click("#interfacesBackToUpdates");
+    await page.waitForSelector("#updatesLandingPanel h2:focus");
+    assert.equal(new URL(page.url()).searchParams.get("settings"), "updates");
+    await page.goBack();
+    await page.waitForSelector("#shellSettings h2:focus");
+    assert.equal(new URL(page.url()).searchParams.get("settings"), "interfaces");
+    await page.goto(new URL("/?settings=interface", page.url()).href);
+    await page.waitForSelector("#shellSettings h2:focus");
+    await page.goto(new URL("/?settings=fleet", page.url()).href);
+    await page.waitForSelector("#settingsPanel h2:focus");
+    assert.equal((await page.locator("#settingsPanel h2").innerText()).trim(), "Fleet");
+    assert.equal(await page.locator("[data-settings-tab='updates']").getAttribute("aria-current"), "page");
+    assert.equal(await page.locator("#fleetBackToUpdates").isVisible(), true);
+    assert.equal(await page.locator("[data-back-to-updates]:visible").count(), 1);
+    await page.click("#fleetBackToUpdates");
+    await page.waitForSelector("#updatesLandingPanel h2:focus");
+    assert.deepEqual(errors, []);
+  }, { modules: [demoPage], dashboardHome: false });
+  await withPage(async (page, errors) => {
+    await page.click("[data-view='settings']");
+    await page.waitForSelector("#settingsSearch");
+    assert.equal(new URL(page.url()).searchParams.get("settings"), "index");
+    await page.addStyleTag({ content: "#settingsView, #settingsView * { font-size: 28px !important; }" });
+    const assertPhoneSettingsFit = async (label, expectPanel) => {
+      assert.equal(await page.locator("#settingsView").isVisible(), true, `${label}: settings view must be visible`);
+      if (expectPanel) assert.equal(await page.locator("#settingsPanel").isVisible(), true, `${label}: settings panel must be visible`);
+      const overflow = await page.evaluate(() => {
+        const view = document.querySelector("#settingsView");
+        const panel = document.querySelector("#settingsPanel");
+        return {
+          view: view.scrollWidth - view.clientWidth,
+          panel: panel && panel.getClientRects().length ? panel.scrollWidth - panel.clientWidth : 0,
+          document: document.documentElement.scrollWidth - window.innerWidth,
+        };
+      });
+      assert.ok(overflow.view <= 1, `${label} #settingsView overflowed by ${overflow.view}px at 320px with 200% text`);
+      assert.ok(overflow.panel <= 1, `${label} #settingsPanel overflowed by ${overflow.panel}px at 320px with 200% text`);
+      assert.ok(overflow.document <= 1, `${label} document overflowed by ${overflow.document}px at 320px with 200% text`);
+    };
+    await assertPhoneSettingsFit("index", false);
+    await page.click("[data-settings-tab='updates']");
+    await page.waitForSelector("#updatesLandingPanel h2:focus");
+    assert.equal(new URL(page.url()).searchParams.get("settings"), "updates");
+    await assertPhoneSettingsFit("Updates", true);
+    await page.click("[data-updates-open='interfaces']");
+    await page.waitForSelector("#shellSettings h2:focus");
+    assert.equal(new URL(page.url()).searchParams.get("settings"), "interfaces");
+    await assertPhoneSettingsFit("Interfaces", true);
+    assert.equal(await page.locator("[data-settings-tab='updates']").getAttribute("aria-current"), "page");
+    assert.equal(await page.locator("#settingsBack").isVisible(), true);
+    assert.equal(await page.locator("#interfacesBackToUpdates").isVisible(), true);
+    await page.click("#settingsBack");
+    await page.waitForSelector("#updatesLandingPanel h2:focus");
+    assert.equal(new URL(page.url()).searchParams.get("settings"), "updates");
+    await page.click("#settingsBack");
+    await page.waitForSelector("#settingsSearch:focus");
+    assert.equal(new URL(page.url()).searchParams.get("settings"), "index");
+    assert.deepEqual(errors, []);
+  }, { viewport: { width: 320, height: 740 }, modules: [demoPage], dashboardHome: false });
 });
 
 test("settings search aliases map modules, dashboards and daemon to their exact pages", { skip: domSkip }, async () => {
@@ -2288,6 +3449,69 @@ test("resumed settings scope refuses changed hub, changed target machine, and re
   }, { dashboardHome: false, modules: [demoPage] });
 });
 
+test("remote settings identity falls back to verified node ID when machine_id is absent", { skip: domSkip }, async () => {
+  const nodes = [
+    { id: "local", name: "Here", online: true, local: true },
+    { id: "peer-machine", name: "Studio", online: true },
+  ];
+  await withPage(async (page, errors) => {
+    await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='appearance']");
+    await page.waitForSelector("#themeSettings h2:focus");
+    let url = new URL(page.url());
+    assert.equal(url.searchParams.get("settingsNode"), "peer-machine");
+    assert.equal(url.searchParams.get("settingsMachine"), "peer-machine");
+    const saved = await page.evaluate(() => localStorage.getItem(
+      "orqella.preferences.v1:io.orqella.shell:official:fixture::orqella.view.v1"));
+    assert.ok(saved && JSON.parse(saved).settings);
+    assert.deepEqual(JSON.parse(saved).settings, {
+      page: "appearance", hub: "fixture", node: "peer-machine", machine: "peer-machine",
+    });
+    await page.goto(new URL("/", page.url()).href);
+    await page.waitForSelector("#themeSettings h2:focus");
+    url = new URL(page.url());
+    assert.equal(url.searchParams.get("settings"), "appearance");
+    assert.equal(url.searchParams.get("settingsNode"), "peer-machine");
+    assert.equal(url.searchParams.get("settingsMachine"), "peer-machine");
+    await page.click("[data-settings-tab='modules']");
+    await page.waitForSelector("#settingsModuleSelect");
+    assert.equal(await page.locator("#settingsModuleSelect").inputValue(), "demo-page");
+    url = new URL(page.url());
+    assert.equal(url.searchParams.get("settings"), "modules");
+    assert.equal(url.searchParams.get("settingsApp"), "demo-page");
+    assert.equal(url.searchParams.get("settingsMachine"), "peer-machine");
+    await page.goto(new URL("/", page.url()).href);
+    await page.waitForSelector("#settingsModuleSelect");
+    assert.equal(await page.locator("#settingsModuleSelect").inputValue(), "demo-page");
+    url = new URL(page.url());
+    assert.equal(url.searchParams.get("settings"), "modules");
+    assert.equal(url.searchParams.get("settingsApp"), "demo-page");
+    assert.equal(url.searchParams.get("settingsNode"), "peer-machine");
+    assert.equal(url.searchParams.get("settingsMachine"), "peer-machine");
+    const writes = [];
+    page.on("request", request => {
+      if (["POST", "PUT", "DELETE"].includes(request.method())) writes.push(request.url());
+    });
+    await page.route("**/api/v1/nodes", route => route.fulfill({ json: [
+      { id: "local", name: "Here", online: true, local: true },
+      { id: "peer-machine-replaced", name: "Studio", online: true },
+    ] }));
+    await page.goto(new URL("/", page.url()).href);
+    await page.getByRole("heading", { name: "Settings unavailable" }).waitFor();
+    assert.match(await page.locator("#corePage").innerText(), /unavailable|identity has changed/i);
+    assert.equal(await page.locator("#settingsAppSearch").count(), 0);
+    assert.equal(await page.locator("#settingsModuleSelect").count(), 0);
+    assert.equal(await page.locator("#settingsHome:focus").count(), 1);
+    assert.deepEqual(writes, []);
+    assert.deepEqual(errors, []);
+  }, {
+    dashboardHome: false,
+    localStorage: { "orqella.node": "peer-machine" },
+    nodes,
+    modulesByNode: { "peer-machine": [demoPage] },
+  });
+});
+
 test("permission dialog wraps Tab and returns focus on Escape or Cancel", { skip: domSkip }, async () => {
   await withPage(async (page, errors) => {
     await page.click("[data-view='settings']");
@@ -2446,7 +3670,7 @@ test("same-name targets stay distinct in Home, search, fleet and diagnostics", {
     }
     await page.getByRole("button", {name:"Close search"}).press("Enter");
     await page.click("[data-view=settings]");
-    await page.click("[data-settings-tab=fleet]");
+    await openSettingsPage(page, "fleet");
     await page.waitForSelector(".fleet-machine-name");
     for (const id of ["local","peer"]) assert.ok((await page.innerText("#fleetTable")).includes(`Studio (${id})`));
     await page.goto(new URL("/?settings=running", page.url()).href);
@@ -3070,9 +4294,14 @@ test("task links show the access audience, custom Serve port, pending cleanup an
       { machine_id:"other", name:"Tablet", revoked:false, revision:"one", revocation_pending:"storage", last_seen_at:"2026-12-22" },
       { machine_id:"old", name:"Old phone", revoked:true },
     ] } }));
-    for (const [task, section] of Object.entries({access:"direct", updates:"machine", interface:"shell", recovery:"backup"})) {
+    for (const [task, selector] of Object.entries({
+      access: "#directSettings h2:focus",
+      updates: "#updatesLandingPanel h2:focus",
+      interface: "#shellSettings h2:focus",
+      recovery: "#backupSettings h2:focus",
+    })) {
       await page.goto(new URL(`/?settings=${task}`, page.url()).href);
-      await page.waitForSelector(`#${section}Settings h2:focus`);
+      await page.waitForSelector(selector);
       if (task !== "access") continue;
       assert.match(await page.locator("#directSettings").innerText(), /restricts browser.*cannot list everyone.*discovery off/s);
       await page.click("#copyServe");
@@ -3183,7 +4412,7 @@ test("fleet shell results survive navigation and reload; retries target only unc
       return route.fulfill({ json: receipt(path.split("/").pop()) });
     });
     await page.click("[data-view='settings']");
-    await page.click("[data-settings-tab='interfaces']");
+    await openSettingsPage(page, "interfaces");
     await page.click("#shellUpdateFleet");
     const dialog = page.locator("dialog:has(#confirmShellUpdates)");
     assert.match(await dialog.textContent(), /Alpha.*org\.a.*0\.2\.1/s);
@@ -3199,7 +4428,7 @@ test("fleet shell results survive navigation and reload; retries target only unc
     assert.match(await page.locator("[data-shell-result='b']").textContent(), /Disk full/);
     assert.match(await page.locator("[data-shell-result='c']").textContent(), /missing/);
     await page.click("[data-settings-tab='agents']");
-    await page.click("[data-settings-tab='interfaces']");
+    await openSettingsPage(page, "interfaces");
     await page.click("#shellRetry");
     await page.click("#confirmShellUpdates");
     await page.waitForFunction(() => document.querySelector("[data-shell-result='c']")?.textContent.includes("0.2.2"));
@@ -3207,8 +4436,7 @@ test("fleet shell results survive navigation and reload; retries target only unc
     page.once("dialog", dialog => dialog.accept());
     await page.click("#shellReload");
     await page.waitForSelector("[data-view='settings']");
-    await page.click("[data-view='settings']");
-    await page.click("[data-settings-tab='interfaces']");
+    await openSettingsPage(page, "interfaces");
     await page.click("#shellRetry");
     await page.click("#confirmShellUpdates");
     await page.waitForFunction(() => document.querySelector("[data-shell-result='b']")?.textContent.includes("0.2.2"));
@@ -3242,7 +4470,7 @@ test("Fleet adapts to a mobile card layout without overflowing the viewport", { 
   await withSettingsPage(async (page, errors) => {
     await page.route("**/api/v1/nodes/*/module-index", (route) => route.fulfill({ json: fleetIndex }));
     await page.click("[data-view='settings']");
-    await page.click("[data-settings-tab='fleet']");
+    await openSettingsPage(page, "fleet");
     await page.waitForSelector(".fleet-mobile-card");
     const layout = await page.evaluate(() => {
       const core = document.querySelector("#coreView");
@@ -3302,16 +4530,16 @@ test("General distinguishes device, serving hub and selected machine; hub errors
     await page.click("[data-view='settings']");
     await page.click("[data-settings-tab='appearance']");
     assert.match(await page.locator("#themeSettings").textContent(), /Serving hub: test/);
-    await page.click("[data-settings-tab='catalog']");
+    await openCatalog(page);
     assert.match(await page.locator("#moduleIndexSettings").textContent(), /Selected machine: Peer/);
-    await page.click("[data-settings-tab='general']");
+    await openSettingsPage(page, "general");
     const mobile = await page.locator("#mobileSettings").textContent();
     assert.match(mobile, /This device/);
     assert.match(mobile, /iOS uses background location/);
     assert.doesNotMatch(mobile, /SSH|tunnel|journal/i);
     await page.click("#disconnectTunnel");
     assert.equal(await page.evaluate(() => window.disconnected), true);
-    await page.click("[data-settings-tab='interfaces']");
+    await openSettingsPage(page, "interfaces");
     await page.click("#shellCheck");
     await page.waitForSelector("#shellError");
     assert.match(await page.locator("#shellError").textContent(), /Signature unavailable/);
@@ -3375,8 +4603,7 @@ test("unsandboxed backend warns inside its permission row and grants with one ch
 test("btop keeps the install module header clear of the index body", { skip: domSkip }, async () => {
   await withPage(async (page, errors) => {
     await page.addStyleTag({ path: new URL("../themes/btop.css", import.meta.url).pathname });
-    await page.click("[data-view='settings']");
-    await page.click("[data-settings-tab='catalog']");
+    await openCatalog(page);
     await page.waitForSelector(".module-index-item");
     const gap = await page.evaluate(() => {
       const head = document.querySelector("#moduleIndexSettings .settings-section-head");
@@ -3551,7 +4778,7 @@ test("machine check confirms the signed daemon release and reports a manual rest
     await page.keyboard.press("Enter");
     await page.locator("#toasts", { hasText: "Restart required" }).waitFor();
     assert.match(prompts[0], /Terminal sessions.*cancel to update later/);
-    await page.goto(new URL("/?settings=updates", page.url()).href);
+    await page.goto(new URL("/?settings=computers", page.url()).href);
     await page.locator("#daemonResults", { hasText:"Installed · restart required" }).waitFor({timeout:5000});
     for (const [machine_id, running_version, expected] of [
       ["other", "2.0.0", "restart required"], ["test-machine", "1.0.0", "Check the running version"],
@@ -4000,8 +5227,7 @@ test("dashboards stored by the daemon appear for a new client", { skip: domSkip 
 
 test("settings build button opens the build view", { skip: domSkip }, async () => {
   await withPage(async (page, errors) => {
-    await page.click("[data-view='settings']");
-    await page.click("[data-settings-tab='catalog']");
+    await openCatalog(page);
     await page.click("#moduleIndexSettings summary");
     await page.click("#newModule");
     await page.waitForSelector("#buildPrompt");

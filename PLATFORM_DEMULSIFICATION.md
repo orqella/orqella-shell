@@ -55,13 +55,23 @@ App detail keeps raw access metadata, source tools, troubleshooting and data
 recovery behind named expandable sections. Activity opens the relevant section
 without fetching a log automatically.
 
-Still required for M1: final task-based acceptance review. Physical-device and
-independent-host/runtime gates remain part of the broader program.
+Grouped settings navigation, lazy Updates landing, independent retained Browse
+apps routing, D010 startup preference and fresh-inventory route validation are
+implemented. Settings drafts and app settings iframes survive view changes;
+route restores are generation-fenced and cross-node target switches cannot
+mutate a newer route.
 
-Verification for this slice: syntax and whitespace checks passed; the full
-Dashboard suite passed **200 tests, 0 failed, 0 skipped**, including the isolated
-real-daemon integration and updated search fixture. Core's progress log records
-the exact command and remaining acceptance gates.
+Still required for M1: final task-based acceptance review. Physical-device,
+assistive-technology and independent-host/runtime gates remain part of the
+broader program.
+
+Parent verification for this batch: syntax and whitespace checks passed; the
+parent independently inspected the final route fixes and ran the full Dashboard
+suite: **236 tests passed, 0 failed, 0 skipped**, including the isolated
+real-daemon integration and the route-restore, fresh-inventory failure/retry,
+stale-rejection and cross-node switch regressions
+(`/tmp/opencode/platform-demulsification-integration/browse-dashboard-parent-final.log`).
+Core's progress log records the remaining acceptance gates.
 
 ## Completion evidence
 

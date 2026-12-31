@@ -110,9 +110,6 @@
         main.append(element("small", "", "No manual rollback here."));
         actions.append(button("Update controls", () => {
           global.OrqellaSettings.openTask("updates");
-          const control = document.querySelector('[data-machine-action="local"]');
-          control?.focus();
-          control?.scrollIntoView({ block: "center" });
         }));
       } else if (installed && !action.startsWith("backup.")) {
         actions.append(button("Module settings", localAction(() => modules(id))));
