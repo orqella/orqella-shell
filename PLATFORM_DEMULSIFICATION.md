@@ -75,6 +75,73 @@ Core's progress log records the remaining acceptance gates.
 
 ## Completion evidence
 
+### Native remembered-module Dashboard UI (D013)
+
+App details now offers an explicit **Remember on this device** action only for
+local Desktop clients with `rememberedModuleViews === true`, on the local hub
+when `views.approvals.local.v1` is advertised. Review shows the server-backed
+permissions and confirmation timeout, then confirms exactly once; Cancel/Escape
+retires the exact pending review, and uncertain outcomes switch to read-only
+status reconciliation without replaying confirmation. Keychain and cleanup
+failures report truthful non-rollback status copy. After remembering, ordinary
+Home activation (and explicit Search selection) calls native open with
+focus-before-grant delegated to the accepted Core runtime; embedded fallback
+happens only on explicit `unsupported`/`not_remembered`. Ambiguous results open
+an approval chooser; malformed responses and native failures stay visible and
+never fall back into embedded duplicate work. **Open another view** on App
+details passes `duplicate: true`.
+
+Access & devices merges local remembered-module records with hub approvals by
+exact action. D012 Forget requires explicit confirmation, shows separate local
+cleanup and hub revocation flags, keeps offline pending states and Retry Forget
+visible only while incomplete, and only reports completion when both halves are
+verified; forwarded/server approvals retain the existing direct-revocation
+path. Native Access & devices actions are available only on the local selected
+computer; a remote selection shows a local-computer note and removes those
+controls. List/status reads and modal review/chooser operations are
+abort/generation fenced with exact view/module/profile context; Back or
+programmatic navigation retires stale modals and cancels exact never-confirmed
+pending reviews without replay or false rollback claims, while in-flight
+accepted/uncertain mutations are never replayed or canceled. Dialog focus
+restore matches the cancel-pending and equivalent native action controls after
+row rerenders, exercised by keyboard tests.
+
+Native launch interception is explicitly gated by `rememberedLaunch` at
+`openModuleOnNode`. Only user-initiated Home tile activation (`js/ecosystem.js`)
+and Search selection (`app.js` search context) pass it; startup/profile restore,
+bookmarks, refresh, Back/Forward, dashboard cards and programmatic
+`modules.open`/module-host paths keep existing embedded behavior and cannot
+trigger native opens. Existing D010 startup preferences, settings drafts and
+forwarded-app `openApp`/`focusApp` paths are unchanged. No
+`views.destinations.v1` capability is advertised.
+
+Local Kit refresh: all 11 vendored runtime files and `kit.lock.json` were
+updated together from the canonical deterministic Core `833c397` `shell-kit`
+archive (version `0.1.13`, archive SHA-256
+`aed40f214d4180d12af9c5cf8228fdf20fca42894d442c3d5708cdc9b44e77e4`,
+`js/kit.js` SHA-256
+`de98a4271fe763563a3eda1962e0fda7bd18fc815f6101e3ecae04acde98858d`). This is
+a **local source-derived development candidate, not a signed release**. D011
+signed public release verification remains deferred; `scripts/verify-kit.sh`
+still requires signed release assets and was not bypassed or fabricated. For
+provenance, the earlier published `0.1.11` baseline source is verified at
+Dashboard commit `1a27461` with archive SHA-256
+`3f016cd86645e1bbba3574a15779f88f12853ae1b855f8db8565fa9707f585d1`; the
+`0.1.12` artifact used earlier is a local previously reviewed artifact
+(`308a7159bc8ec77d8f54af5c80b385e1720ccdd73ba6028348f3539e277eb7ea`), not a
+published signed release.
+
+Verification: Dashboard syntax checks and `git diff --check` passed; focused
+remembered-module UI cases **18 passed** plus static consumer-contract check
+**1 passed**; full `node --test tests/*.test.mjs` with the local daemon fixture
+passed **257 tests, 0 failed, 0 skipped** including the isolated real-daemon
+journey. Local package rebuilt twice identically: `dist/orqella-shell-0.10.3.tar.gz`
+SHA-256 `9ab16e818d8171510d961fba302c6e0a9694faf21b3dd74bd7417ec8295017b8`,
+tree `b86ef95fb3cdd8a3edcb6bd5ca3efb10ec3087474745aabb92ce7c101cc27cea`,
+manifest SHA-256 `e72e77df22f41ab30fb3497d17e727820e116765f187c31453ba29a9ebf3cee1`
+(kit `0.1.13`, 34 assets, no Connect report attached). No Core/Website/Mobile
+pin changes, push, release or paid CI were made.
+
 ### Remembered access management
 
 Access & devices now lists this sign-in's remembered app/board approvals when

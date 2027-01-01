@@ -182,8 +182,10 @@ fallback) and can additionally install signed shell bundles at runtime, so UI
 changes ship without rebuilding the daemon.
 
 Session bootstrap, JSON requests, module context, private channels and the module broker use
-Shell Kit 0.1.11. `kit.lock.json` pins the signed distribution. Release CI
-compares the vendored runtime with that distribution.
+Shell Kit 0.1.13. `kit.lock.json` pins the local source-derived development
+candidate built from Core `833c397`; signed public release verification (D011)
+remains deferred and `scripts/verify-kit.sh` still requires the signed release.
+Release CI compares the vendored runtime with that distribution.
 To upgrade, verify the
 official Minisign 2 SLH-DSA signature on the kit's `.sha256` file using the pinned
 Orqella update public key, then compare the exact versioned filename and

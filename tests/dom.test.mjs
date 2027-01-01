@@ -262,6 +262,8 @@ async function withPage(fn, {
   visualViewport = false,
   viewport = null,
   viewRecovery = false,
+  infoFeatures = [],
+  remembered = false,
 } = {}) {
   const server = staticServer();
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -283,6 +285,80 @@ async function withPage(fn, {
             refreshable: state?.refreshable === true,
             atTop: state?.atTop === true,
           });
+        },
+      };
+    });
+  }
+  if (remembered) {
+    await page.addInitScript(() => {
+      const calls = [];
+      const signals = {};
+      const mock = window.__rememberedMock = {
+        calls, signals,
+        availability: async () => ({ available: true, reason: "ready" }),
+        list: async () => [],
+        status: async action => ({ action, module: "demo-page", label: "Demo page", phase: "remembered",
+          localPurgeComplete: false, hubRevokeComplete: false }),
+        review: async input => ({ action: "11111111-1111-4111-8111-111111111111", module: input.module,
+          resourceName: "Demo page resource", permissions: ["storage"], expiresInSecs: 120 }),
+        confirm: async action => ({ action, phase: "remembered" }),
+        reconcile: async action => ({ action, phase: "remembered" }),
+        cancel: async action => ({ action, canceled: true }),
+        open: async () => ({ state: "not_remembered", action: null }),
+        forget: async action => ({ action, phase: "forgotten", localPurgeComplete: true, hubRevokeComplete: true }),
+        retry: async action => ({ action, phase: "forgotten", localPurgeComplete: true, hubRevokeComplete: true }),
+      };
+      window.OrqellaClient = {
+        version: 1, client: "desktop", rememberedModuleViews: true,
+        rememberedModuleAvailability(signal) {
+          calls.push({ method: "availability" });
+          signals.availability = signal;
+          return mock.availability(signal);
+        },
+        listRememberedModules(signal) {
+          calls.push({ method: "list" });
+          signals.list = signal;
+          return mock.list(signal);
+        },
+        statusRememberedModule(action, signal) {
+          calls.push({ method: "status", action });
+          signals.status = signal;
+          return mock.status(action, signal);
+        },
+        reviewRememberedModule(input, signal) {
+          calls.push({ method: "review", input: { ...input } });
+          signals.review = signal;
+          return mock.review(input, signal);
+        },
+        confirmRememberedModule(action, signal) {
+          calls.push({ method: "confirm", action });
+          signals.confirm = signal;
+          return mock.confirm(action, signal);
+        },
+        reconcileRememberedModule(action, signal) {
+          calls.push({ method: "reconcile", action });
+          signals.reconcile = signal;
+          return mock.reconcile(action, signal);
+        },
+        cancelRememberedModule(action, signal) {
+          calls.push({ method: "cancel", action });
+          signals.cancel = signal;
+          return mock.cancel(action, signal);
+        },
+        openRememberedModule(input, signal) {
+          calls.push({ method: "open", input: { ...input } });
+          signals.open = signal;
+          return mock.open(input, signal);
+        },
+        forgetRememberedModule(action, signal) {
+          calls.push({ method: "forget", action });
+          signals.forget = signal;
+          return mock.forget(action, signal);
+        },
+        retryRememberedModuleForget(action, signal) {
+          calls.push({ method: "retry", action });
+          signals.retry = signal;
+          return mock.retry(action, signal);
         },
       };
     });
@@ -358,6 +434,7 @@ async function withPage(fn, {
     const path = url.pathname;
     if (path === "/api/v1/info") {
       const data = info(origin);
+      for (const feature of infoFeatures) data.platform.features.push(feature);
       if (viewRecovery) data.platform.features.push("modules.recovery.v1");
       if (manualServe) data.config.tailnet = { enabled: true, auto_serve: false };
       if (themeCatalog.includes(generatedTheme)) {
@@ -6768,4 +6845,762 @@ test("leaving an app unloads its hidden frame", { skip: domSkip }, async () => {
     assert.match(state.moduleSrc, /about:blank$/, `hidden module frame should be unloaded, still at ${state.moduleSrc}`);
     assert.deepEqual(errors, []);
   }, { modules: [demoModule, demoLauncher] });
+});
+
+const REMEMBERED_A = "11111111-1111-4111-8111-111111111111";
+const REMEMBERED_B = "22222222-2222-4222-8222-222222222222";
+const REMEMBERED_FEATURE = ["views.approvals.local.v1"];
+
+test("remembered module UI stays absent without the local Desktop capability", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.evaluate(() => {
+      window.remoteCalls = [];
+      const record = name => async () => {
+        remoteCalls.push(name);
+        return { available: true, reason: "ready" };
+      };
+      window.OrqellaClient = {
+        version: 1, client: "android", rememberedModuleViews: true,
+        rememberedModuleAvailability: record("availability"),
+        listRememberedModules: async () => { remoteCalls.push("list"); return []; },
+        statusRememberedModule: record("status"),
+        reviewRememberedModule: record("review"),
+        confirmRememberedModule: record("confirm"),
+        reconcileRememberedModule: record("reconcile"),
+        cancelRememberedModule: record("cancel"),
+        openRememberedModule: record("open"),
+        forgetRememberedModule: record("forget"),
+        retryRememberedModuleForget: record("retry"),
+      };
+    });
+    await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='modules']");
+    await page.waitForSelector("#settingsModuleSelect");
+    assert.equal(await page.locator("[data-remembered-detail]").count(), 0);
+    await page.click(".brand");
+    await page.waitForSelector("#ecosystem");
+    await page.click('.eco-first [data-open-module="demo-page"]');
+    await page.waitForSelector('#moduleFrame[src^="/m/demo-page/"]');
+    assert.deepEqual(await page.evaluate(() => remoteCalls), []);
+    assert.deepEqual(errors, []);
+  }, { dashboardHome: false, modules: [demoPage], infoFeatures: REMEMBERED_FEATURE });
+});
+
+test("App details explicitly reviews and confirms remembered access without automatic enrollment", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.evaluate((A) => {
+      window.__rememberedList = [];
+      const mock = window.__rememberedMock;
+      mock.list = async () => window.__rememberedList;
+      mock.review = async input => ({ action: A, module: input.module, resourceName: "Demo page resource",
+        permissions: ["storage", "backend"], expiresInSecs: 120 });
+      mock.confirm = async action => {
+        window.__rememberedList = [{ action, module: "demo-page", label: "Demo page", phase: "remembered",
+          localPurgeComplete: false, hubRevokeComplete: false }];
+        return { action, phase: "remembered" };
+      };
+    }, REMEMBERED_A);
+    await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='modules']");
+    const detail = page.locator("[data-remembered-detail='demo-page']");
+    await detail.getByText("Not remembered on this device").waitFor();
+    let calls = await page.evaluate(() => __rememberedMock.calls.map(call => call.method));
+    assert.deepEqual(calls, ["availability", "list"]);
+    await detail.getByRole("button", { name: "Remember on this device" }).click();
+    const modal = page.locator("#rememberedModal");
+    await modal.waitFor({ state: "visible" });
+    await modal.getByRole("heading", { name: "Remember Demo page on this device?" }).waitFor();
+    const copy = await modal.innerText();
+    assert.match(copy, /test \(local\) · demo-page 1\.0\.0/);
+    assert.match(copy, /storage/);
+    assert.match(copy, /backend/);
+    assert.match(copy, /lasts until you Forget or revoke it/);
+    assert.match(copy, /Local drafts and app data stay on this device/);
+    assert.match(copy, /Forget clears this app’s drafts, access and local data/);
+    assert.match(copy, /expires in 120 seconds; this is only the review timeout/);
+    await modal.getByRole("button", { name: "Confirm and remember" }).click();
+    await modal.getByRole("heading", { name: "Remembered on this device" }).waitFor();
+    calls = await page.evaluate(() => __rememberedMock.calls.map(call => ({ method: call.method, action: call.action })));
+    assert.deepEqual(calls.filter(call => call.method === "confirm"), [{ method: "confirm", action: REMEMBERED_A }]);
+    assert.equal(calls.filter(call => call.method === "open").length, 0);
+    await modal.locator("#rememberedCancel").click();
+    await modal.waitFor({ state: "hidden" });
+    await detail.getByText("Opening this app from Home uses its remembered app window").waitFor();
+    assert.equal(await detail.getByRole("button", { name: "Open app window" }).count(), 1);
+    assert.equal(await detail.getByRole("button", { name: "Open another view" }).count(), 1);
+    assert.equal(await detail.getByRole("button", { name: "Forget" }).count(), 1);
+    assert.deepEqual(errors, []);
+  }, { dashboardHome: false, modules: [demoPage], infoFeatures: REMEMBERED_FEATURE, remembered: true });
+});
+
+test("canceling a review modal retires the exact pending action and never claims an uncertain cancel succeeded", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.evaluate((A) => {
+      const mock = window.__rememberedMock;
+      mock.list = async () => [];
+      mock.review = async input => ({ action: A, module: input.module, resourceName: "Demo page resource",
+        permissions: ["storage"], expiresInSecs: 90 });
+    }, REMEMBERED_A);
+    await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='modules']");
+    const detail = page.locator("[data-remembered-detail='demo-page']");
+    await detail.getByText("Not remembered on this device").waitFor();
+    const remember = detail.getByRole("button", { name: "Remember on this device" });
+    await remember.click();
+    const modal = page.locator("#rememberedModal");
+    await modal.getByRole("heading", { name: "Remember Demo page on this device?" }).waitFor();
+    await page.keyboard.press("Escape");
+    await modal.waitFor({ state: "hidden" });
+    let calls = await page.evaluate(() => __rememberedMock.calls.map(call => ({ method: call.method, action: call.action })));
+    assert.deepEqual(calls.filter(call => call.method === "cancel"), [{ method: "cancel", action: REMEMBERED_A }]);
+    assert.equal(calls.filter(call => call.method === "confirm").length, 0);
+    await page.waitForSelector("[data-remembered-detail='demo-page'] [data-remembered-review='demo-page']:focus");
+
+    await page.evaluate((B) => {
+      const mock = window.__rememberedMock;
+      mock.review = async input => ({ action: B, module: input.module, resourceName: "Demo page resource",
+        permissions: ["storage"], expiresInSecs: 90 });
+      mock.cancel = async action => {
+        throw Object.assign(new Error("uncertain"), { code: "uncertain_commit", action });
+      };
+      mock.reconcile = async action => ({ action, phase: "not_remembered" });
+    }, REMEMBERED_B);
+    await detail.getByRole("button", { name: "Remember on this device" }).click();
+    await modal.getByRole("heading", { name: "Remember Demo page on this device?" }).waitFor();
+    await modal.getByRole("button", { name: "Cancel" }).click();
+    await modal.getByRole("heading", { name: "Review not discarded" }).waitFor();
+    assert.match(await modal.innerText(), /pending review could not be discarded; approval outcome is unconfirmed/);
+    assert.equal(await modal.getByRole("button", { name: "Confirm and remember" }).count(), 0);
+    await modal.getByRole("button", { name: "Reconcile status" }).click();
+    await modal.getByRole("heading", { name: "Not remembered" }).waitFor();
+    calls = await page.evaluate(() => __rememberedMock.calls.map(call => ({ method: call.method, action: call.action })));
+    assert.deepEqual(calls.filter(call => call.method === "reconcile"), [{ method: "reconcile", action: REMEMBERED_B }]);
+    assert.equal(calls.filter(call => call.method === "confirm").length, 0);
+    assert.deepEqual(errors, []);
+  }, { dashboardHome: false, modules: [demoPage], infoFeatures: REMEMBERED_FEATURE, remembered: true });
+});
+
+test("keychain and cleanup review failures are precise, and uncertain confirm uses read-only reconcile", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.evaluate(() => {
+      const mock = window.__rememberedMock;
+      mock.list = async () => [];
+      mock.review = async () => { throw Object.assign(new Error("keychain"), { code: "keychain_unavailable" }); };
+    });
+    await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='modules']");
+    const detail = page.locator("[data-remembered-detail='demo-page']");
+    await detail.getByText("Not remembered on this device").waitFor();
+    await detail.getByRole("button", { name: "Remember on this device" }).click();
+    const modal = page.locator("#rememberedModal");
+    await modal.getByRole("heading", { name: "Could not remember app" }).waitFor();
+    assert.match(await modal.innerText(), /system keychain is locked or unavailable\. Approval was not confirmed/);
+    assert.equal(await modal.getByRole("button", { name: "Confirm and remember" }).count(), 0);
+    await modal.locator("#rememberedCancel").click();
+    await page.evaluate(() => {
+      window.__rememberedMock.review = async () => { throw Object.assign(new Error("cleanup"), { code: "cleanup_pending" }); };
+    });
+    await detail.getByRole("button", { name: "Remember on this device" }).click();
+    await modal.getByRole("heading", { name: "Could not remember app" }).waitFor();
+    assert.match(await modal.innerText(), /Keychain cleanup is still pending\. The operation did not complete/);
+    await modal.locator("#rememberedCancel").click();
+
+    await page.evaluate((A) => {
+      const mock = window.__rememberedMock;
+      mock.review = async input => ({ action: A, module: input.module, resourceName: "Demo page resource",
+        permissions: ["storage"], expiresInSecs: 90 });
+      mock.confirm = async action => ({ action, phase: "uncertain" });
+      mock.reconcile = async action => {
+        window.__rememberedList = [{ action, module: "demo-page", label: "Demo page", phase: "remembered",
+          localPurgeComplete: false, hubRevokeComplete: false }];
+        return { action, phase: "remembered" };
+      };
+      window.__rememberedList = [];
+      mock.list = async () => window.__rememberedList;
+    }, REMEMBERED_A);
+    await detail.getByRole("button", { name: "Remember on this device" }).click();
+    await modal.getByRole("heading", { name: "Remember Demo page on this device?" }).waitFor();
+    await modal.getByRole("button", { name: "Confirm and remember" }).click();
+    await modal.getByRole("heading", { name: "Approval not confirmed" }).waitFor();
+    assert.match(await modal.innerText(), /Check status before trying again; do not repeat confirmation/);
+    assert.equal(await modal.getByRole("button", { name: "Confirm and remember" }).count(), 0);
+    await modal.getByRole("button", { name: "Reconcile status" }).click();
+    await modal.getByRole("heading", { name: "Remembered on this device" }).waitFor();
+    const calls = await page.evaluate(() => __rememberedMock.calls.map(call => ({ method: call.method, action: call.action })));
+    assert.equal(calls.filter(call => call.method === "confirm").length, 1);
+    assert.deepEqual(calls.filter(call => call.method === "reconcile"), [{ method: "reconcile", action: REMEMBERED_A }]);
+    assert.deepEqual(errors, []);
+  }, { dashboardHome: false, modules: [demoPage], infoFeatures: REMEMBERED_FEATURE, remembered: true });
+});
+
+test("remembered Home activation focuses or opens natively, with explicit duplicate only on request", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.evaluate((A) => {
+      const mock = window.__rememberedMock;
+      const remembered = { action: A, module: "demo-page", label: "Demo page", phase: "remembered",
+        localPurgeComplete: false, hubRevokeComplete: false };
+      mock.list = async () => [remembered];
+      mock.open = async input => ({ state: input.duplicate ? "opened" : "focused", action: A });
+      mock.review = async () => { throw new Error("review must not run on launch"); };
+      mock.confirm = async () => { throw new Error("confirm must not run on launch"); };
+    }, REMEMBERED_A);
+    await page.click('.eco-first [data-open-module="demo-page"]');
+    await page.getByText("Focused Demo page app window.").waitFor();
+    assert.equal(await page.locator('#moduleFrame[src^="/m/demo-page/"]').count(), 0);
+    assert.equal(await page.locator("#moduleHost").isVisible(), false);
+    let calls = await page.evaluate(() => __rememberedMock.calls);
+    assert.deepEqual(calls.map(call => call.method), ["open"]);
+    assert.deepEqual(calls[0].input, { module: "demo-page", duplicate: false });
+
+    await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='modules']");
+    const detail = page.locator("[data-remembered-detail='demo-page']");
+    await detail.getByText("Opening this app from Home uses its remembered app window").waitFor();
+    await detail.getByRole("button", { name: "Open another view" }).click();
+    await detail.getByText("Opened another app window.").waitFor();
+    await detail.getByRole("button", { name: "Open app window" }).click();
+    await detail.getByText("Focused the existing app window.").waitFor();
+    calls = await page.evaluate(() => __rememberedMock.calls);
+    assert.deepEqual(calls.filter(call => call.method === "open").map(call => call.input), [
+      { module: "demo-page", duplicate: false },
+      { action: REMEMBERED_A, module: "demo-page", duplicate: true },
+      { action: REMEMBERED_A, module: "demo-page", duplicate: false },
+    ]);
+    assert.equal(calls.filter(call => call.method === "review" || call.method === "confirm").length, 0);
+    assert.equal(await page.locator('#moduleFrame[src^="/m/demo-page/"]').count(), 0);
+    assert.deepEqual(errors, []);
+  }, { dashboardHome: false, modules: [demoPage], infoFeatures: REMEMBERED_FEATURE, remembered: true });
+});
+
+test("unremembered native open falls back to embedded once, while ambiguity and native failure do not duplicate work", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.click('.eco-first [data-open-module="demo-page"]');
+    await page.waitForSelector('#moduleFrame[src^="/m/demo-page/"]');
+    const calls = await page.evaluate(() => __rememberedMock.calls.map(call => call.method));
+    assert.deepEqual(calls, ["open"]);
+    assert.deepEqual(errors, []);
+  }, { dashboardHome: false, modules: [demoPage], infoFeatures: REMEMBERED_FEATURE, remembered: true });
+
+  await withPage(async (page, errors) => {
+    await page.evaluate(({ A, B }) => {
+      const mock = window.__rememberedMock;
+      mock.list = async () => [
+        { action: A, module: "demo-page", label: "First approval", phase: "remembered",
+          localPurgeComplete: false, hubRevokeComplete: false },
+        { action: B, module: "demo-page", label: "Second approval", phase: "remembered",
+          localPurgeComplete: false, hubRevokeComplete: false },
+      ];
+      mock.open = async input => input.action === B
+        ? { state: "opened", action: B }
+        : { state: "ambiguous", action: null };
+    }, { A: REMEMBERED_A, B: REMEMBERED_B });
+    await page.click('.eco-first [data-open-module="demo-page"]');
+    const modal = page.locator("#rememberedModal");
+    await modal.getByRole("heading", { name: "Choose a remembered approval for Demo page" }).waitFor();
+    await modal.getByRole("button", { name: /Second approval/ }).click();
+    await page.getByText("Opened Demo page in a new window.").waitFor();
+    await modal.waitFor({ state: "hidden" });
+    assert.equal(await page.locator('#moduleFrame[src^="/m/demo-page/"]').count(), 0);
+    let calls = await page.evaluate(() => __rememberedMock.calls);
+    assert.deepEqual(calls.filter(call => call.method === "open").map(call => call.input), [
+      { module: "demo-page", duplicate: false },
+      { action: REMEMBERED_B, module: "demo-page", duplicate: false },
+    ]);
+
+    await page.evaluate(() => {
+      window.__rememberedMock.open = async () => {
+        throw Object.assign(new Error("changed"), { code: "connection_changed" });
+      };
+    });
+    await page.click('.eco-first [data-open-module="demo-page"]');
+    await page.getByText(/Could not open Demo page:.*dashboard session or computer changed/).waitFor();
+    assert.equal(await page.locator('#moduleFrame[src^="/m/demo-page/"]').count(), 0);
+    calls = await page.evaluate(() => __rememberedMock.calls.map(call => call.method));
+    assert.equal(calls.filter(method => method === "open").length, 3);
+    await page.evaluate(() => { window.__rememberedMock.open = async () => null; });
+    await page.click('.eco-first [data-open-module="demo-page"]');
+    await page.getByText(/Could not open Demo page:.*invalid response.*status couldn’t be confirmed/).waitFor();
+    assert.equal(await page.locator('#moduleFrame[src^="/m/demo-page/"]').count(), 0);
+    calls = await page.evaluate(() => __rememberedMock.calls.map(call => call.method));
+    assert.equal(calls.filter(method => method === "open").length, 4);
+    assert.deepEqual(errors, []);
+  }, { dashboardHome: false, modules: [demoPage], infoFeatures: REMEMBERED_FEATURE, remembered: true });
+});
+
+test("D012 Forget confirms explicitly, shows local/hub pending flags, retries explicitly, and never calls server revoke directly", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    const writes = [];
+    page.on("request", request => {
+      if (request.method() === "POST" && request.url().includes("/api/v1/views/approvals/revoke")) writes.push(request.url());
+    });
+    await page.route("**/api/v1/views/approvals", route => route.fulfill({ json: { approvals: [] } }));
+    await page.evaluate((A) => {
+      const mock = window.__rememberedMock;
+      let phase = "remembered";
+      const summary = () => phase === "forgotten"
+        ? { action: A, module: "", label: "", phase: "forgotten", localPurgeComplete: true, hubRevokeComplete: true }
+        : phase === "pending"
+          ? { action: A, module: "demo-page", label: "Demo page", phase: "pending-forget-revoke",
+            localPurgeComplete: true, hubRevokeComplete: false }
+          : { action: A, module: "demo-page", label: "Demo page", phase: "remembered",
+            localPurgeComplete: false, hubRevokeComplete: false };
+      mock.list = async () => [summary()];
+      mock.forget = async action => {
+        phase = "pending";
+        return { action, phase: "pending", localPurgeComplete: true, hubRevokeComplete: false };
+      };
+      mock.retry = async action => {
+        phase = "forgotten";
+        return { action, phase: "forgotten", localPurgeComplete: true, hubRevokeComplete: true };
+      };
+    }, REMEMBERED_A);
+    await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='access']");
+    const approvals = page.locator("#rememberedApprovals");
+    await approvals.getByText("Remembered on this device").waitFor();
+    await approvals.getByRole("button", { name: "Forget" }).click();
+    const modal = page.locator("#rememberedModal");
+    await modal.getByRole("heading", { name: "Forget Demo page?" }).waitFor();
+    assert.match(await modal.innerText(), /clears Demo page’s local drafts, app data and access/);
+    assert.match(await modal.innerText(), /Close keeps the approval and drafts/);
+    await modal.getByRole("button", { name: "Cancel" }).click();
+    await modal.waitFor({ state: "hidden" });
+    assert.equal((await page.evaluate(() => __rememberedMock.calls.filter(call => call.method === "forget").length)), 0);
+    await approvals.getByText("Remembered on this device").waitFor();
+
+    await approvals.getByRole("button", { name: "Forget" }).click();
+    await modal.getByRole("button", { name: "Forget on this device" }).click();
+    await modal.getByRole("heading", { name: "Forget app" }).waitFor();
+    let text = await modal.innerText();
+    assert.match(text, /Cleared on this device; hub revocation pending/);
+    assert.match(text, /Local app data: Cleared on this device/);
+    assert.match(text, /Hub approval: Hub revocation pending/);
+    await modal.locator("#rememberedCancel").click();
+    await modal.waitFor({ state: "hidden" });
+    await approvals.getByText("Cleared on this device; hub revocation pending.").waitFor();
+    assert.equal(await approvals.getByRole("button", { name: "Retry Forget" }).count(), 1);
+    assert.equal(writes.length, 0);
+    await approvals.getByRole("button", { name: "Retry Forget" }).click();
+    await approvals.getByText("No active remembered approvals for this sign-in.").waitFor();
+    const historyDetails = approvals.locator("details.small", { hasText: "Forgotten or revoked approvals (1)" });
+    await historyDetails.waitFor();
+    await historyDetails.locator(":scope > summary").click();
+    assert.match(await historyDetails.innerText(), /Forgotten on this device and hub approval revoked/);
+    const calls = await page.evaluate(() => __rememberedMock.calls.map(call => ({ method: call.method, action: call.action })));
+    assert.deepEqual(calls.filter(call => call.method === "forget"), [{ method: "forget", action: REMEMBERED_A }]);
+    assert.deepEqual(calls.filter(call => call.method === "retry"), [{ method: "retry", action: REMEMBERED_A }]);
+    assert.equal(writes.length, 0);
+    assert.deepEqual(errors, []);
+  }, { dashboardHome: false, modules: [demoPage], infoFeatures: REMEMBERED_FEATURE, remembered: true });
+});
+
+test("remembered list/status reads abort on navigation and stale responses never overwrite the current view", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.evaluate(() => {
+      const mock = window.__rememberedMock;
+      window.__rememberedReads = [];
+      mock.list = () => {
+        const signal = window.__rememberedMock.signals.list;
+        return new Promise(resolve => window.__rememberedReads.push({ resolve, signal }));
+      };
+    });
+    await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='modules']");
+    await page.waitForFunction(() => window.__rememberedReads.length === 1);
+    assert.equal(await page.evaluate(() => window.__rememberedReads[0].signal.aborted), false);
+    await page.click(".brand");
+    await page.waitForSelector("#ecosystem");
+    await page.waitForFunction(() => window.__rememberedReads[0].signal.aborted === true);
+    await page.evaluate((A) => {
+      window.__rememberedReads[0].resolve([{ action: A, module: "demo-page", label: "Stale remembered",
+        phase: "remembered", localPurgeComplete: false, hubRevokeComplete: false }]);
+    }, REMEMBERED_A);
+    await page.evaluate(() => {
+      window.__rememberedReads.length = 0;
+      window.__rememberedMock.list = async () => [];
+    });
+    await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='modules']");
+    const detail = page.locator("[data-remembered-detail='demo-page']");
+    await detail.getByText("Not remembered on this device").waitFor();
+    assert.doesNotMatch(await detail.innerText(), /Stale remembered/);
+    let calls = await page.evaluate(() => __rememberedMock.calls.map(call => ({ method: call.method, action: call.action || null })));
+    assert.equal(calls.filter(call => call.method === "review" || call.method === "confirm" || call.method === "open").length, 0);
+
+    await page.route("**/api/v1/views/approvals", route => route.fulfill({ json: { approvals: [] } }));
+    await page.evaluate(() => {
+      window.__approvalRead = null;
+      window.__rememberedMock.list = () => {
+        const signal = window.__rememberedMock.signals.list;
+        return new Promise(resolve => { window.__approvalRead = { resolve, signal }; });
+      };
+    });
+    await page.click("[data-settings-tab='access']");
+    await page.waitForFunction(() => Boolean(window.__approvalRead));
+    assert.equal(await page.evaluate(() => window.__approvalRead.signal.aborted), false);
+    await page.click(".brand");
+    await page.waitForSelector("#ecosystem");
+    await page.waitForFunction(() => window.__approvalRead.signal.aborted === true);
+    await page.evaluate((A) => {
+      window.__approvalRead.resolve([{ action: A, module: "demo-page", label: "Stale approval",
+        phase: "remembered", localPurgeComplete: false, hubRevokeComplete: false }]);
+      window.__rememberedMock.list = async () => [];
+    }, REMEMBERED_A);
+    await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='access']");
+    await page.locator("#rememberedApprovals").getByText("No active remembered approvals for this sign-in.").waitFor();
+    assert.doesNotMatch(await page.locator("#rememberedApprovals").innerText(), /Stale approval/);
+    assert.deepEqual(errors, []);
+  }, { dashboardHome: false, modules: [demoPage], infoFeatures: REMEMBERED_FEATURE, remembered: true });
+});
+
+test("startup, refresh and bookmarked module routes keep embedded behavior and never replay native open", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.waitForSelector("#ecosystem");
+    assert.deepEqual(await page.evaluate(() => __rememberedMock.calls.filter(call =>
+      ["review", "confirm", "open"].includes(call.method))), []);
+    await page.evaluate((A) => {
+      const mock = window.__rememberedMock;
+      mock.list = async () => [{ action: A, module: "demo-page", label: "Demo page", phase: "remembered",
+        localPurgeComplete: false, hubRevokeComplete: false }];
+      mock.open = async input => ({ state: "opened", action: A, input });
+    }, REMEMBERED_A);
+    await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='modules']");
+    const detail = page.locator("[data-remembered-detail='demo-page']");
+    await detail.getByText("Opening this app from Home uses its remembered app window").waitFor();
+    assert.equal(await page.evaluate(() => __rememberedMock.calls.filter(call =>
+      ["review", "confirm", "open"].includes(call.method)).length), 0);
+    await page.click(".brand");
+    await page.waitForSelector("#ecosystem");
+    await page.click('.eco-first [data-open-module="demo-page"]');
+    await page.getByText("Opened Demo page in a new window.").waitFor();
+    assert.equal(await page.evaluate(() => __rememberedMock.calls.filter(call => call.method === "open").length), 1);
+
+    await page.click('[data-module="demo-page"]');
+    await page.waitForSelector('#moduleFrame[src^="/m/demo-page/"]');
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.waitForSelector('#moduleFrame[src^="/m/demo-page/"]');
+    assert.deepEqual(await page.evaluate(() => __rememberedMock.calls.filter(call =>
+      ["review", "confirm", "open"].includes(call.method))), []);
+    await page.goto(new URL("/?module=demo-page", page.url()).href, { waitUntil: "domcontentloaded" });
+    await page.waitForSelector('#moduleFrame[src^="/m/demo-page/"]');
+    assert.deepEqual(await page.evaluate(() => __rememberedMock.calls.filter(call =>
+      ["review", "confirm", "open"].includes(call.method))), []);
+    assert.deepEqual(errors, []);
+  }, { dashboardHome: false, modules: [demoPage], infoFeatures: REMEMBERED_FEATURE, remembered: true });
+});
+
+test("remote remembered availability hides opt-in and keeps embedded Home launch", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.evaluate(() => {
+      const mock = window.__rememberedMock;
+      mock.availability = async () => ({ available: false, reason: "remote" });
+      mock.list = async () => { throw new Error("list must not run for unavailable remote"); };
+      mock.open = async () => { throw Object.assign(new Error("remote"), { code: "unsupported" }); };
+    });
+    await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='modules']");
+    const detail = page.locator("[data-remembered-detail='demo-page']");
+    await detail.getByText(/not available for this remote connection/).waitFor();
+    assert.equal(await detail.getByRole("button", { name: "Remember on this device" }).count(), 0);
+    let calls = await page.evaluate(() => __rememberedMock.calls.map(call => call.method));
+    assert.deepEqual(calls, ["availability"]);
+    await page.click(".brand");
+    await page.waitForSelector("#ecosystem");
+    await page.click('.eco-first [data-open-module="demo-page"]');
+    await page.waitForSelector('#moduleFrame[src^="/m/demo-page/"]');
+    calls = await page.evaluate(() => __rememberedMock.calls.map(call => call.method));
+    assert.deepEqual(calls, ["availability", "open"]);
+    assert.deepEqual(errors, []);
+  }, { dashboardHome: false, modules: [demoPage], infoFeatures: REMEMBERED_FEATURE, remembered: true });
+});
+
+test("confirm keychain failure is precise and offers read-only reconcile without replaying confirmation", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.evaluate((A) => {
+      const mock = window.__rememberedMock;
+      mock.list = async () => [];
+      mock.review = async input => ({ action: A, module: input.module, resourceName: "Demo page resource",
+        permissions: ["storage"], expiresInSecs: 90 });
+      mock.confirm = async () => { throw Object.assign(new Error("keychain"), { code: "keychain_unavailable" }); };
+      mock.reconcile = async action => ({ action, phase: "not_remembered" });
+    }, REMEMBERED_A);
+    await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='modules']");
+    const detail = page.locator("[data-remembered-detail='demo-page']");
+    await detail.getByText("Not remembered on this device").waitFor();
+    await detail.getByRole("button", { name: "Remember on this device" }).click();
+    const modal = page.locator("#rememberedModal");
+    await modal.getByRole("button", { name: "Confirm and remember" }).click();
+    await modal.getByRole("heading", { name: "Keychain unavailable" }).waitFor();
+    assert.match(await modal.innerText(), /system keychain is locked or unavailable\. Approval was not confirmed/);
+    assert.equal(await modal.getByRole("button", { name: "Confirm and remember" }).count(), 0);
+    await modal.getByRole("button", { name: "Reconcile status" }).click();
+    await modal.getByRole("heading", { name: "Not remembered" }).waitFor();
+    const calls = await page.evaluate(() => __rememberedMock.calls.map(call => ({ method: call.method, action: call.action })));
+    assert.equal(calls.filter(call => call.method === "confirm").length, 1);
+    assert.deepEqual(calls.filter(call => call.method === "reconcile"), [{ method: "reconcile", action: REMEMBERED_A }]);
+    assert.deepEqual(errors, []);
+  }, { dashboardHome: false, modules: [demoPage], infoFeatures: REMEMBERED_FEATURE, remembered: true });
+});
+
+test("programmatic module navigation stays embedded and cannot trigger remembered native launch", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.evaluate((A) => {
+      const mock = window.__rememberedMock;
+      mock.list = async () => [{ action: A, module: "demo-page", label: "Demo page", phase: "remembered",
+        localPurgeComplete: false, hubRevokeComplete: false }];
+      mock.open = async input => ({ state: "opened", action: input.action || A });
+    }, REMEMBERED_A);
+    await page.click('[data-module="demo-links"]');
+    await page.waitForSelector('#moduleFrame[src^="/m/demo-links/"]');
+    const frame = page.frameLocator("#moduleFrame");
+    await frame.locator("#status", { hasText: "ready" }).waitFor();
+    const result = await frame.locator("body").evaluate(async () => {
+      try {
+        return await window.orqella.call("modules.open", { module: "demo-page", node: "local", path: "/" });
+      } catch (error) {
+        return { error: error.message };
+      }
+    });
+    assert.ok(result?.ok === true || /disconnected/i.test(result?.error || ""), JSON.stringify(result));
+    await page.waitForSelector('#moduleFrame[src^="/m/demo-page/"]');
+    assert.equal(await page.evaluate(() => __rememberedMock.calls.filter(call => call.method === "open").length), 0);
+    assert.equal(await page.locator("#moduleHost").isVisible(), true);
+    assert.deepEqual(errors, []);
+  }, { dashboardHome: false, modules: [demoPage, demoLinks], infoFeatures: REMEMBERED_FEATURE, remembered: true });
+});
+
+test("completed Forget shows no Retry control in modal or history", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.route("**/api/v1/views/approvals", route => route.fulfill({ json: { approvals: [] } }));
+    await page.evaluate((A) => {
+      const mock = window.__rememberedMock;
+      window.__forgetDone = false;
+      mock.list = async () => [window.__forgetDone
+        ? { action: A, module: "", label: "", phase: "forgotten", localPurgeComplete: true, hubRevokeComplete: true }
+        : { action: A, module: "demo-page", label: "Demo page", phase: "remembered",
+            localPurgeComplete: false, hubRevokeComplete: false }];
+      mock.forget = async action => {
+        window.__forgetDone = true;
+        return { action, phase: "forgotten", localPurgeComplete: true, hubRevokeComplete: true };
+      };
+    }, REMEMBERED_A);
+    await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='access']");
+    const approvals = page.locator("#rememberedApprovals");
+    await approvals.getByRole("button", { name: "Forget" }).click();
+    const modal = page.locator("#rememberedModal");
+    await modal.getByRole("button", { name: "Forget on this device" }).click();
+    await modal.getByRole("heading", { name: "Forget app" }).waitFor();
+    assert.match(await modal.innerText(), /Forgotten on this device and hub approval revoked/);
+    assert.equal(await modal.locator("#rememberedRetryForget").count(), 0);
+    await modal.locator("#rememberedCancel").click();
+    await modal.waitFor({ state: "hidden" });
+    const historyDetails = approvals.locator("details.small", { hasText: "Forgotten or revoked approvals (1)" });
+    await historyDetails.waitFor();
+    assert.equal(await historyDetails.getByRole("button", { name: "Retry Forget" }).count(), 0);
+    await approvals.getByText("No active remembered approvals for this sign-in.").waitFor();
+    assert.deepEqual(errors, []);
+  }, { dashboardHome: false, modules: [demoPage], infoFeatures: REMEMBERED_FEATURE, remembered: true });
+});
+
+test("Back during held review retires the stale modal and cancels the exact pending action without false rollback", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.evaluate((A) => {
+      const mock = window.__rememberedMock;
+      mock.list = async () => [];
+      mock.review = () => new Promise(resolve => { window.__heldReview = resolve; });
+      mock.cancel = async () => { throw Object.assign(new Error("uncertain"), { code: "uncertain_commit" }); };
+      mock.confirm = async () => { throw new Error("confirm must not run"); };
+    }, REMEMBERED_A);
+    await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='modules']");
+    const detail = page.locator("[data-remembered-detail='demo-page']");
+    await detail.getByText("Not remembered on this device").waitFor();
+    await detail.getByRole("button", { name: "Remember on this device" }).click();
+    const modal = page.locator("#rememberedModal");
+    await modal.getByRole("heading", { name: "Remember on this device" }).waitFor();
+    await page.waitForFunction(() => typeof window.__heldReview === "function");
+    assert.equal(await page.evaluate(() => __rememberedMock.signals.review.aborted), false);
+    await page.goBack();
+    await modal.waitFor({ state: "hidden" });
+    assert.equal(await page.evaluate(() => __rememberedMock.signals.review.aborted), true);
+    await page.evaluate((A) => window.__heldReview({
+      action: A, module: "demo-page", resourceName: "Demo page resource",
+      permissions: ["storage"], expiresInSecs: 90,
+    }), REMEMBERED_A);
+    await page.waitForFunction(() => __rememberedMock.calls.filter(call => call.method === "cancel").length === 1);
+    const calls = await page.evaluate(() => __rememberedMock.calls.map(call => ({ method: call.method, action: call.action })));
+    assert.deepEqual(calls.filter(call => call.method === "cancel"), [{ method: "cancel", action: REMEMBERED_A }]);
+    assert.equal(calls.filter(call => call.method === "confirm").length, 0);
+    assert.equal(await modal.isVisible(), false);
+    assert.deepEqual(errors, []);
+  }, { dashboardHome: false, modules: [demoPage], infoFeatures: REMEMBERED_FEATURE, remembered: true });
+});
+
+test("programmatic navigation retires a held chooser and aborts its stale list read", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.evaluate((A) => {
+      const mock = window.__rememberedMock;
+      mock.open = async input => input.action
+        ? { state: "opened", action: input.action }
+        : { state: "ambiguous", action: null };
+      mock.list = () => new Promise(resolve => { window.__heldChooser = resolve; });
+    }, REMEMBERED_A);
+    await page.click('.eco-first [data-open-module="demo-page"]');
+    const modal = page.locator("#rememberedModal");
+    await modal.getByRole("heading", { name: "Choose a remembered approval for Demo page" }).waitFor();
+    await page.waitForFunction(() => typeof window.__heldChooser === "function");
+    assert.equal(await page.evaluate(() => __rememberedMock.signals.list.aborted), false);
+    await page.evaluate(() => document.querySelector("[data-view='settings']").click());
+    await modal.waitFor({ state: "hidden" });
+    await page.waitForSelector("#settingsView:not([hidden])");
+    assert.equal(await page.evaluate(() => __rememberedMock.signals.list.aborted), true);
+    await page.evaluate((A) => window.__heldChooser([
+      { action: A, module: "demo-page", label: "Stale approval", phase: "remembered",
+        localPurgeComplete: false, hubRevokeComplete: false },
+    ]), REMEMBERED_A);
+    await page.waitForTimeout(50);
+    assert.equal(await modal.isVisible(), false);
+    const opens = await page.evaluate(() => __rememberedMock.calls.filter(call => call.method === "open").length);
+    assert.equal(opens, 1);
+    assert.equal(await page.locator('#moduleFrame[src^="/m/demo-page/"]').count(), 0);
+    assert.deepEqual(errors, []);
+  }, { dashboardHome: false, modules: [demoPage], infoFeatures: REMEMBERED_FEATURE, remembered: true });
+});
+
+test("navigation during an accepted in-flight confirm retires modal without cancel or replay", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.evaluate((A) => {
+      const mock = window.__rememberedMock;
+      mock.list = async () => [];
+      mock.review = async input => ({ action: A, module: input.module, resourceName: "Demo page resource",
+        permissions: ["storage"], expiresInSecs: 90 });
+      mock.confirm = () => new Promise(resolve => { window.__heldConfirm = resolve; });
+      mock.cancel = async () => { throw new Error("cancel must not run for accepted commit"); };
+    }, REMEMBERED_A);
+    await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='modules']");
+    const detail = page.locator("[data-remembered-detail='demo-page']");
+    await detail.getByText("Not remembered on this device").waitFor();
+    await detail.getByRole("button", { name: "Remember on this device" }).click();
+    const modal = page.locator("#rememberedModal");
+    await modal.getByRole("button", { name: "Confirm and remember" }).click();
+    await modal.getByRole("heading", { name: "Remember Demo page on this device?" }).waitFor();
+    await page.waitForFunction(() => typeof window.__heldConfirm === "function");
+    await page.evaluate(() => document.querySelector(".brand").click());
+    await modal.waitFor({ state: "hidden" });
+    await page.evaluate((A) => {
+      window.__rememberedMock.list = async () => [{ action: A, module: "demo-page", label: "Demo page",
+        phase: "remembered", localPurgeComplete: false, hubRevokeComplete: false }];
+      window.__heldConfirm({ action: A, phase: "remembered" });
+    }, REMEMBERED_A);
+    await page.waitForTimeout(100);
+    const calls = await page.evaluate(() => __rememberedMock.calls.map(call => call.method));
+    assert.equal(calls.filter(method => method === "confirm").length, 1);
+    assert.equal(calls.filter(method => method === "cancel").length, 0);
+    assert.equal(await modal.isVisible(), false);
+    assert.deepEqual(errors, []);
+  }, { dashboardHome: false, modules: [demoPage], infoFeatures: REMEMBERED_FEATURE, remembered: true });
+});
+
+test("Access & Devices native actions stay hidden on a remote selected computer and make no action calls", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.route("**/api/v1/views/approvals", route => route.fulfill({ json: { approvals: [] } }));
+    await page.evaluate((A) => {
+      const mock = window.__rememberedMock;
+      mock.list = async () => [{ action: A, module: "demo-page", label: "Demo page", phase: "remembered",
+        localPurgeComplete: false, hubRevokeComplete: false }];
+    }, REMEMBERED_A);
+    await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='access']");
+    const approvals = page.locator("#rememberedApprovals");
+    await approvals.getByText("Select this local computer to manage this device-local remembered record.").waitFor();
+    assert.equal(await approvals.getByRole("button", { name: "Forget" }).count(), 0);
+    assert.equal(await approvals.getByRole("button", { name: "Reconcile status" }).count(), 0);
+    assert.equal(await approvals.getByRole("button", { name: "Cancel review" }).count(), 0);
+    assert.equal(await approvals.getByRole("button", { name: "Retry Forget" }).count(), 0);
+    const calls = await page.evaluate(() => __rememberedMock.calls.map(call => call.method));
+    assert.deepEqual(calls, ["availability", "list"]);
+    assert.deepEqual(errors, []);
+  }, {
+    dashboardHome: false,
+    modules: [demoPage],
+    infoFeatures: REMEMBERED_FEATURE,
+    remembered: true,
+    localStorage: { "orqella.node": "peer" },
+    nodes: [
+      { id: "local", name: "Here", online: true, local: true, machine_id: "fixture" },
+      { id: "peer", name: "Peer", online: true, machine_id: "peer-machine" },
+    ],
+  });
+});
+
+test("keyboard modal focus restores cancel-pending and equivalent Access & Devices controls after rerender", { skip: domSkip }, async () => {
+  await withPage(async (page, errors) => {
+    await page.evaluate((A) => {
+      window.__rememberedMock.list = async () => [{ action: A, module: "demo-page", label: "Demo page",
+        phase: "unconfirmed", localPurgeComplete: false, hubRevokeComplete: false }];
+    }, REMEMBERED_A);
+    await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='modules']");
+    const detail = page.locator("[data-remembered-detail='demo-page']");
+    const cancelReview = detail.locator(`[data-remembered-cancel-pending="${REMEMBERED_A}"]`);
+    await cancelReview.waitFor();
+    await cancelReview.focus();
+    await page.keyboard.press("Enter");
+    const modal = page.locator("#rememberedModal");
+    await modal.getByRole("heading", { name: "Discard pending review?" }).waitFor();
+    await page.keyboard.press("Escape");
+    await modal.waitFor({ state: "hidden" });
+    const focused = await page.evaluate(() => ({
+      attr: document.activeElement?.getAttribute("data-remembered-cancel-pending"),
+      text: document.activeElement?.textContent,
+    }));
+    assert.equal(focused.attr, REMEMBERED_A);
+    assert.match(focused.text, /Cancel review/);
+    assert.deepEqual(errors, []);
+  }, { dashboardHome: false, modules: [demoPage], infoFeatures: REMEMBERED_FEATURE, remembered: true });
+
+  await withPage(async (page, errors) => {
+    await page.route("**/api/v1/views/approvals", route => route.fulfill({ json: { approvals: [] } }));
+    await page.evaluate((A) => {
+      const mock = window.__rememberedMock;
+      let pending = false;
+      mock.list = async () => [pending
+        ? { action: A, module: "demo-page", label: "Demo page", phase: "pending-forget-revoke",
+            localPurgeComplete: true, hubRevokeComplete: false }
+        : { action: A, module: "demo-page", label: "Demo page", phase: "remembered",
+            localPurgeComplete: false, hubRevokeComplete: false }];
+      mock.forget = async action => {
+        pending = true;
+        return { action, phase: "pending", localPurgeComplete: true, hubRevokeComplete: false };
+      };
+    }, REMEMBERED_A);
+    await page.click("[data-view='settings']");
+    await page.click("[data-settings-tab='access']");
+    const approvals = page.locator("#rememberedApprovals");
+    const forget = approvals.locator(`[data-remembered-forget="${REMEMBERED_A}"]`);
+    await forget.waitFor();
+    await forget.focus();
+    await page.keyboard.press("Enter");
+    const modal = page.locator("#rememberedModal");
+    await modal.getByRole("heading", { name: "Forget Demo page?" }).waitFor();
+    await modal.locator("#rememberedForgetConfirm").focus();
+    await page.keyboard.press("Enter");
+    await modal.getByRole("heading", { name: "Forget app" }).waitFor();
+    const retry = approvals.locator(`[data-remembered-retry-forget="${REMEMBERED_A}"]`);
+    await retry.waitFor();
+    await page.keyboard.press("Escape");
+    await modal.waitFor({ state: "hidden" });
+    const focused = await page.evaluate(() => ({
+      attr: document.activeElement?.getAttribute("data-remembered-retry-forget"),
+      text: document.activeElement?.textContent,
+    }));
+    assert.equal(focused.attr, REMEMBERED_A);
+    assert.match(focused.text, /Retry Forget/);
+    assert.deepEqual(errors, []);
+  }, { dashboardHome: false, modules: [demoPage], infoFeatures: REMEMBERED_FEATURE, remembered: true });
 });

@@ -507,6 +507,8 @@
   }
 
   function showSettingsTab(tab) {
+    global.OrqellaRemembered?.abortReads?.("navigation");
+    global.dispatchEvent(new Event("orqella:navigation"));
     state.settingsTab = tab;
     migrateV1SettingsTab();
     tab = state.settingsTab;
@@ -523,6 +525,7 @@
       computers: "computersPanel", access: "accessPanel", backups: "backupsPanel", updates: "updatesLandingPanel",
       interfaces: "updatesPanel", agents: "agentsPanel", dashboards: "boardsPanel", modules: "appsPanel" };
     const pages = $("settingsPages");
+    const hadPanel = Boolean([...pages.children].find(content => content.dataset.settingsPage === tab));
     for (const content of pages.children) {
       content.removeAttribute("id");
       content.hidden = content.dataset.settingsPage !== tab;
@@ -567,6 +570,10 @@
       addFleetUpdatesBack();
     }
     else renderSettingsModules();
+    if (tab === "access" && hadPanel) $("rememberedApprovals")?.__orqellaApprovalsRefresh?.();
+    if (tab === "modules" && hadPanel) {
+      $("settingsModulePanel")?.querySelector("[data-remembered-detail]")?.__orqellaRememberedRefresh?.();
+    }
     global.OrqellaFrames.updateSettingsVisibility();
     saveViewState();
   }
@@ -2811,6 +2818,7 @@
   }
 
   function renderSettingsModule(id, root = $("settingsPanel")) {
+    global.OrqellaRemembered?.abortReads?.("settings");
     const owner = state.node;
     const panel = root;
     const module = selectedModules().find((entry) => entry.id === id);
@@ -2823,6 +2831,7 @@
       const revision = panel.querySelector("[data-config-form]")?.dataset.configRevision || previous.config_revision;
       if (same && revision === module.config_revision && panel.dataset.stale !== "true") {
         refreshAccess(module);
+        panel.querySelector("[data-remembered-detail]")?.__orqellaRememberedRefresh?.();
         return;
       }
       if (!same) global.OrqellaFrames.releaseFrame("settings", id);
@@ -2881,6 +2890,8 @@
     const canRestart = module.enabled && !unsupported && module.granted_permissions?.includes("backend");
     const sidecarChip = sidecarState === "running" ? "ok" : sidecarState === "failed" ? "bad" : "warn";
     const indexManaged = String(module.source || "").startsWith("index:");
+    const rememberedEligible = global.OrqellaRemembered?.localEligible(state) && owner === "local" &&
+      module.has_page && module.enabled && !module.remote_node;
     const gitLine = git.is_repo
       ? `${git.repository_name ? `<b>${esc(git.repository_name)}</b> · ` : "No remote · "}${esc(git.branch || "detached")} · <span class="mono">${esc(git.commit_short || "no commit")}</span>${git.dirty ? ` · <span class="chip warn">uncommitted</span>` : ""}${git.behind ? ` · ${git.behind} behind` : ""}${git.ahead ? ` · ${git.ahead} ahead` : ""}`
       : "Not a git repository";
@@ -2907,6 +2918,7 @@
         ${settingChanges(module.config_changes).map(line => `<p class="small muted">Last module change · ${esc(line)}</p>`).join("")}
         </details>
       </article>
+      ${rememberedEligible ? `<article class="card flat settings-section" data-remembered-detail="${esc(module.id)}" hidden></article>` : ""}
       ${showGenericSettings ? `<article class="card flat"><h3>Settings</h3><form class="form-grid config-form" data-config-form="${esc(module.id)}" style="margin-top:12px">${fields.map((field) => fieldControl(module, field)).join("")}<div class="row wrap"><button class="button" type="submit">Save</button><button class="button ghost" type="button" data-reset-config="${esc(module.id)}">Reset</button><span class="small muted" role="status" data-config-status="${esc(module.id)}"></span></div></form></article>` : ""}
       ${showCustomSettings ? `<article class="card flat settings-ui-card">${settingsFrame(module)}</article>` : ""}
       <details class="card flat app-settings-details" data-app-details="repository">
@@ -2934,6 +2946,11 @@
       </details>
     </div>`;
     mountSettingsFrames(panel);
+    const rememberedDetail = panel.querySelector("[data-remembered-detail]");
+    if (rememberedDetail && rememberedEligible) {
+      rememberedDetail.hidden = false;
+      global.OrqellaRemembered.mountAppDetail(rememberedDetail, { state, module, node: owner });
+    }
     panel.querySelector("[data-locate-card]")?.addEventListener("click", () => {
       openCard(owner, module.id).catch(error => toast("Could not show card", error.message, "bad"));
     });

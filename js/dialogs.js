@@ -7,6 +7,7 @@
     { id: "ecoOverlay", cancel: "ecoOverlayClose" },
     { id: "onboarding", cancel: "finishOnboarding", initial: "welcomeTitle" },
     { id: "permissionModal", cancel: "cancelPermissions" },
+    { id: "rememberedModal", cancel: "rememberedCancel" },
     { id: "wakeModal", cancel: "cancelWake" },
     { id: "pickDirModal", cancel: "pickDirCancel" },
   ];
@@ -26,19 +27,36 @@
   }
 
   function restoreFocus(opener, id) {
+    const remembered = ["data-remembered-review", "data-remembered-open", "data-remembered-duplicate",
+      "data-remembered-forget", "data-remembered-reconcile", "data-remembered-retry-forget",
+      "data-remembered-cancel", "data-remembered-cancel-pending"];
     // A redraw can replace the opener while the dialog is open.
     if (opener && !opener.isConnected) {
-      for (const attr of ["data-choose-machine", "data-review"]) {
+      for (const attr of ["data-choose-machine", "data-review", ...remembered]) {
         if (!opener.hasAttribute(attr)) continue;
         const key = opener.getAttribute(attr);
-        opener = [...document.querySelectorAll(`[${attr}]`)]
-          .find((node) => node.getAttribute(attr) === key);
+        const nodes = [...document.querySelectorAll(`[${attr}]`)];
+        let replacement = nodes.find((node) => node.getAttribute(attr) === key && !node.closest("[hidden]"));
+        if (!replacement && remembered.includes(attr)) {
+          replacement = [...document.querySelectorAll(remembered.map(name => `[${name}]`).join(","))]
+            .find((node) => remembered.some(name => node.getAttribute(name) === key) && !node.closest("[hidden]"));
+        }
+        if (replacement) opener = replacement;
         break;
       }
     }
     if (!opener?.isConnected || opener.closest("[hidden]")) {
       if (id === "wakeModal") opener = document.getElementById("nodeButton");
       if (id === "onboarding") opener = document.querySelector(".brand");
+      if (id === "rememberedModal") {
+        const rememberedFallbacks = [
+          "[data-remembered-detail] [data-remembered-review]",
+          "#rememberedApprovals [data-remembered-refresh]",
+          "[data-remembered-detail] [data-remembered-refresh]",
+        ];
+        opener = rememberedFallbacks.map(selector => [...document.querySelectorAll(selector)]
+          .find(node => !node.closest("[hidden]"))).find(Boolean);
+      }
     }
     if (opener && (!active || active.root.contains(opener))) opener.focus();
   }

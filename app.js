@@ -268,6 +268,7 @@
   window.addEventListener("popstate", () => {
     // The app controller owns its opaque history marker and private return.
     if (!settingsRoutingReady || state.app || history.state?.orqellaApp) return;
+    rememberedNavigationChanged();
     const url = new URL(location.href);
     if (url.searchParams.has("settings") || url.searchParams.has("browse")) {
       void restoreSettingsRoute(url);
@@ -378,6 +379,11 @@
       get: () => native.backgroundKeepAlive === true,
       set: (enabled) => native.setBackgroundKeepAlive(enabled === true),
     };
+  }
+
+  function rememberedNavigationChanged() {
+    window.OrqellaRemembered?.abortReads?.("navigation");
+    window.dispatchEvent(new Event("orqella:navigation"));
   }
 
   let fullscreen;
@@ -612,7 +618,9 @@
         applyInventory(inventory, inventoryGeneration, true),
       ]);
       if (!window.__orqellaSessionReady) return;
-      window.OrqellaSearch.init({ state, toast, machineLabel, openModule: openModuleOnNode, openCard: locateCard, selectView,
+      window.OrqellaSearch.init({ state, toast, machineLabel,
+        openModule: (params, signal) => openModuleOnNode(params, signal, { rememberedLaunch: true }),
+        openCard: locateCard, selectView,
         browseApps: () => browseApps(),
         selectNode: id => {
           const target = state.nodes.find(node => node.id === id);
@@ -739,6 +747,7 @@
   }
 
   async function refresh() {
+    rememberedNavigationChanged();
     const generation = ++inventoryGeneration;
     if (!await applyInventory(await readInventory(), generation)) return;
     const coreView = $("coreView");
@@ -754,6 +763,7 @@
 
   function peerEnded(id, reason) {
     if (id === "local" || state.node !== id || !window.__orqellaSessionReady) return;
+    rememberedNavigationChanged();
     inventoryGeneration++;
     if (permissionSheet?.target === id) closePermissions();
     if (state.wake) void finishWake(false, "Machine access ended.");
@@ -1233,6 +1243,7 @@
 
   function selectView(view, settingsTab) {
     if (!restoringSettingsRoute) settingsRouteGeneration++;
+    rememberedNavigationChanged();
     cancelSwitch();
     $("cardReturn").hidden = true;
     microphone?.cancelAll();
@@ -1373,6 +1384,7 @@
   // arrives. Never render an old module or deliver its RPC on the new machine.
   async function switchNode(nodeId, requiredPage = "", caller, reload = false, expected) {
     caller?.throwIfAborted();
+    rememberedNavigationChanged();
     cancelSwitch();
     if (!reload && state.node === nodeId && !state.modulesError &&
         (!requiredPage || state.modules.some(m => m.id === requiredPage && m.enabled && m.has_page))) return true;
@@ -1554,7 +1566,7 @@
     return { ok: true, module: moduleId, path };
   }
 
-  async function openModuleOnNode(params, signal = new AbortController().signal) {
+  async function openModuleOnNode(params, signal = new AbortController().signal, { rememberedLaunch = false } = {}) {
     const moduleId = typeof params.module === "string" ? params.module : "";
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/.test(moduleId)) {
       throw new Error("invalid module id");
@@ -1584,6 +1596,13 @@
     if (!module) throw new Error("module is not installed on this machine");
     if (!module.has_page) throw new Error("this module only provides an overview card");
     if (!module.enabled) throw new Error("module is disabled");
+    if (rememberedLaunch && node === "local" && state.node === "local" && !woke && (!path || path === "/") &&
+        !module.remote_node && window.OrqellaRemembered?.localEligible(state)) {
+      const remembered = await window.OrqellaRemembered.openLocalModule({ state, module, signal });
+      if (remembered.handled) {
+        return { ok: true, module: moduleId, node, path, woke, native: true, rememberedState: remembered.state };
+      }
+    }
     if (!selectModule(moduleId, path)) throw new Error("could not open the module page");
     return { ok: true, module: moduleId, node, path, woke };
   }
@@ -2193,6 +2212,7 @@
     const blockers = [
       "onboarding",
       "permissionModal",
+      "rememberedModal",
       "wakeModal",
       "pickDirModal",
       "mobileMenu",
