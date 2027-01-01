@@ -183,7 +183,7 @@ changes ship without rebuilding the daemon.
 
 Session bootstrap, JSON requests, module context, private channels and the module broker use
 Shell Kit 0.1.13. `kit.lock.json` pins the local source-derived development
-candidate built from Core `833c397`; signed public release verification (D011)
+candidate built from Core `a8dc186`; signed public release verification (D011)
 remains deferred and `scripts/verify-kit.sh` still requires the signed release.
 Release CI compares the vendored runtime with that distribution.
 To upgrade, verify the

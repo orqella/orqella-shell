@@ -116,9 +116,9 @@ forwarded-app `openApp`/`focusApp` paths are unchanged. No
 `views.destinations.v1` capability is advertised.
 
 Local Kit refresh: all 11 vendored runtime files and `kit.lock.json` were
-updated together from the canonical deterministic Core `833c397` `shell-kit`
+updated together from the canonical deterministic Core `a8dc186` `shell-kit`
 archive (version `0.1.13`, archive SHA-256
-`aed40f214d4180d12af9c5cf8228fdf20fca42894d442c3d5708cdc9b44e77e4`,
+`8701ee7d523967ddae5ff53ad67cb1af1eed2d33f44839a987a8b3a4519a8ee6`,
 `js/kit.js` SHA-256
 `de98a4271fe763563a3eda1962e0fda7bd18fc815f6101e3ecae04acde98858d`). This is
 a **local source-derived development candidate, not a signed release**. D011
@@ -135,12 +135,24 @@ Verification: Dashboard syntax checks and `git diff --check` passed; focused
 remembered-module UI cases **18 passed** plus static consumer-contract check
 **1 passed**; full `node --test tests/*.test.mjs` with the local daemon fixture
 passed **257 tests, 0 failed, 0 skipped** including the isolated real-daemon
-journey. Local package rebuilt twice identically: `dist/orqella-shell-0.10.3.tar.gz`
-SHA-256 `9ab16e818d8171510d961fba302c6e0a9694faf21b3dd74bd7417ec8295017b8`,
-tree `b86ef95fb3cdd8a3edcb6bd5ca3efb10ec3087474745aabb92ce7c101cc27cea`,
-manifest SHA-256 `e72e77df22f41ab30fb3497d17e727820e116765f187c31453ba29a9ebf3cee1`
-(kit `0.1.13`, 34 assets, no Connect report attached). No Core/Website/Mobile
-pin changes, push, release or paid CI were made.
+journey. The official consumer boundary check now passes with explicit
+adapter-member checks and the Core Kit conformance allowlisting the official
+`OrqellaRemembered` host global; the local package is built and attested by
+the exact clean check-candidate gate (final artefact hashes are recorded in the
+Core integration result). No Core/Website/Mobile pin changes, push, release or
+paid CI were made.
+
+The Connect conformance report was regenerated against the provisional
+Dashboard `0.10.3` package (runtime tree
+`1c71d543da75232d8fb25d7bab3a034d3af82eb4c72d50984e24e5a9917fadeb`) using
+the exact Core `a8dc18638b006bdbd87dcfffa85d4d21f4cf2dea` source Kit revision
+(which permits the official Remembered host global) and Connect fixture
+`9571c4cd7b19968eec626b5759d2c21d7be4a782`. Its `tests/platform.json` pins
+that source Kit revision for the clean check-candidate gate; the later Core
+embed commit references this Dashboard attestation commit rather than
+creating a circular Dashboard->Core-embed pin. The local source-derived Kit
+`0.1.13` remains unsigned; D011 signed release CI remains a genuine blocker
+and no signed artifact is fabricated.
 
 ### Remembered access management
 
