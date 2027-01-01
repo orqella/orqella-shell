@@ -14,11 +14,13 @@ test("remembered-module UI consumes only the optional native capability and neve
   const index = read("index.html");
   assert.match(remembered, /adapter\.rememberedModuleViews !== true/);
   assert.match(remembered, /adapter\.client !== "desktop"/);
-  for (const name of ["rememberedModuleAvailability", "listRememberedModules", "reviewRememberedModule",
-    "confirmRememberedModule", "reconcileRememberedModule", "cancelRememberedModule",
-    "openRememberedModule", "forgetRememberedModule", "retryRememberedModuleForget"]) {
-    assert.ok(remembered.includes(`"${name}"`), `missing optional method check: ${name}`);
+  for (const name of ["rememberedModuleAvailability", "listRememberedModules", "statusRememberedModule",
+    "reviewRememberedModule", "confirmRememberedModule", "reconcileRememberedModule",
+    "cancelRememberedModule", "openRememberedModule", "forgetRememberedModule",
+    "retryRememberedModuleForget"]) {
+    assert.ok(remembered.includes(`adapter.${name} !== "function"`), `missing explicit optional method check: ${name}`);
   }
+  assert.doesNotMatch(remembered, /adapter\s*\[\s*[^"']/, "adapter members must be explicit for boundary review");
   assert.match(remembered, /views\.approvals\.local\.v1/);
   assert.match(remembered, /rememberedReview = moduleId/);
   assert.match(remembered, /rememberedDuplicate/);

@@ -5,12 +5,6 @@
   // not the forwarded-app openApp/focusApp path and never advertises the
   // forwarded-app destination feature.
   const FEATURE = "views.approvals.local.v1";
-  const METHODS = [
-    "rememberedModuleAvailability", "listRememberedModules", "statusRememberedModule",
-    "reviewRememberedModule", "confirmRememberedModule", "reconcileRememberedModule",
-    "cancelRememberedModule", "openRememberedModule", "forgetRememberedModule",
-    "retryRememberedModuleForget",
-  ];
   const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
   const COPIES = {
     keychain_unavailable: "Remembered access isn’t available because the system keychain is locked or unavailable. Approval was not confirmed. Unlock or open your keyring, then check status before trying again, or open the app normally.",
@@ -67,7 +61,16 @@
   function nativeClient() {
     const adapter = global.OrqellaClient;
     if (!adapter || adapter.rememberedModuleViews !== true || adapter.client !== "desktop") return null;
-    if (!METHODS.every((name) => typeof adapter[name] === "function")) return null;
+    if (typeof adapter.rememberedModuleAvailability !== "function" ||
+        typeof adapter.listRememberedModules !== "function" ||
+        typeof adapter.statusRememberedModule !== "function" ||
+        typeof adapter.reviewRememberedModule !== "function" ||
+        typeof adapter.confirmRememberedModule !== "function" ||
+        typeof adapter.reconcileRememberedModule !== "function" ||
+        typeof adapter.cancelRememberedModule !== "function" ||
+        typeof adapter.openRememberedModule !== "function" ||
+        typeof adapter.forgetRememberedModule !== "function" ||
+        typeof adapter.retryRememberedModuleForget !== "function") return null;
     return adapter;
   }
 
