@@ -116,12 +116,18 @@ forwarded-app `openApp`/`focusApp` paths are unchanged. No
 `views.destinations.v1` capability is advertised.
 
 Local Kit refresh: all 11 vendored runtime files and `kit.lock.json` were
-updated together from the canonical deterministic Core `a8dc186` `shell-kit`
+updated together from the canonical deterministic Core `3ddcf61` `shell-kit`
 archive (version `0.1.13`, archive SHA-256
-`8701ee7d523967ddae5ff53ad67cb1af1eed2d33f44839a987a8b3a4519a8ee6`,
+`b43b00de64b8f79805f2075a36b866efabae8b8363ce3b2bb82ded06df8d7c54`,
+uncompressed tar SHA-256
+`661deccbd70408a86387705d72439f7bf6ed2ecc9386d3c20ddc69fb03c21838`,
 `js/kit.js` SHA-256
-`de98a4271fe763563a3eda1962e0fda7bd18fc815f6101e3ecae04acde98858d`). This is
-a **local source-derived development candidate, not a signed release**. D011
+`de98a4271fe763563a3eda1962e0fda7bd18fc815f6101e3ecae04acde98858d`). The
+refresh adds the parent-approved direct published-baseline migration note
+`0.1.11-to-0.1.13.md` (reviewed contract digest
+`56545978ee185195c78d0cb284850898fc3af0d5d52fb020126794486989845b`) without
+changing runtime files; this is a **local source-derived development candidate,
+not a signed release**. D011
 signed public release verification remains deferred; `scripts/verify-kit.sh`
 still requires signed release assets and was not bypassed or fabricated. For
 provenance, the earlier published `0.1.11` baseline source is verified at
