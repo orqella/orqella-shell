@@ -1,5 +1,6 @@
 {
-  "recovery": [{ "click": "[data-view=settings]" }, { "click": "a[href*='/__orqella/recovery']:visible" }],
+  "recovery": [{ "click": "[data-view=settings]" }, { "click": "[data-settings-tab=advanced]" },
+    { "click": "a[href*='/__orqella/recovery']:visible" }],
   "overview": [{ "click": "#moduleNav [data-dashboard]" }],
   "settings": [{ "click": "[data-view=settings]" }, { "click": "[data-settings-tab=modules]" }],
   "remote": [{ "click": ".brand" }, { "click": "[data-choose-machine=sample]" }, { "click": "#ecoOverlay [data-open-module=sample][data-node=peer]" }],
@@ -20,6 +21,7 @@
     { "check": "#buildReview" }, { "click": "#startBuild" }],
   "buildReview": [{ "button": "Review changes" }],
   "buildApply": [{ "button": "Install module" }],
-  "fleet": [{ "click": "[data-view=settings]" }, { "click": "[data-settings-tab=fleet]" },
+  "fleet": [{ "click": "[data-view=settings]" }, { "click": "[data-settings-tab=updates]" },
+    { "click": "#updatesFleet" },
     { "click": ".fleet-table [data-fleet-row-update=widget]" }]
 }

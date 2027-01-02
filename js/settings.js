@@ -28,7 +28,6 @@
   let sendSettingsContext;
   let sendThemeContext;
   let toggleModule;
-  let ensureSelectedSettingsModule;
   let nativeDisconnect;
   let nativeKeepScreenOn;
   let nativeBackgroundKeepAlive;
@@ -40,12 +39,14 @@
   let moduleFrameSrc;
   let moduleFrameSandbox;
   let moduleUsable;
+  let sameModuleDocument;
   let themeAgentJob = null;
   let themeAgentTimer = null;
   let themeBusy = false;
   let moduleIndexData = null;
   let moduleIndexNode = null;
   let indexLoad = 0;
+  let appSearchQuery = "";
   const indexChoices = new Map();
   const dashboardSyncBusy = new Set();
   const dashboardRetries = new Map();
@@ -172,8 +173,8 @@
 
   async function reviewChange(node, request) {
     const change = await previewChange(node, request);
-    const current = () => state.node === node && (!request.catalog || (state.view === "settings" &&
-      state.settingsTab === "general" && request.catalog === moduleIndexData && window.__orqellaSessionReady));
+    const current = () => state.node === node && (!request.catalog || (state.view === "catalog" &&
+      request.catalog === moduleIndexData && window.__orqellaSessionReady));
     if (!change || !current()) return null;
     const item = request.catalog?.modules.find(m => m.id === change.plan.id);
     if (item) {
@@ -254,12 +255,17 @@
       savePageOrder, dashboardIdFromView, selectDashboard,
       selectView, setPageVisible, dashboardPageKey, newDashboardId,
       defaultDashboardLayout, sendContext, sendSettingsContext, sendThemeContext,
-      toggleModule, ensureSelectedSettingsModule,
+      toggleModule,
       nativeDisconnect, nativeKeepScreenOn, nativeBackgroundKeepAlive,
       moduleKey, pageVisible, openPermissions, openCard, dashboardVersion, focusAvailable,
-      moduleFrameSrc, moduleFrameSandbox, moduleUsable,
+      moduleFrameSrc, moduleFrameSandbox, moduleUsable, sameModuleDocument,
     } = ctx);
     fleet = global.OrqellaFleet({ state, $, esc, api, toast, refresh, previewChange, machineName, checkedAge, FLEET_TAB });
+    window.addEventListener("beforeunload", event => {
+      if (!hasDrafts() && !state.settingsFrames.size) return;
+      event.preventDefault();
+      event.returnValue = true;
+    });
     // Native shells push external changes (system Settings, native sheets)
     // back into the open Mobile card so the checkbox cannot go stale.
     window.addEventListener("orqella-keep-screen-on", (event) => {
@@ -282,7 +288,7 @@
   }
 
   function migrateV1SettingsTab() {
-    const settingsTabs = new Set(["general", "agents", "dashboards", "modules", FLEET_TAB]);
+    const settingsTabs = new Set(["index", "general", "appearance", "computers", "access", "updates", "backups", "interfaces", "advanced", "about", "agents", "dashboards", "modules", FLEET_TAB]);
     if (!settingsTabs.has(state.settingsTab)) {
       const legacyModule = selectedModules().find((module) => module.id === state.settingsTab);
       if (legacyModule) {
@@ -296,6 +302,61 @@
 
   function releaseSettingsFrames() {
     if (state.settingsFrames.size) global.OrqellaFrames.releaseSurface("settings");
+  }
+
+  function resetCatalogState() {
+    moduleIndexData = null;
+    moduleIndexNode = null;
+    indexLoad++;
+    indexChoices.clear();
+  }
+
+  function endSession() {
+    appSearchQuery = "";
+    resetCatalogState();
+    releaseSettingsFrames();
+    $("settingsView").replaceChildren();
+    $("catalogView")?.replaceChildren();
+  }
+
+  function hasDrafts() {
+    const roots = [$("settingsView"), $("catalogView")].filter(Boolean);
+    if (roots.some(root => [...root.querySelectorAll("[data-config-form], #buildSettings")].some(form => form.settingsDirty?.()))) return true;
+    if (roots.some(root => [...root.querySelectorAll("[data-dashboard-name]")].some(input => input.value !== input.defaultValue))) return true;
+    if (roots.some(root => root.querySelector('[data-dashboard-icon=""]')?.dataset.pattern)) return true;
+    if (["themePrompt", "newDashboardName", "pairTargetUrl", "pairCodeInput", "moduleSearch",
+      "installPath", "installBranch", "indexAddress", "moduleZip"].some(id => !!$(id)?.value)) return true;
+    return Boolean($("indexPicker")?.value);
+  }
+
+  function confirmTargetChange(node) {
+    if (node === state.node || (!hasDrafts() && !state.settingsFrames.size)) return true;
+    return confirm(`Switch to ${machineName(node)}? Settings drafts and Browse apps drafts on ${machineName(state.node)} will be discarded and app settings documents will close.`);
+  }
+
+  function machineIdentity(nodeId = state.node) {
+    if (nodeId === "local") return state.info?.config?.machine_id;
+    const target = state.nodes.find(node => node.id === nodeId);
+    return target?.machine_id || target?.id;
+  }
+
+  function reconcileOwner() {
+    const root = $("settingsView");
+    const owner = root.firstElementChild?.dataset;
+    const machine = machineIdentity();
+    const settingsStale = owner && (owner.settingsNode !== state.node ||
+      owner.settingsHub !== state.info?.config?.machine_id ||
+      owner.settingsMachine !== (machine || ""));
+    const catalog = $("catalogView")?.firstElementChild;
+    const catalogOwner = catalog?.dataset;
+    const catalogStale = catalogOwner && Object.hasOwn(catalogOwner, "catalogNode") &&
+      (catalogOwner.catalogNode !== state.node ||
+        catalogOwner.catalogHub !== state.info?.config?.machine_id ||
+        catalogOwner.catalogMachine !== (machine || ""));
+    const purged = Boolean(settingsStale || catalogStale);
+    if (purged) endSession();
+    if (root.hidden) global.OrqellaFrames.updateSettingsVisibility();
+    return purged;
   }
 
   function accessSummary(module) {
@@ -319,8 +380,9 @@
   }
 
   function refreshAccess(module) {
-    if (state?.view !== "settings" || !state.settingsFrames.has(module.id)) return;
-    const panel = $("settingsPanel");
+    if (state?.view !== "settings") return;
+    const panel = document.querySelector(`[data-app-settings="${CSS.escape(module.id)}"]`);
+    if (!panel || panel.dataset.stale === "true") return;
     const summary = panel.querySelector("[data-access-summary]");
     if (summary) summary.textContent = accessSummary(module);
     const restart = panel.querySelector("[data-sidecar-restart]");
@@ -334,74 +396,199 @@
   }
 
   function renderSettings() {
-    const root = $("coreView");
-    releaseSettingsFrames();
+    const root = $("settingsView");
     migrateV1SettingsTab();
+    // The owning root remains stationary through control-center navigation.
+    // Refresh only the active page; target changes get a new owning root.
+    if (root.firstElementChild?.dataset.settingsNode === state.node && $("settingsPanel")) {
+      showSettingsTab(state.settingsTab);
+      return;
+    }
+    releaseSettingsFrames();
     const tabs = [
-      { id: "general", label: "General" },
-      { id: "agents", label: "Agents" },
-      { id: "dashboards", label: "Boards" },
-      { id: "modules", label: "Apps" },
-      { id: FLEET_TAB, label: "Fleet" },
+      { id: "general", label: "General", group: "experience", keywords: "mobile screen sleep background connection disconnect" },
+      { id: "appearance", label: "Appearance", group: "experience", keywords: "theme colors preview light dark" },
+      { id: "modules", label: "Apps", group: "workspace", keywords: "permissions settings enable sidecar logs uninstall restore data", aliases: "modules" },
+      { id: "dashboards", label: "Boards", group: "workspace", keywords: "dashboard cards layouts copy rename sync icon", aliases: "dashboards" },
+      { id: "agents", label: "Agents", group: "workspace", keywords: "build default command conversation workspace" },
+      { id: "computers", label: "Computers", group: "system", keywords: "machines pairing paired devices update" },
+      { id: "access", label: "Access & devices", group: "system", keywords: "direct tailscale network remote serve remembered approvals revoke" },
+      { id: "updates", label: "Updates", group: "system", keywords: "components component applications apps interface interfaces shell fleet software versions machines computers restart", aliases: "fleet interface updates" },
+      { id: "backups", label: "Backups", group: "system", keywords: "archive recovery restore" },
+      { id: "advanced", label: "Advanced", group: "system", keywords: "activity event history audit logging interface recovery" },
+      { id: "about", label: "About Orqella", group: "footer", keywords: "version running diagnostics mcp origin build", aliases: "daemon" },
     ];
-    root.innerHTML = `<div class="stack"><div class="small muted settings-scope">Hub settings · ${hubScope()} · Selected computer: ${esc(machineName(state.node))}</div><nav class="settings-tabs" aria-label="Settings sections">${tabs.map((tab) => `
-      <button class="settings-tab" data-settings-tab="${esc(tab.id)}">${esc(tab.label)}</button>`).join("")}</nav><div id="settingsPanel"></div></div>`;
+    const groups = [
+      { key: "experience", label: "Your experience" },
+      { key: "workspace", label: "Workspace" },
+      { key: "system", label: "System" },
+    ];
+    const tabButton = tab => `<button type="button" class="settings-tab" data-settings-tab="${esc(tab.id)}">${esc(tab.label)}</button>`;
+    root.innerHTML = `<div class="settings-layout" data-settings-node="${esc(state.node)}"><nav class="settings-tabs" aria-label="Settings sections"><h2>Settings</h2>
+      <input class="field" id="settingsSearch" type="search" aria-label="Find a setting" placeholder="Find a setting" autocomplete="off">
+      <p id="settingsSearchStatus" class="small muted" role="status" hidden></p>
+      <div class="settings-nav-groups">${groups.map((group) => `<div class="settings-nav-group" data-settings-group="${group.key}">
+        <p class="settings-nav-label" id="settingsGroup-${group.key}">${esc(group.label)}</p>
+        <div class="settings-nav-items" role="group" aria-labelledby="settingsGroup-${group.key}">${tabs.filter(tab => tab.group === group.key).map(tabButton).join("")}</div>
+      </div>`).join("")}</div>
+      <div class="settings-nav-footer" data-settings-group="footer">${tabs.filter(tab => tab.group === "footer").map(tabButton).join("")}</div></nav><div class="settings-content">
+      <button class="button ghost settings-back" id="settingsBack" type="button">← Settings</button>
+      <div class="small muted settings-scope">${hubScope()} · Selected computer: ${esc(machineName(state.node))}</div><div id="settingsPages"></div></div></div>`;
+    root.firstElementChild.dataset.settingsHub = state.info.config.machine_id;
+    root.firstElementChild.dataset.settingsMachine = machineIdentity() || "";
+    $("settingsBack").onclick = () => {
+      showSettingsTab(state.settingsTab === "interfaces" || state.settingsTab === FLEET_TAB ? "updates" : "index");
+      focusPage();
+    };
     root.querySelectorAll("[data-settings-tab]").forEach((button) => button.onclick = () => {
-      if (state.settingsTab !== button.dataset.settingsTab || $("generalPanel")?.classList.contains("catalog-only")) showSettingsTab(button.dataset.settingsTab);
+      showSettingsTab(button.dataset.settingsTab);
+      focusPage();
     });
+    const search = $("settingsSearch");
+    search.oninput = () => {
+      const words = search.value.toLowerCase().trim().split(/\s+/).filter(Boolean);
+      let count = 0;
+      for (const button of root.querySelectorAll("[data-settings-tab]")) {
+        const tab = tabs.find(tab => tab.id === button.dataset.settingsTab);
+        const terms = `${tab.label} ${tab.keywords} ${tab.aliases || ""}`.toLowerCase();
+        button.hidden = !words.every(word => terms.includes(word));
+        if (!button.hidden) count++;
+      }
+      for (const group of root.querySelectorAll("[data-settings-group]")) {
+        group.hidden = ![...group.querySelectorAll("[data-settings-tab]")].some(button => !button.hidden);
+      }
+      const status = $("settingsSearchStatus");
+      status.hidden = !words.length;
+      status.textContent = count ? `${count} matching page${count === 1 ? "" : "s"}` : "No matching settings";
+    };
+    search.onkeydown = event => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        search.value = "";
+        search.oninput();
+      } else if (event.key === "Enter") {
+        const results = root.querySelectorAll("[data-settings-tab]:not([hidden])");
+        if (results.length === 1) {
+          event.preventDefault();
+          results[0].click();
+        }
+      }
+    };
     showSettingsTab(state.settingsTab);
   }
 
   const tasks = new Map([
     ["apps", "modules"], ["boards", "dashboards"], ["agents", "agents"],
-    ["access", "directSettings"], ["updates", "machineSettings"], ["recovery", "backupSettings"],
-    ["appearance", "themeSettings"], ["interface", "shellSettings"], ["running", "generalSettings"],
-    ["activity", "changeHistory"],
+    ["access", "access"], ["updates", "updates"], ["recovery", "backups"],
+    ["appearance", "appearance"], ["interface", "interfaces"], ["running", "about"],
+    ["activity", "advanced"],
   ]);
+
+  function pageForTask(task) {
+    return tasks.get(task) || task;
+  }
 
   function openTask(task) {
     if (task === "catalog") return openModuleIndex();
-    const id = tasks.get(task);
-    if (!id) return;
-    if (!id.endsWith("Settings") && id !== "changeHistory") return showSettingsTab(id);
-    if (state.settingsTab !== "general") showSettingsTab("general");
-    $("generalPanel").classList.remove("catalog-only");
-    const heading = $(id).querySelector("h2");
-    heading.tabIndex = -1;
-    heading.focus({ preventScroll: true });
-    $(id).scrollIntoView({ block: "start" });
+    showSettingsTab(pageForTask(task));
+    focusPage(task);
+  }
+
+  function focusPage(task) {
+    if (state.settingsTab === "index") {
+      $("settingsSearch")?.focus({ preventScroll: true });
+      return;
+    }
+    const heading = (task === "activity" ? $("changeHistory") : $("settingsPanel"))?.querySelector("h2");
+    if (heading) {
+      heading.tabIndex = -1;
+      heading.focus({ preventScroll: true });
+    }
   }
 
   function showSettingsTab(tab) {
-    $("generalPanel")?.classList.remove("catalog-only");
+    global.OrqellaRemembered?.abortReads?.("navigation");
+    global.dispatchEvent(new Event("orqella:navigation"));
     state.settingsTab = tab;
-    const panel = $("settingsPanel");
-    releaseSettingsFrames();
-    $("coreView").querySelectorAll("[data-settings-tab]").forEach((button) => {
-      const active = button.dataset.settingsTab === tab;
+    migrateV1SettingsTab();
+    tab = state.settingsTab;
+    $("settingsView").firstElementChild.dataset.settingsIndex = String(tab === "index");
+    const navTab = tab === "interfaces" || tab === FLEET_TAB ? "updates" : tab;
+    $("settingsView").querySelectorAll("[data-settings-tab]").forEach((button) => {
+      const active = button.dataset.settingsTab === navTab;
       button.classList.toggle("active", active);
       button.setAttribute("aria-current", active ? "page" : "false");
     });
-    // Keep General's in-flight checks and drafts for this visit only. A full
-    // inventory refresh or machine change builds a fresh Settings root.
-    const general = $("generalPanel");
-    if (general) {
-      general.hidden = tab !== "general";
-      if (general.hidden && panel.contains(general)) panel.before(general);
-      else if (!general.hidden) panel.replaceChildren(general);
+    // Page mounts stay in place: moving an iframe between DOM parents would
+    // destroy its document. Only the current mount has the legacy panel ID.
+    const retained = { general: "generalPanel", appearance: "appearancePanel", about: "aboutPanel", advanced: "advancedPanel",
+      computers: "computersPanel", access: "accessPanel", backups: "backupsPanel", updates: "updatesLandingPanel",
+      interfaces: "updatesPanel", agents: "agentsPanel", dashboards: "boardsPanel", modules: "appsPanel" };
+    const pages = $("settingsPages");
+    const hadPanel = Boolean([...pages.children].find(content => content.dataset.settingsPage === tab));
+    for (const content of pages.children) {
+      content.removeAttribute("id");
+      content.hidden = content.dataset.settingsPage !== tab;
+      if (content.hidden && !retained[content.dataset.settingsPage]) content.remove();
     }
-    if (state.settingsTab === "general") {
+    let panel = [...pages.children].find(content => content.dataset.settingsPage === tab);
+    if (!panel) {
+      panel = document.createElement("section");
+      panel.dataset.settingsPage = tab;
+      pages.append(panel);
+    }
+    panel.id = "settingsPanel";
+    panel.hidden = false;
+    const general = $("generalPanel");
+    if (tab === "index") {
+      panel.innerHTML = '<h2>Choose a settings page</h2><p class="muted">Search or choose a section to get started.</p>';
+    } else if (state.settingsTab === "general") {
       if (!general) renderSettingsGeneral();
+    } else if (tab === "appearance") {
+      if (!$("appearancePanel")) renderSettingsAppearance();
       else updateThemeAgentUi();
-    } else if (state.settingsTab === AGENTS_TAB) renderSettingsAgents();
+    } else if (tab === "about") {
+      if (!$("aboutPanel")) renderSettingsAbout();
+    } else if (tab === "advanced") {
+      if (!$("advancedPanel")) renderSettingsAdvanced();
+    } else if (tab === "computers") {
+      if (!$("computersPanel")) renderSettingsComputers();
+    } else if (tab === "access") {
+      if (!$("accessPanel")) renderSettingsAccess();
+    } else if (tab === "backups") {
+      if (!$("backupsPanel")) renderSettingsBackups();
+    } else if (tab === "updates") {
+      if (!$("updatesLandingPanel")) renderSettingsUpdatesLanding();
+    } else if (tab === "interfaces") {
+      if (!$("updatesPanel")) renderSettingsUpdates();
+    } else if (state.settingsTab === AGENTS_TAB) {
+      if (!$("agentsPanel")) renderSettingsAgents();
+    }
     else if (state.settingsTab === "dashboards") renderSettingsDashboards();
-    else if (state.settingsTab === FLEET_TAB) fleet.renderSettingsFleet();
+    else if (state.settingsTab === FLEET_TAB) {
+      fleet.renderSettingsFleet();
+      addFleetUpdatesBack();
+    }
     else renderSettingsModules();
+    if (tab === "access" && hadPanel) $("rememberedApprovals")?.__orqellaApprovalsRefresh?.();
+    if (tab === "modules" && hadPanel) {
+      $("settingsModulePanel")?.querySelector("[data-remembered-detail]")?.__orqellaRememberedRefresh?.();
+    }
+    global.OrqellaFrames.updateSettingsVisibility();
+    saveViewState();
+  }
+
+  function focusCatalogPage() {
+    const heading = $("catalogPanel")?.querySelector("h2");
+    if (!heading) return;
+    heading.tabIndex = -1;
+    heading.focus({ preventScroll: true });
   }
 
   function openModuleIndex(query = "", starter = false) {
-    if (state.settingsTab !== "general") showSettingsTab("general");
-    $("generalPanel").classList.add("catalog-only");
+    if (state.view !== "catalog") selectView("catalog");
+    else if (!$("catalogPanel")) renderSettingsCatalog();
+    if (state.view !== "catalog" || !$("catalogPanel")) return;
     if (starter) indexChoices.set(state.node, "official");
     const picker = $("indexPicker");
     const requested = indexChoices.get(state.node);
@@ -411,9 +598,11 @@
       picker.onchange();
     }
     const search = $("moduleSearch");
-    search.value = query;
-    search.dataset.starter = starter ? query.toLowerCase().replaceAll(" ", "-") : "";
-    renderModuleIndex();
+    if (query) {
+      search.value = query;
+      search.dataset.starter = starter ? query.toLowerCase().replaceAll(" ", "-") : "";
+      renderModuleIndex();
+    }
     const section = $("moduleIndexSettings");
     // A prefilled result should be visible without opening the phone keyboard.
     const target = query ? section.querySelector("h2") : search;
@@ -422,33 +611,55 @@
     section.scrollIntoView({ block: "start" });
   }
 
+  function matchingApps(modules, query) {
+    const words = String(query || "").toLowerCase().trim().split(/\s+/).filter(Boolean);
+    if (!words.length) return modules;
+    return modules.filter((module) => {
+      const terms = `${module.name || ""} ${module.id || ""}`.toLowerCase();
+      return words.every(word => terms.includes(word));
+    });
+  }
+
+  function appOption(module) {
+    return `<option value="${esc(module.id)}" ${module.id === state.settingsModule ? "selected" : ""}>${esc(module.name)}${module.unavailable ? " · unavailable" : module.enabled ? "" : " · disabled"}</option>`;
+  }
+
   function renderSettingsModules() {
     const panel = $("settingsPanel");
     if (!panel) return;
     if (!state.settingsModule) {
       state.settingsModule = selectedModules().find(module => module.pending_permissions?.length)?.id;
     }
-    const modules = ensureSelectedSettingsModule();
-    const options = modules.map((module) => {
-      return `<option value="${esc(module.id)}" ${module.id === state.settingsModule ? "selected" : ""}>${esc(module.name)}${module.enabled ? "" : " · disabled"}</option>`;
-    }).join("");
-    panel.innerHTML = `<div class="stack">
+    const modules = [...selectedModules()];
+    // Removed apps remain available as read-only draft holders on this target.
+    for (const previous of panel.querySelectorAll("[data-app-settings]")) {
+      const saved = previous.settingsSnapshot;
+      if (saved && !modules.some(module => module.id === saved.id)) modules.push({ ...saved, unavailable: true });
+    }
+    modules.sort((a, b) => (a.name || a.id).localeCompare(b.name || b.id));
+    if (!modules.some(module => module.id === state.settingsModule)) state.settingsModule = modules[0]?.id || null;
+    if (!$("appsPanel")) panel.innerHTML = `<div class="stack" id="appsPanel">
+      <div class="row wrap spread"><h2>Apps</h2><span class="small muted">Selected machine: <b>${esc(machineName(state.node))}</b></span></div>
       <article class="card">
         <label class="settings-module-picker" for="settingsModuleSelect">
-          <span class="form-label">Module</span>
-          <select class="field" id="settingsModuleSelect" ${modules.length ? "" : "disabled"}>${options || '<option value="">No modules installed</option>'}</select>
+          <span class="form-label">App</span>
+          <select class="field" id="settingsModuleSelect" ${modules.length ? "" : "disabled"}></select>
         </label>
+        <label class="settings-module-picker" for="settingsAppSearch" style="margin-top:10px">
+          <span class="form-label">Search apps</span>
+          <input class="field" id="settingsAppSearch" type="search" aria-label="Search apps by name or ID" placeholder="Name or ID" autocomplete="off" aria-controls="settingsModuleSelect" aria-describedby="settingsAppSearchStatus">
+        </label>
+        <p id="settingsAppSearchStatus" class="small muted" role="status" hidden style="margin:6px 0 0"></p>
         <div class="row wrap" style="margin-top:12px">
-          <span class="small muted">Selected machine: <b>${esc(machineName(state.node))}</b></span>
-          <button type="button" class="button ghost small-button" id="browseModuleIndex">Install module</button>
+          <button type="button" class="button ghost small-button" id="browseModuleIndex">Browse apps</button>
           <button type="button" class="button ghost small-button" id="showModuleHistory" aria-controls="moduleRecovery" aria-expanded="false">History &amp; recovery</button>
         </div>
         <div id="moduleRecovery" hidden>
-          <p class="small muted">All modules on ${esc(machineName(state.node))}. Restore up to five previous code versions per module. Code restore cannot undo data migrations. Restore or permanently delete retained data separately.</p>
+          <p class="small muted">All apps on ${esc(machineName(state.node))}. Restore up to five previous code versions per app. Code restore cannot undo data migrations. Restore or permanently delete retained data separately.</p>
           <div class="stack" id="moduleHistory"></div>
         </div>
       </article>
-      <div id="settingsModulePanel"></div>
+      <div id="settingsModulePanels"></div>
     </div>`;
     $("browseModuleIndex").onclick = () => openModuleIndex();
     $("showModuleHistory").onclick = (event) => {
@@ -458,15 +669,58 @@
       if (!recovery.hidden) void loadRecovery(state.node, $("moduleHistory"));
     };
     const select = $("settingsModuleSelect");
-    if (select) select.onchange = () => {
-      state.settingsModule = select.value;
-      renderSettingsModule(select.value, $("settingsModulePanel"));
+    const search = $("settingsAppSearch");
+    const updatePicker = () => {
+      const matched = matchingApps(modules, appSearchQuery);
+      const selected = modules.find(module => module.id === state.settingsModule);
+      const shown = matched.slice();
+      // Keep the selected app in the native control even when a filter excludes
+      // it. Its panel and draft stay mounted and visible.
+      if (selected && !shown.includes(selected)) shown.unshift(selected);
+      const placeholder = modules.length ? "No matching apps" : "No apps installed";
+      select.innerHTML = shown.map(appOption).join("") || `<option value="">${placeholder}</option>`;
+      select.disabled = !modules.length;
+      if (state.settingsModule && modules.some(module => module.id === state.settingsModule)) select.value = state.settingsModule;
+      const status = $("settingsAppSearchStatus");
+      if (status) {
+        const query = appSearchQuery.trim();
+        const noMatches = Boolean(query) && modules.length > 0 && matched.length === 0;
+        status.hidden = !noMatches;
+        status.textContent = noMatches ? `No apps match “${query}”. The current app stays selected and its draft is kept.` : "";
+      }
     };
+    if (search) {
+      search.value = appSearchQuery;
+      search.oninput = () => {
+        appSearchQuery = search.value;
+        updatePicker();
+      };
+    }
+    select.onchange = () => {
+      state.settingsModule = select.value;
+      renderSettingsModules();
+      saveViewState();
+    };
+    updatePicker();
     if (!state.settingsModule) {
-      $("settingsModulePanel").innerHTML = `<div class="empty"><h2>No modules installed</h2><p>Choose Install module above or build one from the Build page.</p></div>`;
+      $("settingsModulePanels").innerHTML = `<div class="empty"><h3>No apps installed</h3><p>Choose Install app above or build one from the Build page.</p></div>`;
       return;
     }
-    renderSettingsModule(state.settingsModule, $("settingsModulePanel"));
+    const panels = $("settingsModulePanels");
+    for (const previous of panels.children) {
+      previous.removeAttribute("id");
+      previous.hidden = previous.dataset.appSettings !== state.settingsModule;
+    }
+    let current = [...panels.children].find(entry => entry.dataset.appSettings === state.settingsModule);
+    if (!current) {
+      current = document.createElement("section");
+      current.dataset.appSettings = state.settingsModule;
+      panels.append(current);
+    }
+    current.id = "settingsModulePanel";
+    current.hidden = false;
+    renderSettingsModule(state.settingsModule, current);
+    global.OrqellaFrames.updateSettingsVisibility();
   }
 
   function dashboardCardCount(dashboard) {
@@ -633,7 +887,8 @@
         <button class="button small-button" type="button" data-dashboard-retry="${esc(dashboard.id)}" ${busy ? "disabled" : ""}>Retry failed machines</button>
       </div>` : ""}`;
     }).join("");
-    panel.innerHTML = `<div class="stack">
+    const iconDraft = panel.querySelector('[data-dashboard-icon=""]')?.dataset.pattern || "";
+    panel.innerHTML = `<div class="stack" id="boardsPanel">
       <article class="card">
         <div class="row wrap spread"><h2>Dashboards (${dashboards.length})</h2><span class="small muted">${hubScope()}</span></div>
         <p class="small muted" style="margin:8px 0 14px">Everyone on this hub shares these dashboards. Card counts include unavailable machines. Desktop and phone layouts are saved separately.</p>
@@ -643,7 +898,7 @@
         <div class="dashboard-settings-list">${rows || `<div class="empty small">No dashboards yet.</div>`}</div>
         <div class="dashboard-settings-create">
           <input class="field" id="newDashboardName" maxlength="60" aria-label="New dashboard name" placeholder="New dashboard name" autocomplete="off">
-          ${iconButton("", "")}
+          ${iconButton("", iconDraft)}
           <button class="button" type="button" id="createDashboard">Create dashboard</button>
         </div>
       </article>
@@ -797,6 +1052,8 @@
       state.pageOrder.push(dashboardPageKey(dashboard.id));
       saveSharedDashboards("Dashboard created");
       savePageOrder();
+      input.value = "";
+      panel.querySelector('[data-dashboard-icon=""]').dataset.pattern = "";
       selectDashboard(dashboard.id);
     };
     $("newDashboardName")?.addEventListener("keydown", (event) => {
@@ -872,7 +1129,7 @@
     const id = picker.value;
     const revision = state.info.theme_revision;
     const current = () => picker.isConnected && picker.value === id && state.info.theme_revision === revision &&
-      state.view === "settings" && state.settingsTab === "general" && window.__orqellaSessionReady;
+      state.view === "settings" && state.settingsTab === "appearance" && window.__orqellaSessionReady;
     try {
       const preview = await global.OrqellaApi.request(`/api/v1/config/theme/preview/${encodeURIComponent(id)}`);
       if (!current()) return;
@@ -1288,31 +1545,29 @@
       // Disabling Install while the preview loads prevents the dialog from
       // restoring focus itself. Leave a newer selection or destination alone.
       if (button.isConnected && document.activeElement === document.body &&
-          state.view === "settings" && state.settingsTab === "general" &&
-          (state.node || "local") === node && moduleIndexData?.modules.includes(module)) {
+          state.view === "catalog" && (state.node || "local") === node &&
+          moduleIndexData?.modules.includes(module)) {
         button.focus();
       }
     }
   }
 
   async function refreshAfterInstall(result) {
-    // refresh() already renders the current view. Select the result first so
-    // it doesn't rebuild General and re-fetch the entire catalog on the way.
+    // Keep the catalog document and drafts mounted. After a successful
+    // refresh, open the installed app's settings and permissions.
     const id = result?.module?.id;
-    if (!id || state.view !== "settings" || state.settingsTab !== "general") return refresh();
+    if (!id || state.view !== "catalog") return refresh();
+    const node = state.node;
     const previousModule = state.settingsModule;
-    state.settingsTab = "modules";
     state.settingsModule = id;
     try {
       await refresh();
     } catch (error) {
-      if (state.settingsTab === "modules" && state.settingsModule === id && $("generalPanel")?.hidden === false) {
-        state.settingsTab = "general";
-        state.settingsModule = previousModule;
-      }
+      if (state.settingsModule === id) state.settingsModule = previousModule;
       throw error;
     }
-    if (state.view === "settings" && state.settingsTab === "modules" && state.settingsModule === id) {
+    if (state.view === "catalog" && state.node === node && state.settingsModule === id) {
+      selectView("settings", "modules");
       $("coreView").scrollTop = 0;
       $("settingsModuleSelect")?.focus({ preventScroll: true });
     }
@@ -1373,7 +1628,7 @@
     return "By default, anyone signed in to Tailscale who can reach this port has full access. On a shared network, restrict access in Tailscale or set browser_users on the hub first.";
   }
 
-  function renderSettingsGeneral() {
+  function renderSettingsAppearance() {
     const panel = $("settingsPanel");
     const config = state.info?.config || {};
     const themePath = state.info?.theme_path || "theme.css";
@@ -1381,133 +1636,62 @@
       { id: "nocturne", name: "Nocturne" },
     ];
     const selectedTheme = themes.find((theme) => theme.id === config.theme) || themes[0];
-    const disconnectTunnel = nativeDisconnect();
-    const keepScreenOn = nativeKeepScreenOn();
-    const backgroundKeepAlive = nativeBackgroundKeepAlive();
-    const mobileSettings = (disconnectTunnel || keepScreenOn || backgroundKeepAlive)
-      ? `<article class="card flat settings-section" id="mobileSettings"><div class="card-title settings-section-head"><h2>Mobile</h2><span class="small muted">This device</span></div><div class="settings-section-body">
-        ${keepScreenOn ? `<label class="row small" style="margin:0 0 8px"><input type="checkbox" id="keepScreenOnToggle" ${keepScreenOn.get() ? "checked" : ""}> Keep screen on</label><p class="small muted" style="margin:0 0 14px">Prevents the screen from sleeping while Orqella is in the foreground. The system screen timeout is unchanged.</p>` : ""}
-        ${backgroundKeepAlive ? `<label class="row small" style="margin:0 0 8px"><input type="checkbox" id="backgroundKeepAliveToggle" ${backgroundKeepAlive.get() ? "checked" : ""}> Keep connection alive in the background</label><p class="small muted" style="margin:0 0 14px">Optional when switching apps. Android shows an ongoing notification. iOS uses background location but does not record new places.</p>` : ""}
-        ${typeof window.OrqellaClient?.switchHub === "function" ? `<button class="button ghost" id="switchHub">Switch hub</button>` : ""}
-        ${typeof window.OrqellaClient?.openConnectionSettings === "function" ? `<button class="button ghost" id="connectionSettings">Connection settings</button>` : ""}
-        ${disconnectTunnel ? `<p class="small muted" style="margin:0 0 10px">Disconnecting stops automatic reconnection. This device remembers your hub and keeps you signed in to Tailscale.</p><button class="button ghost" id="disconnectTunnel">Disconnect from hub</button>` : ""}
-        </div></article>`
-      : "";
-    const version = state.info?.version || "unknown";
-    const build = state.info?.commit && state.info.commit !== "unknown" ? state.info.commit : "unknown";
-    panel.innerHTML = `<div class="stack" id="generalPanel">
-      <nav class="settings-jumps" aria-label="Jump to a general setting"></nav>
-      <article class="card flat settings-section" id="generalSettings">
-        <div class="card-title settings-section-head"><h2>What’s running</h2><span class="small muted">${hubScope()}</span></div>
-        <div class="settings-section-body">
-        ${runningSummary()}
-        ${state.info?.capabilities?.includes("shell.recovery") ? `<a class="button ghost" href="${esc(window.OrqellaClient?.documentUrl?.("/__orqella/recovery") ?? "/__orqella/recovery")}">Shells and recovery</a>` : ""}
-        <div class="row wrap small muted"><span>Origin <b class="mono">${esc(config.origin || location.origin)}</b></span><span>Daemon <b class="mono">${esc(version)}</b></span><span>Build <b class="mono">${esc(build)}</b></span>
-        <label class="row small"><input type="checkbox" id="auditToggle" ${config.audit?.enabled ? "checked" : ""}> Log Events</label></div>
-        </div>
-      </article>
-      ${mobileSettings}
-      <article class="card flat settings-section" id="machineSettings">
-        <div class="card-title settings-section-head"><h2>Updates &amp; recovery</h2><span class="small muted">Fleet · Each update applies to one machine</span></div>
-        <div class="settings-section-body">
-        <p class="small muted">${config.tailnet?.fleet === false ? "Automatic discovery is disabled on this hub." : "Enable Direct on each hub for automatic discovery over Tailscale. No pairing code is needed."}</p>
-        <div class="peer-list" id="machineList"></div>
-        <div id="daemonResults" class="small" role="status"></div>
-        <button type="button" class="button ghost" id="refreshDaemonResults">Refresh update status</button>
-        <details class="small" id="pairingPanel" style="margin-top:12px"><summary class="muted">Advanced: manual pairing</summary>
-        <p>This hub’s machine ID: <bdi class="mono">${esc(config.machine_id || "Unavailable")}</bdi></p>
-        <p class="small muted">For a route outside automatic discovery, such as a direct LAN URL, create a code on the target hub and enter it on the other hub.</p>
-        <div class="row wrap" style="margin-top:8px"><button class="button ghost small-button" id="pairThisMachine">Create code on serving hub</button></div>
-        <div class="small muted" id="pairCodeBox" style="margin-top:8px" hidden></div>
-        <div class="row wrap" style="margin-top:8px"><input class="field" id="pairTargetUrl" placeholder="Target URL (http://host:9477)" autocomplete="off" spellcheck="false"><input class="field" id="pairCodeInput" placeholder="Pairing code" autocomplete="off" spellcheck="false"><select class="field" id="pairTransport" aria-label="Pair transport"><option value="direct">Direct</option><option value="tailnet">Tailnet</option></select><button class="button ghost small-button" id="pairConnect">Add machine</button></div>
-        <div class="small muted" id="pairStatus" role="status" style="margin-top:6px" hidden></div>
-        <div class="row wrap" style="margin-top:12px"><b>Paired devices</b><button class="button ghost small-button" id="refreshPairings">Refresh devices</button></div>
-        <div class="peer-list" id="pairedDevices" aria-live="polite"></div>
-        </details>
-        </div>
-      </article>
-      <article class="card flat settings-section" id="directSettings">
-        <div class="card-title settings-section-head"><h2>Computers &amp; access</h2><span class="small muted">${hubScope()}</span></div>
-        <div class="settings-section-body">
-        <h3>Who can use this computer?</h3>
-        <p class="small">Browser and Mobile · ${esc(tailnetAccessHint(config.tailnet))} The hub cannot list everyone allowed by network policy.</p>
-        <p class="small">Fleet · ${config.tailnet?.fleet === false ? "Automatic discovery off" : config.tailnet?.fleet === true ? "Automatic discovery on" : "Discovery setting unknown"}. The browser allowlist does not restrict fleet access. Review network access separately.</p>
-        <p class="small">Manual pairings have separate access. Revoking one does not block independent Tailscale access.</p>
-        <button type="button" class="button ghost" id="reviewDevices">Review paired devices</button>
-        <h3>Direct over Tailscale</h3>
-        <p class="small muted">For phone or remote access, install and sign in to Tailscale on this hub, then enable Direct. ${tailnetAccessHint(config.tailnet)} For local browser access, run <code>orqella open</code> on the hub.</p>
-        <div class="small" id="tailnetStatusLine" role="status">Checking…</div>
-        <div class="small muted" id="tailnetHint" style="margin-top:4px"></div>
-        <div id="serveAddress" hidden><button class="button ghost" id="copyServe">Copy dashboard address</button>
-          <p class="small">Test on a second signed-in device. Open this address and verify the hub name and live readings. For full forwarded apps, use Connect with computers and apps you trust together.</p></div>
-        <div class="row wrap" style="margin-top:8px"><button class="button ghost small-button" id="tailnetRefresh">Refresh</button><button class="button" id="tailnetToggle">Enable Direct</button><button class="button ghost small-button" id="tailnetRepair" hidden>Retry setup</button><button class="button ghost small-button" id="tailnetAdmin" hidden>Finish setup</button></div>
-        <div class="small" id="tailnetError" role="alert" style="margin-top:6px;color:var(--red);overflow-wrap:anywhere" hidden></div>
-        <div class="peer-list" id="tailnetPeerList"></div>
-        </div>
-      </article>
+    panel.innerHTML = `<div class="stack" id="appearancePanel">
       <article class="card flat settings-section" id="themeSettings">
-        <div class="card-title settings-section-head"><h2>Theme</h2><span class="small muted">${hubScope()}</span></div>
+        <div class="card-title settings-section-head"><h2>Appearance</h2><span class="small muted">${hubScope()}</span></div>
         <div class="settings-section-body">
-        <div class="theme-row"><select class="field" id="themeSelect" aria-label="Dashboard theme">${themes.map((theme) => `<option value="${esc(theme.id)}" ${theme.id === selectedTheme.id ? "selected" : ""}>${esc(theme.name)}</option>`).join("")}</select><button class="button ghost small-button" id="reloadTheme">Reload</button></div><div class="small muted" style="margin-top:8px">Personal override: <span class="mono theme-path">${esc(themePath)}</span></div>
+        <div class="theme-row"><select class="field" id="themeSelect" aria-label="Dashboard theme">${themes.map((theme) => `<option value="${esc(theme.id)}" ${theme.id === selectedTheme.id ? "selected" : ""}>${esc(theme.name)}</option>`).join("")}</select><button class="button ghost small-button" id="reloadTheme">Reload</button></div>
         <div class="row wrap theme-controls"><button id="previewTheme">Preview on this device</button>
           <button id="applyTheme">Apply to hub</button><button id="resetTheme">Use default on hub</button></div>
+        <details><summary>Custom theme files</summary><p class="small muted">Personal override: <span class="mono theme-path">${esc(themePath)}</span></p></details>
         <div class="theme-agent" style="margin-top:16px"><label class="form-label" for="themePrompt">Create a theme with the default agent</label><textarea class="field" id="themePrompt" rows="3" placeholder="Describe the colors, mood, and contrast you want…"></textarea><div class="small muted" style="margin-top:5px">${canPreviewTheme() ? "New themes are saved for preview. Apply separately to change the hub." : "Update this hub to preview themes. This version may select a generated theme even if you close the tab."} The agent can change files and send data to its provider. Theme names and descriptions are shared.</div><div class="row wrap" style="margin-top:8px"><button class="button" id="generateTheme">Create theme</button><span class="small muted" id="themeAgentStatus" role="status"></span></div></div>
         </div>
       </article>
-      <article class="card flat settings-section" id="backupSettings">
-        <div class="card-title settings-section-head"><h2>Backups</h2></div>
-        <div class="settings-section-body">${recoverySummary(state.node)}</div>
-      </article>
-      <article class="card flat settings-section" id="shellSettings">
-        <div class="card-title settings-section-head"><div><h2>Shell updates</h2><p class="small muted">${hubScope()}</p><p class="small muted" style="margin:4px 0 0" id="shellStatusLine">Loading…</p></div><button class="button ghost small-button" id="shellCheck">Check hub for updates</button></div>
+    </div>`;
+    $("reloadTheme").onclick = () => chooseTheme();
+    $("previewTheme").onclick = previewTheme;
+    $("applyTheme").onclick = () => confirmTheme($("themeSelect").value);
+    $("resetTheme").onclick = () => {
+      const picker = $("themeSelect");
+      const fallback = state.info.themes.find(t => t.id === "nocturne" && !t.custom);
+      if (fallback) { picker.value = fallback.id; void confirmTheme(fallback.id); }
+    };
+    $("resetTheme").disabled = !themes.some(t => t.id === "nocturne" && !t.custom);
+    $("generateTheme").onclick = () => state.info?.config?.agent?.command === ""
+      ? showSettingsTab("agents") : generateTheme();
+    updateThemeAgentUi();
+  }
+
+  function renderSettingsAbout() {
+    const config = state.info?.config || {};
+    const version = state.info?.version || "unknown";
+    const build = state.info?.commit && state.info.commit !== "unknown" ? state.info.commit : "unknown";
+    $("settingsPanel").innerHTML = `<div class="stack" id="aboutPanel">
+      <article class="card flat settings-section" id="generalSettings">
+        <div class="card-title settings-section-head"><h2>About Orqella</h2><span class="small muted">${hubScope()}</span></div>
         <div class="settings-section-body">
-          <div class="small muted" id="shellDetail" style="margin-bottom:4px"></div>
-          <div class="small" id="shellError" role="alert" style="color:var(--red);margin-top:4px;overflow-wrap:anywhere" hidden></div>
-          <h3 style="margin-top:12px">Fleet</h3>
-          <div class="peer-list" id="shellFleet" style="margin-top:10px">Loading machines…</div>
-          <div class="row wrap" style="margin-top:10px"><button class="button" id="shellUpdate">Update serving hub</button><button class="button ghost small-button" id="shellUpdateFleet">Update entire fleet</button></div>
-          <div id="shellResults" role="status" class="peer-list" hidden></div>
-          <div class="row wrap" style="margin-top:8px"><button class="button small-button" id="shellRetry" hidden>Retry failed</button><button class="button ghost small-button" id="shellReload" hidden>Reload dashboard</button></div>
-          <p class="small muted" style="margin:8px 0 0">The shell is served by the hub on its own origin. A bundle update replaces only UI files; the daemon keeps running.</p>
-        </div>
-      </article>
-      <div id="changeHistory"></div>
-      <article class="card flat settings-section" id="moduleIndexSettings">
-        <div class="card-title settings-section-head"><div><h2>Install module</h2><p class="small muted" style="margin:4px 0 0">Selected machine: <b>${esc(machineName(state.node))}</b>. Installs and builds run on this machine.</p></div><div class="row wrap"><button class="button ghost small-button" type="button" id="moduleIndexRefresh">Refresh</button><button class="button small-button" id="newModule">Build</button></div></div>
-        <div class="settings-section-body">
-          <details class="module-install-advanced">
-            <summary>Install from a URL or local path</summary>
-            <div class="install-bar" style="padding:9px 0 0"><input class="field" id="installPath" aria-label="Git URL or path on the selected machine" placeholder="git URL or /path/to/module"><input class="field install-branch" id="installBranch" aria-label="Git branch (optional)" placeholder="branch (optional)"><button class="button ghost" id="installButton">Install</button></div>
-          </details>
-          ${state.node === "local" ? `<details class="module-import">
-            <summary>Import a signed ZIP on this hub</summary>
-            <p class="small muted">Only trusted signatures are accepted. Imports add code without permissions or data and cannot replace installed modules.</p>
-            <div class="row wrap"><input class="field" type="file" accept=".zip,application/zip" id="moduleZip" aria-label="Signed module ZIP"><button type="button" class="button ghost" id="importModule" disabled>Import code</button></div>
-          </details>` : ""}
-          <div id="indexSources" hidden>
-            <div class="install-bar">
-              <label for="indexPicker">Module index</label>
-              <select class="field" id="indexPicker"></select>
-              <button class="button ghost small-button" type="button" id="indexRemove" hidden>Remove index</button>
-            </div>
-            <details class="module-install-advanced">
-              <summary>Add another index</summary>
-              <p class="small muted">Choose a Git repository with index.json at the root of its default branch, or an HTTPS endpoint serving the same JSON. Only add sources you trust.</p>
-              <form class="install-bar" id="indexAdd">
-                <select class="field install-branch" aria-label="Index type" id="indexKind"><option value="https">HTTPS endpoint</option><option value="git">Git repository</option></select>
-                <input class="field" type="url" id="indexAddress" aria-label="Index URL" required pattern="https://.+" autocomplete="off" placeholder="https://example.org/modules/index.json">
-                <button class="button" type="submit">Add index</button>
-              </form>
-            </details>
-            <div class="small muted" role="status" id="indexEditStatus"></div>
-          </div>
-          <p class="small muted" id="indexHint"></p>
-          <div class="module-index-toolbar"><input type="search" class="field" id="moduleSearch" aria-label="Search modules" placeholder="Search modules" autocomplete="off"><button id="allResults" class="button ghost" hidden>See all results</button><span class="small muted" id="moduleIndexStatus" role="status">Loading…</span></div>
-          <div class="module-index-list" id="moduleIndexList"><p class="small muted" style="padding:12px">Loading module index…</p></div>
-          <button class="button ghost" id="backToGeneral">Show all General settings</button>
+        ${runningSummary()}
+        <details><summary>Technical information</summary><div class="row wrap small muted"><span>Origin <b class="mono">${esc(config.origin || location.origin)}</b></span><span>Daemon <b class="mono">${esc(version)}</b></span><span>Build <b class="mono">${esc(build)}</b></span></div></details>
         </div>
       </article>
     </div>`;
+    $("developerHistory").onclick = () => openTask("activity");
+  }
+
+  function renderSettingsAdvanced() {
+    const config = state.info?.config || {};
+    $("settingsPanel").innerHTML = `<div class="stack" id="advancedPanel">
+      <article class="card flat settings-section">
+        <div class="card-title settings-section-head"><h2>Advanced</h2><span class="small muted">${hubScope()}</span></div>
+        <div class="settings-section-body">
+          <label class="row small"><input type="checkbox" id="auditToggle" ${config.audit?.enabled ? "checked" : ""}> Log Events</label>
+          <p class="small muted">Record changes made on this hub. Open activity below to read the history.</p>
+          ${state.info?.capabilities?.includes("shell.recovery") ? `<a class="button ghost" href="${esc(window.OrqellaClient?.documentUrl?.("/__orqella/recovery") ?? "/__orqella/recovery")}">Shells and recovery</a>` : ""}
+        </div>
+      </article>
+      <div id="changeHistory"></div>
+    </div>`;
+    window.OrqellaHistory.mount({ container: $("changeHistory"), state, api, toast, render, defer: true });
     $("auditToggle").onchange = async (event) => {
       const toggle = event.target;
       toggle.disabled = true;
@@ -1523,40 +1707,68 @@
         toggle.disabled = false;
       }
     };
-    $("reloadTheme").onclick = () => chooseTheme();
-    $("previewTheme").onclick = previewTheme;
-    $("applyTheme").onclick = () => confirmTheme($("themeSelect").value);
-    $("resetTheme").onclick = () => {
-      const picker = $("themeSelect");
-      const fallback = state.info.themes.find(t => t.id === "nocturne" && !t.custom);
-      if (fallback) { picker.value = fallback.id; void confirmTheme(fallback.id); }
+  }
+
+  function renderSettingsGeneral() {
+    const panel = $("settingsPanel");
+    const disconnectTunnel = nativeDisconnect();
+    const keepScreenOn = nativeKeepScreenOn();
+    const backgroundKeepAlive = nativeBackgroundKeepAlive();
+    const mobileSettings = (disconnectTunnel || keepScreenOn || backgroundKeepAlive)
+      ? `<article class="card flat settings-section" id="mobileSettings"><div class="card-title settings-section-head"><h2>Mobile</h2><span class="small muted">This device</span></div><div class="settings-section-body">
+        ${keepScreenOn ? `<label class="row small" style="margin:0 0 8px"><input type="checkbox" id="keepScreenOnToggle" ${keepScreenOn.get() ? "checked" : ""}> Keep screen on</label><p class="small muted" style="margin:0 0 14px">Prevents the screen from sleeping while Orqella is in the foreground. The system screen timeout is unchanged.</p>` : ""}
+        ${backgroundKeepAlive ? `<label class="row small" style="margin:0 0 8px"><input type="checkbox" id="backgroundKeepAliveToggle" ${backgroundKeepAlive.get() ? "checked" : ""}> Keep connection alive in the background</label><p class="small muted" style="margin:0 0 14px">Optional when switching apps. Android shows an ongoing notification. iOS uses background location but does not record new places.</p>` : ""}
+        ${typeof window.OrqellaClient?.switchHub === "function" ? `<button class="button ghost" id="switchHub">Switch hub</button>` : ""}
+        ${typeof window.OrqellaClient?.openConnectionSettings === "function" ? `<button class="button ghost" id="connectionSettings">Connection settings</button>` : ""}
+        ${disconnectTunnel ? `<p class="small muted" style="margin:0 0 10px">Disconnecting stops automatic reconnection. This device remembers your hub and keeps you signed in to Tailscale.</p><button class="button ghost" id="disconnectTunnel">Disconnect from hub</button>` : ""}
+        </div></article>`
+      : "";
+    panel.innerHTML = `<div class="stack" id="generalPanel">
+      <article class="card flat settings-section">
+        <div class="card-title settings-section-head"><h2>General</h2><span class="small muted">This device</span></div>
+        <div class="settings-section-body">
+          <p>Choose a settings page from the navigation. Each page identifies the device or computer it changes.</p>
+          <label class="form-label" for="startupMode">When opening Orqella</label>
+          <select class="field" id="startupMode" style="max-width:360px">
+            <option value="resume">Resume last workspace</option>
+            <option value="home">Always open Home</option>
+          </select>
+          <p class="small muted" style="margin:6px 0 0">Saved for this device and hub. Shortcuts open their own destination; refreshing keeps the current view. Saved drafts are kept with either choice.</p>
+          <p id="startupModeStatus" class="small muted" role="status" style="margin:6px 0 0"></p>
+        </div>
+      </article>
+      ${mobileSettings}
+    </div>`;
+    const loadStartupMode = () => {
+      try { return global.OrqellaStore?.loadStartupMode?.() === "home" ? "home" : "resume"; }
+      catch { return "resume"; }
     };
-    $("resetTheme").disabled = !themes.some(t => t.id === "nocturne" && !t.custom);
-    $("generateTheme").onclick = () => state.info?.config?.agent?.command === ""
-      ? showSettingsTab("agents") : generateTheme();
-    window.OrqellaHistory.mount({ container: $("changeHistory"), state, api, toast, render, defer: true });
-    $("developerHistory").onclick = () => openTask("activity");
-    const jumps = panel.querySelector(".settings-jumps");
-    for (const id of ["moduleIndexSettings", "themeSettings", "mobileSettings", "machineSettings", "directSettings", "shellSettings", "backupSettings", "changeHistory"]) {
-      const section = $(id);
-      const heading = section?.querySelector("h2");
-      if (!heading) continue;
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "button ghost small-button";
-      button.textContent = ({ moduleIndexSettings: "Add app (module)", themeSettings: "Appearance", shellSettings: "Interface" })[id] || heading.textContent;
-      button.onclick = () => {
-        const target = id === "moduleIndexSettings" ? $("moduleSearch") : heading;
-        heading.tabIndex = -1;
-        target.focus({ preventScroll: true });
-        section.scrollIntoView({ block: "start" });
-      };
-      jumps.append(button);
-    }
+    let savedStartupMode = loadStartupMode();
+    const startupSelect = $("startupMode");
+    const startupStatus = $("startupModeStatus");
+    startupSelect.value = savedStartupMode;
+    startupSelect.onchange = () => {
+      const previous = savedStartupMode;
+      const requested = startupSelect.value === "home" ? "home" : "resume";
+      let saved = false;
+      try {
+        saved = global.OrqellaStore?.saveStartupMode?.(requested) === true;
+      } catch {
+        saved = false;
+      }
+      if (!saved) {
+        startupSelect.value = previous;
+        const message = "Could not save the startup preference. It was not changed.";
+        if (startupStatus) startupStatus.textContent = message;
+        toast("Startup preference not saved", message, "bad");
+        return;
+      }
+      savedStartupMode = requested;
+      if (startupStatus) startupStatus.textContent = "Startup preference saved for this client on this hub.";
+      toast("Startup preference saved", requested === "home" ? "Always open Home" : "Resume last workspace", "ok");
+    };
     $("switchHub")?.addEventListener("click", () => window.OrqellaClient.switchHub());
     $("connectionSettings")?.addEventListener("click", () => window.OrqellaClient.openConnectionSettings());
-    fleet.bindShellSettings();
-    updateThemeAgentUi();
     if (disconnectTunnel) {
       $("disconnectTunnel").onclick = () => {
         toast("Disconnecting from hub", "Automatic reconnection will stop.");
@@ -1588,21 +1800,215 @@
         );
       };
     }
+  }
+
+  function renderSettingsComputers() {
+    const config = state.info?.config || {};
+    $("settingsPanel").innerHTML = `<div class="stack" id="computersPanel">
+      <article class="card flat settings-section" id="machineSettings">
+        <div class="card-title settings-section-head"><h2>Computers</h2><span class="small muted">Fleet · Each update applies to one machine</span></div>
+        <div class="settings-section-body">
+        <p class="small muted">${config.tailnet?.fleet === false ? "Automatic discovery is disabled on this hub." : "Enable Direct on each hub for automatic discovery over Tailscale. No pairing code is needed."}</p>
+        <div class="peer-list" id="machineList"></div>
+        <div id="daemonResults" class="small" role="status"></div>
+        <button type="button" class="button ghost" id="refreshDaemonResults">Refresh update status</button>
+        <details class="small" id="pairingPanel" style="margin-top:12px"><summary class="muted">Advanced: manual pairing</summary>
+        <p>This hub’s machine ID: <bdi class="mono">${esc(config.machine_id || "Unavailable")}</bdi></p>
+        <p class="small muted">For a route outside automatic discovery, such as a direct LAN URL, create a code on the target hub and enter it on the other hub.</p>
+        <div class="row wrap" style="margin-top:8px"><button class="button ghost small-button" id="pairThisMachine">Create code on serving hub</button></div>
+        <div class="small muted" id="pairCodeBox" style="margin-top:8px" hidden></div>
+        <div class="row wrap" style="margin-top:8px"><input class="field" id="pairTargetUrl" placeholder="Target URL (http://host:9477)" autocomplete="off" spellcheck="false"><input class="field" id="pairCodeInput" placeholder="Pairing code" autocomplete="off" spellcheck="false"><select class="field" id="pairTransport" aria-label="Pair transport"><option value="direct">Direct</option><option value="tailnet">Tailnet</option></select><button class="button ghost small-button" id="pairConnect">Add machine</button></div>
+        <div class="small muted" id="pairStatus" role="status" style="margin-top:6px" hidden></div>
+        <div class="row wrap" style="margin-top:12px"><b>Paired devices</b><button class="button ghost small-button" id="refreshPairings">Refresh devices</button></div>
+        <div class="peer-list" id="pairedDevices" aria-live="polite"></div>
+        </details>
+        </div>
+      </article>
+    </div>`;
     $("pairThisMachine").onclick = pairThisMachine;
     $("pairConnect").onclick = pairConnect;
     $("pairingPanel").ontoggle = event => {
       if (event.target.open) void refreshPairings();
     };
+    $("refreshPairings").onclick = refreshPairings;
+    renderMachineList();
+  }
+
+  function renderSettingsAccess() {
+    const config = state.info?.config || {};
+    $("settingsPanel").innerHTML = `<div class="stack" id="accessPanel">
+      <article class="card flat settings-section" id="directSettings">
+        <div class="card-title settings-section-head"><h2>Access &amp; devices</h2><span class="small muted">${hubScope()}</span></div>
+        <div class="settings-section-body">
+        <h3>Who can use this computer?</h3>
+        <p class="small">Browser and Mobile · ${esc(tailnetAccessHint(config.tailnet))} The hub cannot list everyone allowed by network policy.</p>
+        <p class="small">Fleet · ${config.tailnet?.fleet === false ? "Automatic discovery off" : config.tailnet?.fleet === true ? "Automatic discovery on" : "Discovery setting unknown"}. The browser allowlist does not restrict fleet access. Review network access separately.</p>
+        <p class="small">Manual pairings have separate access. Revoking one does not block independent Tailscale access.</p>
+        <button type="button" class="button ghost" id="reviewDevices">Review paired devices</button>
+        <h3>Direct over Tailscale</h3>
+        <p class="small muted">For phone or remote access, install and sign in to Tailscale on this hub, then enable Direct. ${tailnetAccessHint(config.tailnet)} For local browser access, run <code>orqella open</code> on the hub.</p>
+        <div class="small" id="tailnetStatusLine" role="status">Checking…</div>
+        <div class="small muted" id="tailnetHint" style="margin-top:4px"></div>
+        <div id="serveAddress" hidden><button class="button ghost" id="copyServe">Copy dashboard address</button>
+          <p class="small">Test on a second signed-in device. Open this address and verify the hub name and live readings. For full forwarded apps, use Connect with computers and apps you trust together.</p></div>
+        <div class="row wrap" style="margin-top:8px"><button class="button ghost small-button" id="tailnetRefresh">Refresh</button><button class="button" id="tailnetToggle">Enable Direct</button><button class="button ghost small-button" id="tailnetRepair" hidden>Retry setup</button><button class="button ghost small-button" id="tailnetAdmin" hidden>Finish setup</button></div>
+        <div class="small" id="tailnetError" role="alert" style="margin-top:6px;color:var(--red);overflow-wrap:anywhere" hidden></div>
+        <div class="peer-list" id="tailnetPeerList"></div>
+        </div>
+      </article>
+      <div id="rememberedApprovals"></div>
+    </div>`;
+    void global.OrqellaApprovals?.mount({ container: $("rememberedApprovals"), state, api });
     $("reviewDevices").onclick = () => {
+      showSettingsTab("computers");
       $("pairingPanel").open = true;
       $("refreshPairings").focus();
       $("pairedDevices").scrollIntoView({ block: "center" });
     };
-    $("refreshPairings").onclick = refreshPairings;
     $("tailnetRefresh").onclick = () => requestTailnetStatus();
     $("tailnetToggle").onclick = () => requestTailnetStatus(state.tailnetStatus?.enabled ? "disable" : "enable");
     $("tailnetRepair").onclick = () => requestTailnetStatus("enable");
     $("tailnetAdmin").onclick = openTailscaleAdmin;
+    void requestTailnetStatus();
+  }
+
+  function renderSettingsBackups() {
+    $("settingsPanel").innerHTML = `<div class="stack" id="backupsPanel">
+      <article class="card flat settings-section" id="backupSettings">
+        <div class="card-title settings-section-head"><h2>Backups</h2></div>
+        <div class="settings-section-body">${recoverySummary(state.node)}</div>
+      </article>
+    </div>`;
+  }
+
+  function updatesBackControl(id) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "button ghost settings-back-to-updates";
+    button.id = id;
+    button.dataset.backToUpdates = "";
+    button.setAttribute("aria-label", "Back to Updates");
+    button.textContent = "← Back to Updates";
+    button.onclick = () => {
+      showSettingsTab("updates");
+      focusPage("updates");
+    };
+    return button;
+  }
+
+  function addFleetUpdatesBack() {
+    const panel = $("settingsPanel");
+    const stack = panel?.firstElementChild?.classList.contains("stack") ? panel.firstElementChild : panel;
+    if (!stack || stack.querySelector("[data-back-to-updates]")) return;
+    stack.prepend(updatesBackControl("fleetBackToUpdates"));
+  }
+
+  function renderSettingsUpdatesLanding() {
+    $("settingsPanel").innerHTML = `<div class="stack" id="updatesLandingPanel">
+      <div class="row wrap spread"><h2>Updates</h2><span class="small muted">${hubScope()} · Selected computer: ${esc(machineName(state.node))}</span></div>
+      <article class="card flat settings-section" data-updates-action="computers">
+        <div class="card-title settings-section-head"><div><h3>Computer updates</h3><p class="small muted">Per computer</p></div><button type="button" class="button ghost" id="updatesComputers" data-updates-open="computers">Review computer updates</button></div>
+        <div class="settings-section-body">
+          <p>Daemon and component reviews live on Computers for one selected computer at a time. Installing can restart Orqella and interrupt its apps and Terminal sessions; save work there first.</p>
+        </div>
+      </article>
+      <article class="card flat settings-section" data-updates-action="interfaces">
+        <div class="card-title settings-section-head"><div><h3>Interface updates</h3><p class="small muted">Serving hub</p></div><button type="button" class="button ghost" id="updatesInterfaces" data-updates-open="interfaces">Review interface updates</button></div>
+        <div class="settings-section-body">
+          <p>Interface updates replace the dashboard files served by this hub while the daemon keeps running. Reloading to use them can discard unsaved work in this tab; finish or copy drafts first.</p>
+        </div>
+      </article>
+      <article class="card flat settings-section" data-updates-action="fleet">
+        <div class="card-title settings-section-head"><div><h3>App fleet updates</h3><p class="small muted">Each target computer</p></div><button type="button" class="button ghost" id="updatesFleet" data-updates-open="fleet">Review fleet updates</button></div>
+        <div class="settings-section-body">
+          <p>App updates are reviewed on Fleet for each app and computer. Applying can restart an app or its background program and interrupt active work; customized code and source changes need individual review.</p>
+        </div>
+      </article>
+    </div>`;
+    const open = tab => {
+      showSettingsTab(tab);
+      focusPage(tab);
+    };
+    $("updatesComputers").onclick = () => open("computers");
+    $("updatesInterfaces").onclick = () => open("interfaces");
+    $("updatesFleet").onclick = () => open("fleet");
+  }
+
+  function renderSettingsUpdates() {
+    $("settingsPanel").innerHTML = `<div class="stack" id="updatesPanel">
+      <button type="button" class="button ghost settings-back-to-updates" id="interfacesBackToUpdates" data-back-to-updates aria-label="Back to Updates">← Back to Updates</button>
+      <article class="card flat settings-section" id="shellSettings">
+        <div class="card-title settings-section-head"><div><h2>Shell updates</h2><p class="small muted">${hubScope()}</p><p class="small muted" style="margin:4px 0 0" id="shellStatusLine">Loading…</p></div><button class="button ghost small-button" id="shellCheck">Check hub for updates</button></div>
+        <div class="settings-section-body">
+          <div class="small muted" id="shellDetail" style="margin-bottom:4px"></div>
+          <div class="small" id="shellError" role="alert" style="color:var(--red);margin-top:4px;overflow-wrap:anywhere" hidden></div>
+          <h3 style="margin-top:12px">Fleet</h3>
+          <div class="peer-list" id="shellFleet" style="margin-top:10px">Loading machines…</div>
+          <div class="row wrap" style="margin-top:10px"><button class="button" id="shellUpdate">Update serving hub</button><button class="button ghost small-button" id="shellUpdateFleet">Update entire fleet</button></div>
+          <div id="shellResults" role="status" class="peer-list" hidden></div>
+          <div class="row wrap" style="margin-top:8px"><button class="button small-button" id="shellRetry" hidden>Retry failed</button><button class="button ghost small-button" id="shellReload" hidden>Reload dashboard</button></div>
+          <p class="small muted" style="margin:8px 0 0">The shell is served by the hub on its own origin. A bundle update replaces only UI files; the daemon keeps running.</p>
+        </div>
+      </article>
+    </div>`;
+    $("interfacesBackToUpdates").onclick = () => {
+      showSettingsTab("updates");
+      focusPage("updates");
+    };
+    fleet.bindShellSettings();
+  }
+
+  function renderSettingsCatalog() {
+    const container = $("catalogView");
+    if (!container) return;
+    const identity = { hub: state.info?.config?.machine_id, node: state.node, machine: machineIdentity() };
+    const existing = container.firstElementChild;
+    if (existing) {
+      if (existing.dataset.catalogHub === (identity.hub || "") &&
+          existing.dataset.catalogNode === (identity.node || "") &&
+          existing.dataset.catalogMachine === (identity.machine || "")) {
+        const scope = existing.querySelector("[data-catalog-scope]");
+        if (scope) scope.innerHTML = `Selected machine: <b>${esc(machineName(state.node))}</b>. Installs and builds run on this machine.`;
+        return;
+      }
+      resetCatalogState();
+    }
+    container.innerHTML = `<div class="stack catalog-layout" id="catalogPanel" data-catalog-hub="${esc(identity.hub || "")}" data-catalog-node="${esc(identity.node || "")}" data-catalog-machine="${esc(identity.machine || "")}">
+      <article class="card flat settings-section" id="moduleIndexSettings">
+        <div class="card-title settings-section-head"><div><h2>Browse apps</h2><p class="small muted" style="margin:4px 0 0" data-catalog-scope>Selected machine: <b>${esc(machineName(state.node))}</b>. Installs and builds run on this machine.</p></div><div class="row wrap"><button class="button ghost small-button" type="button" id="moduleIndexRefresh">Refresh</button><button class="button small-button" id="newModule">Build</button></div></div>
+        <div class="settings-section-body">
+          <details class="module-install-advanced">
+            <summary>Install from a URL or local path</summary>
+            <div class="install-bar" style="padding:9px 0 0"><input class="field" id="installPath" aria-label="Git URL or path on the selected machine" placeholder="git URL or /path/to/module"><input class="field install-branch" id="installBranch" aria-label="Git branch (optional)" placeholder="branch (optional)"><button class="button ghost" id="installButton">Install</button></div>
+          </details>
+          ${state.node === "local" ? `<details class="module-import">
+            <summary>Import a signed ZIP on this hub</summary>
+            <p class="small muted">Only trusted signatures are accepted. Imports add code without permissions or data and cannot replace installed modules.</p>
+            <div class="row wrap"><input class="field" type="file" accept=".zip,application/zip" id="moduleZip" aria-label="Signed module ZIP"><button type="button" class="button ghost" id="importModule" disabled>Import code</button></div>
+          </details>` : ""}
+          <div id="indexSources" hidden>
+            <div class="install-bar">
+              <label for="indexPicker">Module index</label>
+              <select class="field" id="indexPicker"></select>
+              <button class="button ghost small-button" type="button" id="indexRemove" hidden>Remove index</button>
+            </div>
+            <details class="module-install-advanced">
+              <summary>Add another index</summary>
+              <p class="small muted">Choose a Git repository with index.json at the root of its default branch, or an HTTPS endpoint serving the same JSON. Only add sources you trust.</p>
+              <form class="install-bar" id="indexAdd">
+                <select class="field install-branch" aria-label="Index type" id="indexKind"><option value="https">HTTPS endpoint</option><option value="git">Git repository</option></select>
+                <input class="field" type="url" id="indexAddress" aria-label="Index URL" required pattern="https://.+" autocomplete="off" placeholder="https://example.org/modules/index.json">
+                <button class="button" type="submit">Add index</button>
+              </form>
+            </details>
+            <div class="small muted" role="status" id="indexEditStatus"></div>
+          </div>
+          <p class="small muted" id="indexHint"></p>
+          <div class="module-index-toolbar"><input type="search" class="field" id="moduleSearch" aria-label="Search modules" placeholder="Search modules" autocomplete="off"><button id="allResults" class="button ghost" hidden>See all results</button><span class="small muted" id="moduleIndexStatus" role="status">Loading…</span></div>
+          <div class="module-index-list" id="moduleIndexList"><p class="small muted" style="padding:12px">Loading module index…</p></div>
+        </div>
+      </article>
+    </div>`;
     $("newModule").onclick = () => selectView("build");
     $("moduleIndexRefresh").onclick = () => void loadModuleIndex();
     $("moduleSearch").oninput = () => {
@@ -1613,14 +2019,7 @@
       $("moduleSearch").oninput();
       $("moduleSearch").focus();
     };
-    $("backToGeneral").onclick = () => {
-      $("generalPanel").classList.remove("catalog-only");
-      $("coreView").scrollTop = 0;
-      document.querySelector('[data-settings-tab="general"]').focus();
-    };
     void setupIndexSources();
-    renderMachineList();
-    void requestTailnetStatus();
     const zip = $("moduleZip"), importButton = $("importModule");
     if (zip) {
       zip.onchange = () => { importButton.disabled = !zip.files.length; };
@@ -1695,8 +2094,7 @@
     return admin.installOpenCode(global.OrqellaApi);
   }
 
-  function renderSettingsAgents() {
-    const panel = $("settingsPanel");
+  function renderSettingsAgents(panel = $("settingsPanel")) {
     if (!panel) return;
     const config = state.info?.config || {};
     let agent = config.agent || {};
@@ -1707,7 +2105,6 @@
     const agentPreset = agentPresets.find((item) => item.id === (agent.preset || "custom"));
     const harness = agentHarnessModule();
     const hubSelected = state.node === "local";
-    const workspaceFields = hubSelected ? harness?.config_schema?.fields || [] : [];
     const workspaceStatus = !harness
       ? "Not installed"
       : !harness.enabled
@@ -1718,9 +2115,10 @@
     const workspaceChip = harness && harness.enabled && harness.sidecar?.state === "running" ? "ok" : "warn";
     const pendingPermissions = harness?.pending_permissions?.length || 0;
 
-    panel.innerHTML = `<div class="stack">
+    panel.innerHTML = `<div class="stack" id="agentsPanel">
+      <div class="row wrap spread"><h2>Agents</h2><span class="small muted">${hubScope()}</span></div>
       <article class="card" id="buildSettings">
-        <div class="row wrap spread"><h2>Defaults</h2><span class="small muted">${hubScope()}</span></div>
+        <div class="row wrap spread"><h3>Defaults</h3></div>
         <div class="separator" style="margin:13px 0 15px"></div>
         <div class="row spread"><h3>Build &amp; background jobs</h3><span class="small muted" id="agentCurrent">${agent.command ? esc(agentPreset?.name || agent.preset || "Custom") : "Not configured"}</span></div>
         <p class="small muted" style="margin:8px 0 12px">Used by builds, background jobs, and authorized modules on the serving hub. Other machines use their own defaults.</p>
@@ -1751,24 +2149,18 @@
           <p class="small muted" style="margin-top:7px">Build tracks progress here on this machine. Choose “Open conversation automatically” in Build to follow the agent in its viewer. A timeout of <span class="mono">0</span> allows long builds; a positive value stops the process and can leave a service-backed session running.</p>
           <p class="small muted">For custom endpoints, set the variables the selected CLI expects. Claude Code uses <span class="mono">ANTHROPIC_BASE_URL</span> / <span class="mono">ANTHROPIC_AUTH_TOKEN</span>; Codex can use its provider config or <span class="mono">--oss --local-provider</span>; OpenCode uses its provider config.</p>
         </details>
-        <div class="row wrap" style="margin-top:14px"><button class="button" id="saveAgent">Save agent</button><span class="small muted" id="agentSaveStatus" role="status"></span></div>
+        <div class="row wrap" style="margin-top:14px"><button class="button" id="saveAgent">Save agent</button><button class="button ghost" id="reloadAgent">Reload saved settings</button><span class="small muted" id="agentSaveStatus" role="status"></span></div>
         <div class="row wrap" style="margin-top:16px"><button class="button ghost small-button" type="button" id="installOpencode">Install OpenCode</button><span class="small muted">Starts its local service and tries to select a free model on a new install. No workspace required.</span></div>
       </article>
 
       <article class="card">
-        <div class="row wrap spread"><h2>Workspace</h2><span class="small muted">${hubScope()}</span><span class="chip ${workspaceChip}">${esc(workspaceStatus)}</span></div>
+        <div class="row wrap spread"><h3>Workspace</h3><span class="chip ${workspaceChip}">${esc(workspaceStatus)}</span></div>
         <p class="small muted" style="margin:8px 0 12px">Agent Harness is an optional app for conversations, approvals and transcripts. Its default agent is separate from Build.</p>
         <div class="row wrap">
-          ${harness ? `<button class="button ghost small-button" type="button" data-open-workspace ${harness.enabled && harness.has_page ? "" : "disabled"}>Open workspace</button><button class="button ghost small-button" type="button" data-open-module-details>Module details</button>` : `<button class="button ghost small-button" type="button" data-open-install>Find Agent Harness</button>`}
+          ${harness ? `<button class="button ghost small-button" type="button" data-open-workspace ${harness.enabled && harness.has_page ? "" : "disabled"}>Open workspace</button><button class="button ghost small-button" type="button" data-open-module-details>Conversation settings</button>` : `<button class="button ghost small-button" type="button" data-open-install>Find Agent Harness</button>`}
           ${hubSelected && pendingPermissions ? `<button class="button small-button" type="button" data-review-agent-permissions>Review permissions</button>` : ""}
         </div>
-        ${workspaceFields.length ? `<form class="form-grid config-form" data-config-form="${esc(harness.id)}" style="margin-top:14px">
-          ${workspaceFields.map((field) => fieldControl(harness, field)).join("")}
-          <div class="row wrap"><button class="button" type="submit">Save workspace settings</button><span class="small muted" data-config-status="${esc(harness.id)}"></span></div>
-        </form>` : ""}
-      </article>
-      <article class="card flat settings-ui-card" ${harness ? "" : "hidden"}>
-        ${hubSelected && harness?.has_settings && harness.enabled && moduleUsable(harness) ? settingsFrame(harness) : `<p class="small muted" style="padding:18px">${!hubSelected ? `Select ${esc(machineName("local"))} to manage its agent registry.` : pendingPermissions ? "Review Agent Harness permissions to open its settings." : "Enable or update Agent Harness in Module details to open its settings."}</p>`}
+        <p class="small muted" style="margin-top:12px">Conversation settings are owned by Agent Harness in Apps. Open that editor to manage its registry and defaults.</p>
       </article>
 
     </div>`;
@@ -1823,6 +2215,24 @@
       return Object.fromEntries([...build.querySelectorAll("input, select, textarea")].map(field => [field.id, field.value]));
     }
     let displayed = values();
+    build.settingsDirty = () => Object.entries(values()).some(([key, value]) => value !== displayed[key]);
+    $("reloadAgent").onclick = async () => {
+      const draft = values();
+      if (Object.keys(draft).some(key => draft[key] !== displayed[key]) &&
+          !confirm("Discard this Build-agent draft and reload the hub’s saved settings?")) return;
+      build.inert = true;
+      agentStatus.textContent = "Reading saved settings…";
+      try {
+        const info = await api("/api/v1/info");
+        if (!panel.isConnected) return;
+        state.info = info;
+        renderSettingsAgents(panel);
+      } catch (error) {
+        agentStatus.textContent = error.message;
+      } finally {
+        build.inert = false;
+      }
+    };
     saveAgent.onclick = async () => {
       const draft = values();
       const changes = {};
@@ -1919,7 +2329,6 @@
     }
 
     if (harness) {
-      bindModuleConfigForm(harness, panel, "local");
       if (hubSelected) panel.querySelectorAll("[data-open-workspace]").forEach((button) => button.onclick = () => selectModule(harness.id));
       if (hubSelected) panel.querySelectorAll("[data-open-module-details]").forEach((button) => button.onclick = () => {
         state.settingsModule = harness.id;
@@ -1928,7 +2337,6 @@
       panel.querySelectorAll("[data-review-agent-permissions]").forEach((button) => button.onclick = () => openPermissions(harness.id));
     }
     if (hubSelected) panel.querySelectorAll("[data-open-install]").forEach((button) => button.onclick = () => openModuleIndex("Agent Harness"));
-    mountSettingsFrames(panel, state.localModules);
   }
 
   const machineReviews = new WeakMap();
@@ -2410,15 +2818,60 @@
   }
 
   function renderSettingsModule(id, root = $("settingsPanel")) {
+    global.OrqellaRemembered?.abortReads?.("settings");
     const owner = state.node;
     const panel = root;
-    releaseSettingsFrames();
     const module = selectedModules().find((entry) => entry.id === id);
+    const previous = panel.settingsSnapshot;
+    if (previous) {
+      const same = module && previous.source === module.source &&
+        JSON.stringify(previous.config_schema) === JSON.stringify(module.config_schema) &&
+        (sameModuleDocument(previous, module) || (!previous.enabled && !module.enabled &&
+          previous.version === module.version && previous.instance_id === module.instance_id));
+      const revision = panel.querySelector("[data-config-form]")?.dataset.configRevision || previous.config_revision;
+      if (same && revision === module.config_revision && panel.dataset.stale !== "true") {
+        refreshAccess(module);
+        panel.querySelector("[data-remembered-detail]")?.__orqellaRememberedRefresh?.();
+        return;
+      }
+      if (!same) global.OrqellaFrames.releaseFrame("settings", id);
+      panel.dataset.stale = "true";
+      let notice = panel.querySelector("[data-settings-changed]");
+      if (!notice) {
+        notice = document.createElement("aside");
+        notice.dataset.settingsChanged = "";
+        notice.className = "card stack-sm";
+        notice.setAttribute("role", "status");
+        panel.prepend(notice);
+      }
+      notice.textContent = module
+        ? "This app or its saved settings changed. Your draft is kept below. Reload to edit the current installation."
+        : "This app is no longer installed. Your draft is kept below for copying.";
+      for (const button of panel.querySelectorAll("button")) button.disabled = true;
+      for (const link of panel.querySelectorAll("a")) link.removeAttribute("href");
+      if (module) {
+        const reload = document.createElement("button");
+        reload.className = "button ghost";
+        reload.textContent = "Reload app settings";
+        reload.onclick = () => {
+          if (!confirm(`Reload ${module.name} settings on ${machineName(owner)}? Unsaved work in this app’s settings will be lost.`)) return;
+          global.OrqellaFrames.releaseFrame("settings", id);
+          state.settingsFrames.delete(id);
+          delete panel.settingsSnapshot;
+          delete panel.dataset.stale;
+          renderSettingsModule(id, panel);
+          global.OrqellaFrames.updateSettingsVisibility();
+        };
+        notice.append(reload);
+      }
+      return;
+    }
     if (!module) {
       state.settingsModule = null;
       state.settingsTab = "modules";
       return renderSettings();
     }
+    panel.settingsSnapshot = { ...module };
     const fields = module.config_schema?.fields || [];
     const showGenericSettings = fields.length > 0;
     const showCustomSettings = module.has_settings;
@@ -2437,12 +2890,14 @@
     const canRestart = module.enabled && !unsupported && module.granted_permissions?.includes("backend");
     const sidecarChip = sidecarState === "running" ? "ok" : sidecarState === "failed" ? "bad" : "warn";
     const indexManaged = String(module.source || "").startsWith("index:");
+    const rememberedEligible = global.OrqellaRemembered?.localEligible(state) && owner === "local" &&
+      module.has_page && module.enabled && !module.remote_node;
     const gitLine = git.is_repo
       ? `${git.repository_name ? `<b>${esc(git.repository_name)}</b> · ` : "No remote · "}${esc(git.branch || "detached")} · <span class="mono">${esc(git.commit_short || "no commit")}</span>${git.dirty ? ` · <span class="chip warn">uncommitted</span>` : ""}${git.behind ? ` · ${git.behind} behind` : ""}${git.ahead ? ` · ${git.ahead} ahead` : ""}`
       : "Not a git repository";
     panel.innerHTML = `<div class="stack">
       <article class="card">
-        <div class="row spread"><h2>${esc(module.name)}</h2><span class="chip ${module.enabled ? "ok" : "bad"}">${module.enabled ? "enabled" : "disabled"}</span></div>
+        <div class="row spread"><h3>${esc(module.name)}</h3><span class="chip ${module.enabled ? "ok" : "bad"}">${module.enabled ? "enabled" : "disabled"}</span></div>
         <div class="row wrap module-meta"><span class="chip">${esc(module.version)}</span>${module.has_page ? `<span class="chip">page</span>` : ""}${module.has_overview ? `<span class="chip">card</span>` : ""}<span class="chip">${esc(machineName(owner))}</span></div>
         <p class="small" data-access-summary>${esc(accessSummary(module))}</p>
         ${recoverySummary(owner)}
@@ -2454,38 +2909,48 @@
           <button class="button ghost" data-toggle="${esc(module.id)}" data-enabled="${module.enabled}">${module.enabled ? "Disable" : "Enable"}</button>
         </div>
         ${module.has_page ? `<label class="config-check" style="margin-top:12px"><input type="checkbox" data-page-toggle="${esc(module.id)}" ${pageVisible(module) ? "checked" : ""}><span><b>Show page tab</b> <small class="muted">This device only</small></span></label>` : ""}
+        <details class="app-settings-details" data-app-details="access"><summary>Access &amp; technical details</summary>
         <div class="perm-list">${(module.permissions || []).map((permission) => `<span class="perm" title="${esc(permission === "agent" ? "Runs your configured coding agent with your user privileges" : permission === "backend" ? "Runs a sidecar process" : permission === "downloads" ? "Saves sidecar files to your device" : permission === "mcp" ? "Exposes this module's declared tools to Orqella MCP clients" : permission.startsWith("node.proxy.manage:") ? `Changes the upstream URL for the ${permission.slice("node.proxy.manage:".length)} app proxy` : permission.startsWith("node.proxy:") ? `Uses the ${permission.slice("node.proxy:".length)} app proxy` : "")}">${esc(permission)}</span>`).join("") || '<span class="small muted">No host permissions</span>'}</div>
         ${(module.permissions || []).includes("agent") ? `<p class="small bad" style="margin:8px 0 0">The agent permission can run your configured coding agent, which can execute commands and read files as you. Grant it only to code you trust.</p>` : ""}
         ${(module.permissions || []).includes("mcp") ? `<p class="small bad" style="margin:8px 0 0">The mcp permission exposes this module's declared tools to connected MCP clients. Read the tool descriptions before granting it; mutating tools are only available in the dev profile.</p>` : ""}
         ${(module.mcp?.tools || []).length ? `<div class="stack-sm small" style="margin-top:10px"><b>Agent tools</b><div class="stack-sm">${(module.mcp.tools || []).map((tool) => `<div class="row wrap"><span class="perm mono">module.${esc(module.id)}.${esc(tool.name)}</span><span>${esc(tool.description)}</span><span class="chip ${tool.mutating ? "warn" : "ok"}">${tool.mutating ? "mutating" : "read-only"}</span></div>`).join("")}</div></div>` : ""}
         ${dependencies.length ? `<div class="stack-sm small" style="margin-top:10px"><b>Dependencies</b><div class="row wrap">${dependencyChips}</div></div>` : ""}
         ${settingChanges(module.config_changes).map(line => `<p class="small muted">Last module change · ${esc(line)}</p>`).join("")}
+        </details>
       </article>
-      ${showGenericSettings ? `<article class="card flat"><h2>Settings</h2><form class="form-grid config-form" data-config-form="${esc(module.id)}" style="margin-top:12px">${fields.map((field) => fieldControl(module, field)).join("")}<div class="row wrap"><button class="button" type="submit">Save</button><button class="button ghost" type="button" data-reset-config="${esc(module.id)}">Reset</button><span class="small muted" role="status" data-config-status="${esc(module.id)}"></span></div></form></article>` : ""}
+      ${rememberedEligible ? `<article class="card flat settings-section" data-remembered-detail="${esc(module.id)}" hidden></article>` : ""}
+      ${showGenericSettings ? `<article class="card flat"><h3>Settings</h3><form class="form-grid config-form" data-config-form="${esc(module.id)}" style="margin-top:12px">${fields.map((field) => fieldControl(module, field)).join("")}<div class="row wrap"><button class="button" type="submit">Save</button><button class="button ghost" type="button" data-reset-config="${esc(module.id)}">Reset</button><span class="small muted" role="status" data-config-status="${esc(module.id)}"></span></div></form></article>` : ""}
       ${showCustomSettings ? `<article class="card flat settings-ui-card">${settingsFrame(module)}</article>` : ""}
-      <article class="card flat">
-        <div class="row spread"><h2>Module repository</h2><span class="small muted">Git</span></div>
+      <details class="card flat app-settings-details" data-app-details="repository">
+        <summary>Source &amp; developer tools</summary>
         <p class="small muted">Source: ${esc(module.source || "unknown")}${module.git_signer ? `<br>Last Git release: <span class="mono">${esc(module.git_signer)}</span>` : ""}</p>
         <p class="small muted" style="margin:8px 0 10px">${gitLine}</p>
-        ${indexManaged ? '<button class="button ghost small-button" data-open-index type="button" style="margin-bottom:10px">View in module index</button>' : ""}
+        ${indexManaged ? '<button class="button ghost small-button" data-open-index type="button" style="margin-bottom:10px">View in Browse apps</button>' : ""}
         <div class="row wrap"><button class="button ghost small-button" data-git-update="${esc(module.id)}" ${git.is_repo && String(module.source || "").startsWith("git:") ? "" : "disabled"}>Update from git (developer)</button><button class="button ghost small-button" data-git-checkpoint="${esc(module.id)}">Checkpoint</button></div>
-      </article>
-      ${module.backend === "sidecar" ? `<article class="card flat">
-        <div class="row spread"><h2>Sidecar</h2><span data-sidecar-state class="chip ${sidecarChip}">${esc(sidecarState)}</span></div>
+      </details>
+      ${module.backend === "sidecar" ? `<details class="card flat app-settings-details" data-app-details="troubleshooting">
+        <summary>Troubleshooting</summary>
+        <div class="row spread"><h3>Background program</h3><span data-sidecar-state class="chip ${sidecarChip}">${esc(sidecarState)}</span></div>
         <p class="small muted" style="margin:8px 0 0">${unsupported ? `No compatible backend on ${esc(module.backend_platform || "this platform")}. Other module features remain available.` : sidecar.attempts ? `${sidecar.attempts} failed attempt${sidecar.attempts === 1 ? "" : "s"}${sidecar.next_retry_in_secs ? ` · retry in ${sidecar.next_retry_in_secs}s` : ""}` : "Process is managed by the daemon supervisor."}</p>
         ${sidecar.last_error ? `<p class="small bad" style="margin:8px 0 0">${esc(sidecar.last_error)}</p>` : ""}
         <p class="small muted" style="margin:8px 0 0">Command <span class="mono">${esc((module.backend_command || []).join(" ") || "none")}</span> · ${module.backend_network ? "network opt-in requested" : "network policy pending"}${(module.backend_sandbox_effective ?? module.backend_sandbox) === false ? " · unsandboxed" : " · sandboxed"}</p>
         ${(module.backend_read_paths || []).length ? `<p class="small muted" style="margin:8px 0 0">Host read access: ${module.backend_read_paths.map((path) => `<span class="mono">${esc(path)}</span>`).join(", ")}</p>` : ""}
         <div class="row wrap" style="margin-top:12px"><button class="button ghost small-button" data-sidecar-restart="${esc(module.id)}" ${canRestart ? "" : "disabled"}>Restart sidecar</button><button class="button ghost small-button" data-sidecar-log="${esc(module.id)}">Show log</button></div>
         <pre class="build-log" data-sidecar-log-panel="${esc(module.id)}" hidden style="margin-top:10px"></pre>
-      </article>` : ""}
-      <article class="card flat">
-        <div class="row wrap spread"><h2>Export or uninstall</h2><span class="small muted">${esc(module.name)} · ${esc(machineName(state.node))}</span></div>
+      </details>` : ""}
+      <details class="card flat app-settings-details" data-app-details="recovery">
+        <summary>Data &amp; recovery</summary>
+        <p class="small muted">${esc(module.name)} · ${esc(machineName(state.node))}</p>
         <p class="small muted" style="margin:8px 0 12px">Export saves code only. For a <a href="https://orqella.io/docs/#/guides/maintenance" target="_blank" rel="noopener noreferrer">full backup</a>, run <code>orqella backup create</code> on ${esc(machineName(state.node))}.</p>
         <div class="row wrap"><a class="button ghost" data-export>Export code</a><button class="button danger" data-remove="${esc(module.id)}">Uninstall and keep data</button></div>
-      </article>
+      </details>
     </div>`;
     mountSettingsFrames(panel);
+    const rememberedDetail = panel.querySelector("[data-remembered-detail]");
+    if (rememberedDetail && rememberedEligible) {
+      rememberedDetail.hidden = false;
+      global.OrqellaRemembered.mountAppDetail(rememberedDetail, { state, module, node: owner });
+    }
     panel.querySelector("[data-locate-card]")?.addEventListener("click", () => {
       openCard(owner, module.id).catch(error => toast("Could not show card", error.message, "bad"));
     });
@@ -2594,12 +3059,14 @@
       : input.dataset.configType === "number" ? input.valueAsNumber : input.value;
     const snapshot = () => new Map(inputs.map(input => [input, read(input)]));
     let displayed = snapshot();
+    form.settingsDirty = () => inputs.some(input => read(input) !== displayed.get(input));
     let original = { ...module };
+    form.dataset.configRevision = module.config_revision;
     let blocked = false;
     form.noValidate = true;
     form.onsubmit = async (event) => {
       event.preventDefault();
-      if (form.inert || blocked || node !== state.node) return;
+      if (form.inert || blocked || node !== state.node || root.dataset.stale === "true") return;
       const changes = Object.fromEntries(inputs.filter(input => read(input) !== displayed.get(input))
         .map(input => [input.dataset.configField, read(input)]));
       form.inert = true;
@@ -2615,6 +3082,7 @@
           if (entry?.config_revision === original.config_revision) Object.assign(entry, { config, config_revision });
         }
         original = response.module;
+        form.dataset.configRevision = config_revision;
         displayed = snapshot();
         if (state.module === module.id) sendContext();
         sendSettingsContext(module.id);
@@ -2663,6 +3131,9 @@
   }
 
   global.OrqellaSettings = {
+    pageForTask,
+    focusPage,
+    focusCatalogPage,
     openTask,
     refreshAccess,
     get themeBusy() { return themeBusy; },
@@ -2671,9 +3142,13 @@
     saveBuildAgent,
     installOpenCode,
     tailnetAccessHint,
-    unmount: releaseSettingsFrames,
+    reconcileOwner,
+    endSession,
+    hasDrafts,
+    confirmTargetChange,
     install,
     renderSettings,
+    renderSettingsCatalog,
     renderSettingsModules,
     renderSettingsDashboards,
     renderSettingsGeneral,

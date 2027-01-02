@@ -819,7 +819,7 @@
 
   function renderDashboard() {
     cancelGesture?.();
-    const root = $("coreView");
+    const root = $("corePage");
     const scrollTop = root.scrollTop;
     const dashboard = activeDashboard();
     let grid = root.querySelector(".overview-grid");

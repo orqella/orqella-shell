@@ -47,6 +47,42 @@ The shell remembers a module's start page, but doesn't save private links
 to conversations, files or other pages inside it. After a reload choose
 **Reopen module** to start at the module's main page or **Home** to leave.
 
+## Settings
+
+Settings uses sidebar navigation with separately mounted pages. General holds
+device preferences; Appearance, Computers, Access & devices, Backups, Browse
+apps and Interface updates load their own controls when opened. About contains
+version and technical information. Advanced owns event logging and activity;
+reading activity still requires **Show changes**.
+
+On phones, Settings opens a searchable index. Selecting a section opens a
+full-width page; **← Settings** returns to the index. The index and pages
+participate in browser Back/Forward, preserving drafts and search text.
+
+Settings URLs retain the page, hub and selected computer. Back and Forward
+restore the destination without reloading the document. A link naming a
+different hub or changed computer identity shows an unavailable state rather
+than substituting another computer. URLs contain destination identifiers, never
+form values or credentials.
+
+Theme, pairing, catalog, Build-agent and app forms remain mounted while visiting
+Home, Build or an app on the same computer; board name and icon drafts survive
+page changes too. App-owned settings documents stay in place, with host access
+paused while hidden. Changed app installations or saved configuration
+keep the local draft and require an explicit reload. Agents links to the single
+Agent Harness editor in Apps rather than opening a second copy.
+
+Find a setting searches page names and task aliases without loading those pages.
+Unsaved values are document-local. Changing computers asks before discarding
+drafts or closing app settings documents; cancelling keeps the current computer.
+Reload/close requests the browser's leave confirmation when drafts or app
+settings documents are present. Browsers may suppress that confirmation.
+Session end clears retained Settings content. Drafts are not saved to disk.
+
+Apps keeps preferences and access actions visible. Raw access details, source
+tools, troubleshooting and data recovery expand on demand. Opening
+Troubleshooting does not read logs until **Show log** is selected.
+
 ## Machine tabs
 
 In a participating module such as Terminal, **＋** lets you choose a machine
@@ -110,7 +146,7 @@ to keep the current order. New dashboards keep their positions.
 
 ## Module indexes
 
-Choose the destination machine, then **Settings → General → Install module**.
+Choose the destination machine, then **Settings → Browse apps**.
 Use **Module index** to browse one source at a time. **Add another index**
 accepts a Git clone URL over HTTPS (root `index.json` on the default branch)
 or an HTTPS endpoint serving the same JSON. Sources are saved on that
@@ -146,17 +182,20 @@ fallback) and can additionally install signed shell bundles at runtime, so UI
 changes ship without rebuilding the daemon.
 
 Session bootstrap, JSON requests, module context, private channels and the module broker use
-Shell Kit 0.1.11. `kit.lock.json` pins the signed distribution. Release CI
-compares the vendored runtime with that distribution.
+Shell Kit 0.1.13. `kit.lock.json` pins the local source-derived development
+candidate built from Core `3ddcf61`; signed public release verification (D011)
+remains deferred and `scripts/verify-kit.sh` still requires the signed release.
+Release CI compares the vendored runtime with that distribution.
 To upgrade, verify the
 official Minisign 2 SLH-DSA signature on the kit's `.sha256` file using the pinned
 Orqella update public key, then compare the exact versioned filename and
 archive SHA-256 [before extraction](https://github.com/orqella/orqella/blob/main/shell-kit/README.md#verify-a-release).
 Copy `kit.js`,
 `surfaces.js`, `origins.js`, `broker.js`, `recording.js`, `apps.js`,
-`workspace.js` and `admin.js` into `js/`, then update the lock version, archive SHA-256 and file digests. Packaging checks
-the pin offline. The application signals `orqella:shell-ready` once it has
-rendered navigation.
+`workspace.js`, `admin.js`, `destinations.js`, `checkpoints.js` and
+`recovery-store.js` into `js/`, then update the lock version, archive SHA-256
+and file digests. Packaging checks the pin offline. The application signals
+`orqella:shell-ready` once it has rendered navigation.
 
 ## What lives here
 

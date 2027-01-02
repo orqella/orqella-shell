@@ -34,7 +34,7 @@ async function setup(t) {
   await page.goto("https://shell.test/");
   await page.setContent(`<!doctype html><div class="app">
     <aside class="rail"><nav class="nav utility" id="utilityNav"></nav></aside>
-    <main class="main"><div id="coreView" class="core"></div></main>
+    <main class="main"><div id="coreView" class="core"><div id="corePage"></div><div id="settingsView" hidden></div></div></main>
   </div>`);
   for (const file of ["styles.css", "theme.css"]) await page.addStyleTag({ path: `${root}/${file}` });
   await loadActivity(page);

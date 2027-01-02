@@ -529,29 +529,46 @@ label.form-label { display: block; color: var(--muted); font-size: 11px; margin-
 }
 .overview-stack { gap: 10px; }
 .page-tools { display: flex; justify-content: flex-end; gap: 8px; }
-.settings-tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 3px;
-  border-bottom: 1px solid var(--line-soft);
-  padding-bottom: 8px;
-}
+.settings-layout { display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 24px; align-items: start; }
+.settings-content { min-width: 0; }
+.settings-scope { margin-bottom: 18px; }
+.settings-tabs { display: flex; flex-direction: column; gap: 4px; }
+.settings-tabs h2 { font-size: 18px; margin: 0 0 12px; }
+.settings-nav-groups { display: flex; flex-direction: column; gap: 12px; }
+.settings-nav-group, .settings-nav-items, .settings-nav-footer { display: flex; flex-direction: column; gap: 4px; }
+.settings-nav-group[hidden], .settings-nav-footer[hidden] { display: none; }
+.settings-nav-label { margin: 0 0 2px; padding: 0 12px; color: var(--muted-2); font-size: 10px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; }
+.settings-nav-footer { margin-top: 4px; padding-top: 10px; border-top: 1px solid var(--line-soft); }
+.settings-back-to-updates { align-self: flex-start; margin: 0; }
 .settings-tab {
   border: 0;
   background: transparent;
   color: var(--muted);
   border-radius: 7px;
-  padding: 6px 9px;
-  font-size: 12px;
+  padding: 10px 12px;
+  min-height: 44px;
+  font-size: 14px;
+  text-align: start;
   display: inline-flex;
   align-items: center;
   gap: 5px;
 }
 .settings-tab:hover { color: var(--ink); background: var(--hover); }
 .settings-tab.active { color: var(--ink); background: var(--accent-soft); }
-.settings-jumps { display: flex; flex-wrap: wrap; gap: 6px; }
-.settings-jumps .button { min-height: 32px; }
-#generalPanel { overflow-wrap: anywhere; }
+.settings-tab[hidden] { display: none; }
+.settings-back { display: none; }
+.app-settings-details > summary { cursor: pointer; min-height: 44px; padding: 12px 0; font-weight: 600; }
+.app-settings-details[open] > summary { margin-bottom: 8px; }
+@media (max-width: 680px) {
+  .settings-layout { grid-template-columns: minmax(0, 1fr); gap: 18px; }
+  .settings-layout[data-settings-index="false"] .settings-tabs { display: none; }
+  .settings-layout[data-settings-index="true"] .settings-content { display: none; }
+  .settings-tabs { display: flex; }
+  .settings-tab { width: 100%; }
+  .settings-back { display: inline-flex; margin-bottom: 16px; }
+}
+#catalogView { min-width: 0; overflow-wrap: anywhere; }
+#settingsPages { overflow-wrap: anywhere; }
 .settings-scope, .recovery-guide { overflow-wrap: anywhere; }
 .recovery-guide table { width: 100%; table-layout: fixed; text-align: start; }
 .recovery-guide th { width: 31%; text-align: start; }
@@ -572,10 +589,8 @@ label.form-label { display: block; color: var(--muted); font-size: 11px; margin-
 .theme-preview iframe { width: 100%; height: 190px; margin-block: 12px; border: 0; }
 .theme-controls { margin-top: 12px; }
 .theme-controls button:disabled { color: GrayText; }
-#generalPanel.catalog-only > :not(#moduleIndexSettings),
-#generalPanel:not(.catalog-only) #backToGeneral { display: none; }
 [data-access-summary] { overflow-wrap: anywhere; line-height: 1.55; }
-#generalPanel .settings-section, #changeHistory { scroll-margin-top: 12px; }
+#settingsPages .settings-section, #changeHistory { scroll-margin-top: 12px; }
 #changeHistory:empty { display: none; }
 .settings-section-head { flex-wrap: wrap; }
 .settings-section-head h2:focus-visible { outline: 2px solid var(--focus-border); outline-offset: 3px; }
@@ -1269,6 +1284,21 @@ label.form-label { display: block; color: var(--muted); font-size: 11px; margin-
 .permission-row .perm { max-width: 42%; overflow-wrap: anywhere; flex: 0 0 auto; }
 .permission-row span:last-child { color: var(--muted); }
 .permission-row .permission-warning { display: block; margin-top: 4px; color: var(--red); }
+#rememberedModal { z-index: 65; grid-template-columns: minmax(0, 1fr); }
+#rememberedModal .modal-box { min-width: 0; overflow-wrap: anywhere; }
+#rememberedModal .permission-row { font-size: 13px; line-height: 1.5; }
+#rememberedModal .permission-row > span { min-width: 0; }
+#rememberedModal .permission-row .perm { max-width: 100%; overflow-wrap: anywhere; }
+#rememberedModal:not([hidden]) ~ .toast-stack { visibility: hidden; }
+#rememberedModal .permission-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+#rememberedModal .permission-actions button { min-height: 44px; max-width: 100%; white-space: normal; }
+#rememberedError:not(:empty) { margin-top: 12px; border-inline-start: 3px solid var(--red); padding-inline-start: 10px; }
+#rememberedBody .pick-dir-row { width: 100%; justify-content: flex-start; flex-direction: column; align-items: flex-start; }
+.remembered-entry { border: 1px solid var(--line-soft); background: var(--panel); border-radius: 10px; padding: 12px; }
+@media (max-width: 680px) {
+  #rememberedModal .modal-box { padding: 14px; }
+  #rememberedModal .permission-row { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+}
 #permissionModal { z-index: 65; grid-template-columns: minmax(0, 1fr); }
 #permissionModal .modal-box { min-width: 0; overflow-wrap: anywhere; }
 #permissionModal .permission-row { font-size: 13px; line-height: 1.5; }

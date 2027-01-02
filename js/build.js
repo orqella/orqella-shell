@@ -1,7 +1,7 @@
 (function (global) {
   "use strict";
 
-  // Keep private work orders in this shell session, never in shared recents.
+  // Private work orders belong to this device/view, never shared recents.
   const machines = new Map();
   const examples = [
     ["Focus timer", "Dashboard card", "Make a 25-minute focus timer with Start, Pause and Reset. Keep it local, with no backend or network access."],
@@ -10,11 +10,154 @@
   ];
   const phases = { queued: "Queued", agent: "Agent working", validate: "Validating", install: "Installing", backend: "Starting backend" };
   const presets = { opencode: "OpenCode", codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI", custom: "Custom agent" };
-  let shell, state, $, esc, view, viewer;
+  let shell, state, $, esc, view, viewer, checkpoints, lastRecoveryOwner;
+
+  function save(model) {
+    if (!model.checkpoint || model.retired) return Promise.resolve();
+    return model.checkpoint.save({
+      target: model.target, selected: model.selected || null,
+      drafts: [...model.drafts], retained: model.retained || [],
+    }, { dirty: [...model.drafts.values()].some(d => d.text || d.pending?.length) || !!model.retained?.length })
+      .then(() => { model.recoveryError = ""; })
+      .catch(error => { model.recoveryError = error.message; })
+      .finally(() => { if (current(view) && view.model === model) recoveryStatus(view); });
+  }
+  function recoveryStatus(v) {
+    const model = v.model;
+    $("buildRecovery").textContent = model.recoveryError
+      ? `Draft recovery: ${model.recoveryError} Keep this view open.`
+      : model.loading ? "Checking saved drafts…" : model.checkpoint ? "Device-local draft recovery enabled." :
+        "Recovery is unavailable on this host. Keep this view open or copy the draft.";
+    $("buildUncertain").hidden = ![...model.drafts.values()].some(d => d.pending?.length);
+    const copies = [...(model.retained || []), ...[...model.drafts].filter(([, d]) => d.pending?.length)];
+    $("buildRetained").hidden = !copies.length;
+    $("buildRetainedText").value = copies.length ? JSON.stringify(copies, null, 2) : "";
+  }
+  async function restoreDrafts(v) {
+    const model = v.model;
+    if (!model.loading) return;
+    try {
+      checkpoints ??= import("./checkpoints.js").then(({ createCheckpoints }) => createCheckpoints({
+        namespace: "build",
+        async verify(key) {
+          const [, node, machine] = JSON.parse(key);
+          if (!machine) throw new Error("Build machine identity is unavailable.");
+          const rows = await global.OrqellaApi.request(`/api/v1/nodes/${encodeURIComponent(node)}/modules?expected_machine=${encodeURIComponent(machine)}`);
+          if (!Array.isArray(rows)) throw new Error("Build machine could not be verified.");
+          const model = machines.get(key);
+          if (model) model.verifiedModules = rows;
+          const { owner } = await global.OrqellaApi.request("/api/v1/views/recovery");
+          if (/^[a-f0-9]{64}$/.test(owner)) lastRecoveryOwner = owner;
+          return { owner, binding: JSON.stringify(["build", owner, machine]), machine };
+        },
+      }));
+      const manager = await checkpoints;
+      model.checkpoint = await manager.open(model.key, { schema: "build.workspace", version: 1,
+        restore(saved, { explicit }) {
+          if (model.retired || (explicit && model.busy)) return false;
+          if (!saved) return true;
+          if (!Array.isArray(saved.drafts) || !Array.isArray(saved.retained) ||
+              !(saved.target === null || typeof saved.target === "string") ||
+              !(saved.selected === null || typeof saved.selected === "string")) return false;
+          const validDraft = row => Array.isArray(row) && row.length === 2 && typeof row[0] === "string" &&
+            row[1] && typeof row[1].text === "string" && typeof row[1].layout === "string" &&
+            typeof row[1].review === "boolean" && Array.isArray(row[1].pending) && row[1].pending.every(p =>
+              p && typeof p.text === "string" && typeof p.layout === "string" && typeof p.review === "boolean");
+          if (![...saved.drafts, ...saved.retained].every(validDraft) ||
+              new Set(saved.drafts.map(([key]) => key)).size !== saved.drafts.length) return false;
+          const drafts = explicit ? new Map(model.drafts) : new Map();
+          const retained = [...(explicit ? model.retained : []), ...saved.retained];
+          for (const row of saved.drafts) {
+            let identity;
+            try { identity = JSON.parse(row[0]); } catch { return false; }
+            if (!Array.isArray(identity) || identity.length !== 3) return false;
+            const [repair, target, installation] = identity;
+            const module = target && model.verifiedModules?.find(m => m.id === target);
+            // Repair requires a fresh workshop snapshot. Keep its text selectable
+            // rather than rebuilding a job object or automatically issuing a fix.
+            if (repair || (target && (!module || installation !== (module.recovery_id || module.instance_id)))) retained.push(row);
+            else {
+              const existing = drafts.get(row[0]);
+              if (existing && (existing.text || existing.pending?.length) &&
+                  JSON.stringify(existing) !== JSON.stringify(row[1])) retained.push([row[0], existing]);
+              drafts.set(row[0], row[1]);
+            }
+          }
+          model.drafts = drafts;
+          model.retained = retained;
+          if ((explicit || !model.requestedTarget) && [...drafts.keys()].some(key => JSON.parse(key)[1] === saved.target)) {
+            model.target = saved.target;
+            if (explicit) { model.repair = null; model.requestedTarget = null; }
+          }
+          model.selected = saved.selected;
+          return true;
+        },
+      });
+    } catch (error) { model.recoveryError = error.message; }
+    finally {
+      model.loading = false;
+      if (current(view) && view.model === model) {
+        compose(view);
+        if (view.jobsLoaded) renderJobs(view);
+      }
+    }
+  }
+
+  async function listSaved(v) {
+    if (v.model.loading || v.model.busy || !v.model.checkpoint) return;
+    const list = $("buildSavedList");
+    try {
+      const copies = await v.model.checkpoint.saved();
+      if (!current(v)) return;
+      v.savedCopies = copies;
+      list.replaceChildren();
+      for (const [index, copy] of copies.entries()) {
+        const button = document.createElement("button");
+        button.type = "button"; button.className = "button ghost small-button";
+        button.dataset.saved = String(index);
+        button.textContent = `Restore copy · ${new Date(copy.updated).toLocaleString()}`;
+        list.append(button);
+      }
+      if (!copies.length) list.textContent = "No other saved work for this computer.";
+      list.hidden = false;
+    } catch (error) {
+      v.model.recoveryError = error.message;
+      if (current(v)) recoveryStatus(v);
+    }
+  }
+  async function restoreSaved(v, index) {
+    const copy = v.savedCopies?.[index];
+    if (!copy || v.model.loading || v.model.busy || !v.model.checkpoint) return;
+    v.model.loading = true;
+    controls(v);
+    try {
+      await v.model.checkpoint.restore(copy.id);
+      await save(v.model);
+      if (current(v)) $("buildFeedback").textContent = "Saved work restored. Conflicting drafts are kept under Retained copies.";
+    } catch (error) { v.model.recoveryError = error.message; }
+    finally {
+      v.model.loading = false;
+      if (current(v)) {
+        compose(v);
+        if (v.jobsLoaded) renderJobs(v);
+        $("buildSavedList").hidden = true;
+      }
+    }
+  }
+
+  async function clearSaved() {
+    if (!state?.info?.platform?.features?.includes("modules.recovery.v1") && !lastRecoveryOwner) return;
+    const { clearCheckpoints } = await import("./checkpoints.js");
+    let owner = lastRecoveryOwner;
+    try { owner = (await global.OrqellaApi.request("/api/v1/views/recovery")).owner; }
+    catch (error) { if (!owner) throw error; }
+    await clearCheckpoints(owner);
+  }
 
   function hasDrafts() {
     for (const model of machines.values()) {
-      for (const d of model.drafts.values()) if (d.text) return true;
+      for (const d of model.drafts.values()) if (d.text || d.pending?.length) return true;
+      if (model.retained?.length) return true;
     }
     return false;
   }
@@ -27,10 +170,15 @@
 
   function endSession() {
     unmount();
+    for (const model of machines.values()) model.retired = true;
     machines.clear();
+    const old = checkpoints; checkpoints = undefined;
+    if (old) void old.then(manager => manager.close()).catch(() => {});
     viewer = null;
     global.removeEventListener("beforeunload", guardDrafts);
     if ($("buildPrompt")) $("buildPrompt").value = "";
+    if ($("buildRetainedText")) $("buildRetainedText").value = "";
+    if ($("buildRetained")) $("buildRetained").hidden = true;
   }
 
   function install(ctx) {
@@ -45,9 +193,12 @@
 
   function model(node) {
     const machine = state.nodes?.find(n => n.id === node);
-    const key = JSON.stringify([state.info?.config?.machine_id, node, machine?.machine_id]);
+    const key = JSON.stringify([state.info?.config?.machine_id, node,
+      node === "local" ? state.info?.config?.machine_id : machine?.machine_id]);
     if (!machines.has(key)) machines.set(key, {
       target: null, repair: null, drafts: new Map(), selected: null, busy: false,
+      key, retained: [],
+      loading: !!state.info?.platform?.features?.includes("modules.recovery.v1"),
     });
     return machines.get(key);
   }
@@ -81,23 +232,24 @@
 
   function edit(id) {
     if (!state.modules.some(m => m.id === id)) return;
-    Object.assign(model(state.node), { target: id, repair: null });
+    Object.assign(model(state.node), { target: id, repair: null, requestedTarget: id });
     shell.selectView("build");
     $("buildPrompt")?.focus();
   }
 
   function draft(v) {
     const { drafts, repair, target } = v.model;
-    const installation = target && state.modules.find(m => m.id === target)?.instance_id;
+    const module = target && state.modules.find(m => m.id === target);
+    const installation = target && (module?.recovery_id || module?.instance_id);
     const key = JSON.stringify([repair?.id, target, installation]);
-    if (!drafts.has(key)) drafts.set(key, { text: "", layout: "", review: true });
+    if (!drafts.has(key)) drafts.set(key, { text: "", layout: "", review: true, pending: [] });
     return drafts.get(key);
   }
 
   function renderBuild() {
     unmount();
     const node = state.node;
-    const root = $("coreView");
+    const root = $("corePage");
     root.innerHTML = `<div class="build-workspace">
       <div class="row spread wrap build-head"><h1>Build</h1><div class="row wrap"><b>${esc(shell.currentNode().name)}</b><span class="muted">/</span><span id="buildAgent"></span></div></div>
       <button class="button ghost build-jump" id="buildJump" type="button">Build sessions ↓</button>
@@ -119,9 +271,18 @@
             <label class="build-question" id="buildQuestion" for="buildPrompt"></label>
             <textarea class="field" id="buildPrompt" rows="3"></textarea>
             <div class="row wrap" id="draftWarning" hidden>
-              <span class="small muted">Unsaved · closing, reloading or signing out loses this draft.</span>
+              <span class="small muted">Private draft · kept in this view; recovery status appears below.</span>
               <button class="button ghost" id="copyDraft" type="button">Copy draft</button>
+              <button class="button ghost" id="discardBuildDraft" type="button">Discard draft</button>
             </div>
+            <p id="buildRecovery" class="small" role="status"></p>
+            <p id="buildUncertain" class="small" role="status" hidden>Previous submission unconfirmed. Check Build sessions before starting again.</p>
+            <details id="buildRetained" hidden><summary>Retained drafts and unconfirmed submissions</summary>
+              <textarea id="buildRetainedText" class="field" rows="6" readonly aria-label="Retained Build drafts"></textarea>
+              <button id="discardBuildCopies" class="button ghost" type="button">Discard retained copies</button>
+            </details>
+            <button id="findSavedBuildDrafts" class="button ghost small-button" type="button">Saved work from other windows</button>
+            <div id="buildSavedList" class="row wrap" aria-live="polite" hidden></div>
             <div class="row wrap" id="buildExamples">${examples.map(([label], i) =>
               `<button class="button ghost small-button" data-example="${i}">${label}</button>`).join("")}</div>
             <div class="row wrap spread build-controls">
@@ -159,7 +320,21 @@
     $("buildFind").onkeydown = e => {
       if (e.key === "Enter") $("buildModules").querySelector("button")?.click();
     };
-    $("buildPrompt").oninput = () => { draft(v).text = $("buildPrompt").value; controls(v); };
+    $("buildPrompt").oninput = () => { draft(v).text = $("buildPrompt").value; controls(v); void save(v.model); };
+    $("discardBuildDraft").onclick = () => {
+      Object.assign(v.composedDraft || draft(v), { text: "", layout: "", review: true, pending: [] });
+      compose(v); void save(v.model);
+    };
+    $("discardBuildCopies").onclick = () => {
+      v.model.retained = [];
+      for (const d of v.model.drafts.values()) d.pending = [];
+      controls(v); void save(v.model);
+    };
+    $("findSavedBuildDrafts").onclick = () => listSaved(v);
+    $("buildSavedList").onclick = event => {
+      const button = event.target.closest("[data-saved]");
+      if (button) void restoreSaved(v, Number(button.dataset.saved));
+    };
     $("copyDraft").onclick = async () => {
       const input = $("buildPrompt");
       try {
@@ -180,15 +355,16 @@
     };
     $("buildExamples").onclick = e => {
       const button = e.target.closest("[data-example]");
-      if (!button) return;
+      if (!button || v.model.loading) return;
       const d = draft(v);
       if (d.text.trim() && !examples.some(ex => ex[2] === d.text) && !confirm("Replace this draft with the example?")) return;
       [, d.layout, d.text] = examples[Number(button.dataset.example)];
       compose(v);
+      void save(v.model);
       $("buildPrompt").focus();
     };
-    $("buildLayout").onchange = () => { draft(v).layout = $("buildLayout").value; };
-    $("buildReview").onchange = () => { draft(v).review = $("buildReview").checked; controls(v); };
+    $("buildLayout").onchange = () => { draft(v).layout = $("buildLayout").value; void save(v.model); };
+    $("buildReview").onchange = () => { draft(v).review = $("buildReview").checked; controls(v); void save(v.model); };
     try { $("buildFollow").checked = global.OrqellaStore.storage().getItem("orqella.build.follow") === "1"; } catch {}
     $("buildFollow").onchange = () => {
       if (!$("buildFollow").checked) {
@@ -214,12 +390,14 @@
     $("refreshJobs").onclick = () => { void options(v); void poll(v, true); };
     $("clearFinished").onclick = () => remove(v);
     compose(v);
+    if (v.model.loading && !v.model.recovering) v.model.recovering = restoreDrafts(v);
     void options(v);
     v.first = poll(v);
     v.clock = setInterval(() => { if (current(v) && !document.hidden) times(v); }, 1000);
   }
 
   function choose(v, target, repair = null, text = "") {
+    if (v.model.loading) return;
     Object.assign(v.model, { target, repair });
     const d = draft(v);
     if (text && (!d.text || d.text === text || confirm("Replace the saved draft with this request?"))) {
@@ -230,6 +408,7 @@
     $("buildFeedback").textContent = "";
     $("buildFind").value = "";
     compose(v);
+    void save(v.model);
     $(target === "" ? "buildFind" : "buildPrompt").focus();
   }
 
@@ -260,6 +439,7 @@
   function compose(v) {
     const { target, repair } = v.model;
     const d = draft(v);
+    v.composedDraft = d;
     const editing = target !== null;
     $("buildNew").setAttribute("aria-pressed", String(!editing));
     $("buildEdit").setAttribute("aria-pressed", String(editing));
@@ -267,13 +447,14 @@
     $("buildRepair").hidden = !repair;
     $("buildRepair").textContent = repair ? `Using a copy of workshop ${repair.id.slice(0,8)}. Select a mode above to start fresh.` : "";
     $("buildQuestion").textContent = repair ? "What should the agent fix?" : editing ? "What should change?" : "What would you like to build?";
-    $("buildPrompt").disabled = target === "";
+    $("buildPrompt").disabled = target === "" || v.model.loading;
     $("buildPrompt").placeholder = target === "" ? "Select a module above to start an edit." :
       editing || repair ? "Describe the change and what to keep." : "Describe what it should show, how it should work, and anything to avoid.";
     $("buildPrompt").value = d.text;
     $("buildLayout").value = d.layout;
     $("buildExamples").hidden = $("buildLayout").hidden = editing || Boolean(repair);
     controls(v);
+    recoveryStatus(v);
   }
 
   async function options(v) {
@@ -294,6 +475,7 @@
   function controls(v) {
     const { target, busy, repair } = v.model;
     const d = draft(v);
+    const changed = v.composedDraft && v.composedDraft !== d;
     const local = v.node === "local";
     const legacy = local && state.info?.config?.agent;
     const agent = v.options?.agent || legacy?.preset;
@@ -307,8 +489,16 @@
     if (hasDrafts()) global.addEventListener("beforeunload", guardDrafts);
     else global.removeEventListener("beforeunload", guardDrafts);
     $("draftWarning").hidden = !d.text;
+    recoveryStatus(v);
+    $("buildPrompt").disabled = v.model.loading || target === "" || changed;
+    if (changed) $("buildRecovery").textContent = "This installation changed. Copy the retained draft or choose a target again.";
     $("buildReview").checked = d.review;
-    $("buildReview").disabled = target === "" || !!repair?.progress?.review || !v.ready;
+    $("buildReview").disabled = v.model.loading || target === "" || !!repair?.progress?.review || !v.ready;
+    $("buildLayout").disabled = v.model.loading;
+    for (const id of ["buildNew", "buildEdit", "buildChange", "discardBuildDraft", "discardBuildCopies"]) {
+      $(id).disabled = v.model.loading;
+    }
+    $("findSavedBuildDrafts").disabled = v.model.loading || busy || !v.model.checkpoint;
     $("buildFollowLabel").hidden = v.options?.viewer === false;
     const policy = d.review ? "Review the proposed files before installing." : target === null
       ? "Valid modules install automatically." : "Valid edits replace installed code only if the original is unchanged.";
@@ -316,7 +506,7 @@
       : `${policy} Sensitive permissions require approval.${v.ready && !v.options ? " Update the hub and target for source review, or uncheck review to allow automatic installation." : ""}`;
     const button = $("startBuild");
     button.textContent = busy ? "Starting…" : repair ? "Start fix" : target === null ? "Start build" : "Start edit";
-    button.disabled = !v.ready || busy || missing || unavailable || !d.text.trim() || (!v.options && (d.review || repair))
+    button.disabled = changed || v.model.loading || !v.ready || busy || missing || unavailable || !d.text.trim() || (!v.options && (d.review || repair))
       || (target !== null && !state.modules.some(m => m.id === target));
   }
 
@@ -324,14 +514,19 @@
     const d = draft(v);
     const { target, repair } = v.model;
     const prompt = d.text.trim() + (d.layout ? `\n\nRequested layout: ${d.layout}.` : "");
-    if (!v.ready || (!v.options && (d.review || repair))) return;
+    if (v.composedDraft !== d || v.model.loading || v.model.busy || !v.ready || (!v.options && (d.review || repair))) return;
     const request = { prompt, moduleId: target, review: d.review, repair, automaticOnly: !v.options };
     const original = { ...d };
+    const pending = { text: d.text, layout: d.layout, review: d.review };
+    d.pending.push(pending);
     v.model.busy = true;
     controls(v);
     $("buildFeedback").textContent = "Preparing workshop…";
     try {
+      await save(v.model);
+      if (v.model.retired) return;
       const job = await (await v.workshop).start(request);
+      d.pending = d.pending.filter(item => item !== pending);
       if (d.text === original.text && d.layout === original.layout && d.review === original.review) {
         Object.assign(d, { text: "", layout: "", review: true });
       }
@@ -364,6 +559,7 @@
       }
     } finally {
       v.model.busy = false;
+      void save(v.model);
       if (current(view) && view.model === v.model) controls(view);
     }
   }
@@ -447,6 +643,7 @@
   function selectJob(v, id) {
     if (v.model.selected !== id) v.viewer?.abort();
     v.model.selected = id;
+    void save(v.model);
     if (id !== v.pendingOpen) v.pendingOpen = null;
     renderJobs(v);
   }
@@ -485,6 +682,7 @@
       if (!valid()) return;
       if (force || jobs.some(j => installed(j) && !v.jobs.some(old => old.id === j.id && installed(old)))) v.inventoryDirty = true;
       v.jobs = state.jobs = jobs;
+      v.jobsLoaded = true;
       state.jobsUpdatedAt = new Date();
       $("jobsNotice").textContent = "";
       if (v.inventoryDirty && shell.reloadModules) {
@@ -797,5 +995,5 @@
     extra.scrollIntoView({ block: "nearest" });
   }
 
-  global.OrqellaBuild = { install, renderBuild, edit, unmount, focusJob, returning, updateReturnLink, hasDrafts, endSession };
+  global.OrqellaBuild = { install, renderBuild, edit, unmount, focusJob, returning, updateReturnLink, hasDrafts, endSession, clearSaved };
 })(typeof window !== "undefined" ? window : globalThis);

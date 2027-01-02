@@ -1,14 +1,17 @@
 {
-  "version": "0.1.11",
-  "archive_sha256": "3f016cd86645e1bbba3574a15779f88f12853ae1b855f8db8565fa9707f585d1",
+  "version": "0.1.13",
+  "archive_sha256": "b43b00de64b8f79805f2075a36b866efabae8b8363ce3b2bb82ded06df8d7c54",
   "files": {
-    "js/admin.js": "00f3e6d3f3df4f364ca02df8cb03ef6dfd4583c0a786c7bfc365cae0796fddfc",
-    "js/workspace.js": "f876da936e878bf30a24392477c162700bf3dec9afd2bf592e829100a5ee1ce8",
-    "js/kit.js": "a7761aec99b71dfc9894b182acccbf8dced535a56d2b1fb9db6b69b0dd97f0f6",
-    "js/surfaces.js": "924e42a407d5af901f9f6b011a831ad613dadb959e6ca87c0ade4fd7bc50e694",
-    "js/apps.js": "6d19527d9fcdb13036316c0630048a627443b63091390615cd6cebf0f163a275",
-    "js/recording.js": "5e2732f6bf5997b164ed2bb7f879bf5bdd32fe1acd97d4c41f4c18bebb6deaca",
+    "js/kit.js": "de98a4271fe763563a3eda1962e0fda7bd18fc815f6101e3ecae04acde98858d",
+    "js/surfaces.js": "0e22395dd2d11465f1ce87934e5c0f9d1c9a3627246d72be740d8b50ccc90499",
     "js/origins.js": "3b9cb4a3fa05e98a456d02ae599c6a6ee87f839ef6f134436524543fc9e8e494",
-    "js/broker.js": "55848406c363c34aeee5d958326ea3028052b058e9ca5843410b17c06c922acd"
+    "js/broker.js": "8792c12620b2f35e823be3ed1734ea42407e821eb46040392da86f791ffeb4c9",
+    "js/recording.js": "5e2732f6bf5997b164ed2bb7f879bf5bdd32fe1acd97d4c41f4c18bebb6deaca",
+    "js/apps.js": "fdf5f567625d0af9dd7d5e083adfd0bfba799d64e80b4ee60d9c634ab0b6952f",
+    "js/workspace.js": "f876da936e878bf30a24392477c162700bf3dec9afd2bf592e829100a5ee1ce8",
+    "js/admin.js": "00f3e6d3f3df4f364ca02df8cb03ef6dfd4583c0a786c7bfc365cae0796fddfc",
+    "js/destinations.js": "a850703f59e2f9970ac87e389a53cfa87de50192896278ac9dcd002cf8558682",
+    "js/checkpoints.js": "070342e2a3e6b5fa87abf42fbbfbcabc2ca79b9bafa69873c468297fb6d34aef",
+    "js/recovery-store.js": "344dd2c63d4f3e06a3c1d6e37261a5a3c4f21d71cdde20cc9235e311716ae663"
   }
 }

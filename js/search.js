@@ -187,6 +187,27 @@
       return wrap;
     }
 
+    function browseAppsRow() {
+      const wrap = document.createElement("div");
+      wrap.className = "row";
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "pick-dir-row";
+      const title = document.createElement("b");
+      title.textContent = "Browse apps";
+      const meta = document.createElement("div");
+      meta.className = "small muted";
+      meta.textContent = "Find, install and review apps on your computers";
+      button.append(title, meta);
+      button.onclick = () => {
+        dialog.close();
+        if (typeof shell.browseApps === "function") shell.browseApps();
+        else shell.selectView("catalog");
+      };
+      wrap.append(button);
+      return wrap;
+    }
+
     function render() {
       if (!dialog.open) return;
       const words = input.value.toLowerCase().trim().split(/\s+/);
@@ -196,20 +217,24 @@
           item.online ? "online" : "offline"].join(" ").toLowerCase();
         return words.every((word) => text.includes(word));
       });
+      const browseTerms = "browse apps catalog install app add";
+      const browseMatch = !historyOnly && words.every((word) => browseTerms.includes(word));
       const used = (item) => recent.get(key(item)) || 0;
       matches.sort((a, b) => used(b) - used(a) || b.online - a.online ||
         (b.node === state.node) - (a.node === state.node) || a.name.localeCompare(b.name));
       const active = document.activeElement;
       const selected = active.closest("[data-destination]")?.dataset.destination;
       results.replaceChildren(...matches.map((item) => row(item, used(item))));
+      if (browseMatch) results.append(browseAppsRow());
       if (selected) {
         const target = [...results.children].find((el) => el.dataset.destination === selected);
         const selector = active.matches(".icon-button") ? ".icon-button" : ".pick-dir-row";
         (target?.querySelector(selector) || input).focus({ preventScroll: true });
       }
+      const total = matches.length + (browseMatch ? 1 : 0);
       clear.hidden = !recent.size;
       status.textContent = [
-        matches.length ? `${matches.length} result${matches.length === 1 ? "" : "s"}` : !pending && "No matches",
+        total ? `${total} result${total === 1 ? "" : "s"}` : !pending && "No matches",
         recent.size && matches.some(used) ? "Recent first" : "",
         pending && "Searching…", failures && "Some results unavailable",
       ].filter(Boolean).join(" · ");

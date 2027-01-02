@@ -747,12 +747,17 @@
     setStatus(wake ? `Waking ${node.name}…` : `Opening ${module.name}…`);
     try {
       if (!module.has_page && module.has_overview) return await openCard(node.id, module.id);
-      await openModuleOnNode({
+      const result = await openModuleOnNode({
         module: module.id,
         node: node.id,
         path: "/",
         wake,
-      });
+      }, undefined, { rememberedLaunch: true });
+      if (result?.native && result.rememberedState === "focused") {
+        setStatus(`Focused ${module.name} app window.`, false, 3000);
+      } else if (result?.native && result.rememberedState === "opened") {
+        setStatus(`Opened ${module.name} in a new window.`, false, 3000);
+      }
     } catch (error) {
       if (sheet.opening === attempt) setStatus(`Could not open ${module.name}: ${errorText(error)}`, true);
     } finally {
@@ -888,7 +893,7 @@
   function mount() {
     const core = $("coreView");
     core.classList.add("is-ecosystem");
-    core.innerHTML = markup;
+    $("corePage").innerHTML = markup;
     core.scrollTop = 0;
     const els = {
       root: document.getElementById("ecosystem"),

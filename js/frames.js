@@ -135,8 +135,10 @@
         if (resuming) {
           binding.pauseNotice.remove();
           binding.pauseNotice = null;
-          state.framePorts.get(key)?.resume();
-          state.moduleBrokers.get(key)?.resume();
+          if (!binding.hidden) {
+            state.framePorts.get(key)?.resume();
+            state.moduleBrokers.get(key)?.resume();
+          }
         }
         const previous = binding.current;
         binding.current = next;
@@ -146,7 +148,7 @@
         global.OrqellaSettings?.refreshAccess?.(next);
         state.moduleBrokers.get(key)?.updateSocketToken(next.ws_token);
         sendContextTo(frame, id, surface);
-        if (resuming) frame.contentWindow?.postMessage({ type: "orqella:ping", nonce }, frameTargetOrigin(frame, surface, id));
+        if (resuming && !binding.hidden) frame.contentWindow?.postMessage({ type: "orqella:ping", nonce }, frameTargetOrigin(frame, surface, id));
       },
       unavailable(withdrawal) {
         if (!active()) return;
@@ -197,6 +199,30 @@
     const frames = state.settingsFrames;
     for (const id of frames.keys()) releaseFrame(surface, id);
     frames.clear();
+  }
+
+  function updateSettingsVisibility() {
+    for (const [id, frame] of state.settingsFrames) {
+      const key = frameKey("settings", id);
+      const binding = bindings.get(key);
+      if (!binding) continue;
+      const hidden = state.view !== "settings" || !!frame.closest("#settingsView")?.hidden ||
+        !!frame.closest("[data-settings-page]")?.hidden ||
+        !!frame.closest("[data-app-settings]")?.hidden;
+      if (!!binding.hidden === hidden) continue;
+      binding.hidden = hidden;
+      if (hidden) {
+        state.releasePicker?.("settings", id);
+        state.framePorts.get(key)?.pause();
+        state.moduleBrokers.get(key)?.pause();
+      } else if (!binding.pauseNotice && binding.current) {
+        state.framePorts.get(key)?.resume();
+        state.moduleBrokers.get(key)?.resume();
+        sendSettingsContext(id);
+        frame.contentWindow?.postMessage({ type: "orqella:ping", nonce: frame.dataset.frameNonce },
+          frameTargetOrigin(frame, "settings", id));
+      }
+    }
   }
 
   function frameKey(surface, id) {
@@ -321,7 +347,7 @@
   function sendContextTo(frame, id, surface) {
     if (!frame?.contentWindow || !state.readyFrames.has(frameKey(surface, id))) return;
     const key = frameKey(surface, id);
-    if (bindings.get(key)?.pauseNotice) return;
+    if (bindings.get(key)?.pauseNotice || bindings.get(key)?.hidden) return;
     const context = moduleContext(id, surface);
     if (!context) return releaseFrame(surface, id);
     const nonce = frame.dataset.frameNonce || "";
@@ -375,7 +401,8 @@
 
   function handleModuleTransport(target, message, port) {
     const { id, surface, frame, nonce } = target;
-    if (bindings.get(frameKey(surface, id))?.pauseNotice) return port?.close();
+    const binding = bindings.get(frameKey(surface, id));
+    if (binding?.pauseNotice || binding?.hidden) return port?.close();
     const module = frameModule(surface, id);
     const policy = frameOrigins.get(nonce);
     const origin = policy?.originFor(module);
@@ -551,6 +578,7 @@
   }
 
   global.OrqellaFrames = {
+    updateSettingsVisibility,
     install,
     frameKey,
     frameModule,

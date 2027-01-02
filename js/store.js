@@ -14,6 +14,10 @@
   const DRAFT_KEY = "orqella.dashboards.pending.v2";
   const LAYOUT_PENDING_KEY = "orqella.layout.pending.v1";
   const VIEW_KEY = "orqella.view.v1";
+  const STARTUP_KEY = "orqella.startup.v1";
+  const settingsPages = new Set(["index", "general", "appearance", "computers", "access",
+    "agents", "dashboards", "modules", "updates", "interfaces", "fleet", "backups", "advanced", "about"]);
+  const identifier = value => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$/.test(value);
 
   // Only migrate stock data whose previous owner is known. Never assign
   // unowned offline writes to the first machine using a shared origin.
@@ -190,6 +194,36 @@
       const stored = JSON.parse(storage().getItem(VIEW_KEY) || "null");
       if (!stored || typeof stored.view !== "string") return fallback;
       const view = stored.view;
+      if (view === "settings" && stored.settings) {
+        const saved = stored.settings;
+        const validTarget = identifier(saved.hub) && saved.hub !== "local" &&
+          identifier(saved.node) && identifier(saved.machine) && saved.machine !== "local" &&
+          !(saved.node === "local" && saved.machine !== saved.hub);
+        if (saved.page === "catalog") {
+          if (!validTarget) return fallback;
+          return { ...fallback, catalogResume: {
+            app: "apps", hub: saved.hub, node: saved.node, machine: saved.machine,
+          } };
+        }
+        if (!settingsPages.has(saved.page) || !validTarget ||
+            (saved.app != null && !identifier(saved.app))) return fallback;
+        // Restore through the ordinary checked settings route after fresh
+        // inventory. Do not mount a remembered target's controls beforehand.
+        return { ...fallback, settingsResume: {
+          page: saved.page, hub: saved.hub, node: saved.node, machine: saved.machine,
+          ...(saved.app && { app: saved.app }),
+        } };
+      }
+      if (view === "catalog" && stored.catalog) {
+        const saved = stored.catalog;
+        if (saved.app !== "apps" || !identifier(saved.hub) || saved.hub === "local" ||
+            !identifier(saved.node) || !identifier(saved.machine) || saved.machine === "local" ||
+            (saved.node === "local" && saved.machine !== saved.hub)) return fallback;
+        // Restore through the validated browse route after fresh inventory.
+        return { ...fallback, catalogResume: {
+          app: "apps", hub: saved.hub, node: saved.node, machine: saved.machine,
+        } };
+      }
       if ((view === "app-return" || view === "module-return") && typeof stored.launcher?.node === "string" &&
           typeof stored.launcher?.id === "string") {
         return { ...fallback, node: stored.launcher.node, view,
@@ -216,9 +250,53 @@
     }
   }
 
+  function loadStartupMode() {
+    try { return storage()?.getItem(STARTUP_KEY) === "home" ? "home" : "resume"; }
+    catch { return "resume"; }
+  }
+
+  function saveStartupMode(mode) {
+    if (!["resume", "home"].includes(mode)) return false;
+    const target = storage();
+    if (!target) return false;
+    let previous;
+    try {
+      previous = target.getItem(STARTUP_KEY);
+      if (target.setItem(STARTUP_KEY, mode) === true) return true;
+    } catch { /* Restore even a tab-only overlay after an unsuccessful save. */ }
+    if (previous !== undefined) try {
+      if (previous === null) target.removeItem(STARTUP_KEY);
+      else target.setItem(STARTUP_KEY, previous);
+    } catch {}
+    return false;
+  }
+
   function saveViewState(state) {
     try {
       let { view, node } = state;
+      if (view === "catalog") {
+        const hub = state.info?.config?.machine_id;
+        const target = state.nodes?.find(item => item.id === node);
+        const machine = node === "local" ? hub : target?.machine_id || target?.id;
+        if (identifier(hub) && hub !== "local" && identifier(node) && identifier(machine) &&
+            machine !== "local" && !(node === "local" && machine !== hub)) {
+          storage().setItem(VIEW_KEY, JSON.stringify({ view, catalog: { app: "apps", hub, node, machine } }));
+          return;
+        }
+      }
+      if (view === "settings") {
+        const hub = state.info?.config?.machine_id;
+        const target = state.nodes?.find(item => item.id === node);
+        const machine = node === "local" ? hub : target?.machine_id || target?.id;
+        if (identifier(hub) && hub !== "local" && identifier(node) && identifier(machine) &&
+            machine !== "local" && settingsPages.has(state.settingsTab)) {
+          storage().setItem(VIEW_KEY, JSON.stringify({ view, settings: {
+            page: state.settingsTab, hub, node, machine,
+            ...(state.settingsTab === "modules" && identifier(state.settingsModule) && { app: state.settingsModule }),
+          } }));
+          return;
+        }
+      }
       let launcher;
       if (view.startsWith("module:")) {
         if (state.app || (state.modulePath && state.modulePath !== "/")) {
@@ -404,6 +482,8 @@
     dashboardIdFromView,
     loadViewState,
     saveViewState,
+    loadStartupMode,
+    saveStartupMode,
     newDashboardId,
     loadDashboards,
     saveDashboards,

@@ -96,9 +96,190 @@
     railCollapsed: false,
   };
 
+  let settingsRoutingReady = false;
+  let restoringSettingsRoute = false;
+  let settingsRouteGeneration = 0;
+  const settingsRouteKeys = ["settings", "settingsHub", "settingsNode", "settingsMachine", "settingsApp"];
+  const browseRouteKeys = ["browse", "browseHub", "browseNode", "browseMachine"];
+  const shellRouteKeys = [...settingsRouteKeys, ...browseRouteKeys];
+
+  function machineIdentity(nodeId = state.node) {
+    if (nodeId === "local") return state.info?.config?.machine_id;
+    const target = state.nodes.find(node => node.id === nodeId);
+    return target?.machine_id || target?.id;
+  }
+
+  function routedUrl(previous = new URL(location.href)) {
+    const url = new URL(previous.href);
+    for (const key of shellRouteKeys) url.searchParams.delete(key);
+    if (state.view === "settings") {
+      url.searchParams.set("settings", state.settingsTab);
+      url.searchParams.set("settingsHub", state.info.config.machine_id);
+      url.searchParams.set("settingsNode", state.node);
+      const machine = machineIdentity();
+      if (machine) url.searchParams.set("settingsMachine", machine);
+      if (state.settingsTab === "modules" && state.settingsModule) url.searchParams.set("settingsApp", state.settingsModule);
+    } else if (state.view === "catalog") {
+      url.searchParams.set("browse", "apps");
+      url.searchParams.set("browseHub", state.info.config.machine_id);
+      url.searchParams.set("browseNode", state.node);
+      const machine = machineIdentity();
+      if (machine) url.searchParams.set("browseMachine", machine);
+    }
+    return url;
+  }
+
   function saveViewState() {
     Store.saveViewState(state);
+    syncSettingsRoute();
   }
+
+  function syncSettingsRoute(replace = false) {
+    if (!settingsRoutingReady || restoringSettingsRoute || state.app ||
+        state.view === "settings-unavailable" || state.view === "browse-unavailable") return;
+    const current = new URL(location.href);
+    const active = state.view === "settings" || state.view === "catalog";
+    if (!active && !shellRouteKeys.some(key => current.searchParams.has(key))) return;
+    const url = active ? routedUrl(current) : (() => {
+      for (const key of shellRouteKeys) current.searchParams.delete(key);
+      return current;
+    })();
+    const entry = { ...history.state, orqellaSettingsRoute: true };
+    if (replace || url.href === location.href) history.replaceState(entry, "", url);
+    else history.pushState(entry, "", url);
+  }
+
+  function routeInventoryError(kind) {
+    return Object.assign(new Error(kind === "catalog"
+      ? "Could not refresh computers for this Browse apps link. Check your connection, then try again."
+      : "Could not refresh computers for this settings link. Check your connection, then try again."),
+    { retryable: true });
+  }
+
+  function retrySettingsRoute() {
+    const url = new URL(location.href);
+    if (url.searchParams.has("settings") || url.searchParams.has("browse")) {
+      void restoreSettingsRoute(url);
+    } else {
+      selectView("home");
+    }
+  }
+
+  async function restoreSettingsRoute(url) {
+    const generation = ++settingsRouteGeneration;
+    // A new navigation owns the target switch; older in-flight switches must
+    // not land after this route resolves or changes its machine.
+    cancelSwitch();
+    const settingsRequested = url.searchParams.get("settings");
+    const browseRequested = url.searchParams.get("browse");
+    const legacyCatalog = settingsRequested === "catalog";
+    const browseRoute = browseRequested !== null;
+    const kind = browseRoute || legacyCatalog ? "catalog" : "settings";
+    const requested = kind === "catalog" ? "apps" : settingsRequested;
+    const current = () => window.__orqellaSessionReady && location.href === url.href &&
+      generation === settingsRouteGeneration;
+    try {
+      await loadSettings();
+      if (!current()) return;
+      if (settingsRoutingReady) {
+        let freshNodes;
+        try {
+          freshNodes = await window.OrqellaApi.nodes();
+        } catch {
+          if (!current()) return;
+          throw routeInventoryError(kind);
+        }
+        if (!current()) return;
+        state.nodes = freshNodes;
+        renderNodeSelect();
+      }
+      if (kind === "catalog" && browseRoute && browseRequested !== "apps") {
+        throw new Error("This Browse apps link is not available.");
+      }
+      const prefix = kind === "catalog" && browseRoute ? "browse" : "settings";
+      const hub = url.searchParams.get(`${prefix}Hub`);
+      const node = url.searchParams.get(`${prefix}Node`) || state.node;
+      const machine = url.searchParams.get(`${prefix}Machine`);
+      if (hub && hub !== state.info.config.machine_id) {
+        throw new Error(kind === "catalog"
+          ? "This Browse apps link belongs to another hub."
+          : "This settings link belongs to another hub.");
+      }
+      const target = state.nodes.find(item => item.id === node);
+      const identity = machineIdentity(node);
+      if (!target || target.access_denied || (machine && machine !== identity)) {
+        throw new Error(kind === "catalog"
+          ? "The computer in this Browse apps link is unavailable or its identity has changed."
+          : "The computer in this settings link is unavailable or its identity has changed.");
+      }
+      if (node !== state.node) {
+        const switched = await switchNode(node);
+        if (!current()) return;
+        if (!switched) {
+          throw new Error(kind === "catalog"
+            ? "This computer is offline. Reconnect before opening Browse apps."
+            : "This computer is offline. Reconnect before opening its settings.");
+        }
+      }
+      if (!current()) return;
+      let app = null;
+      if (kind === "settings") {
+        app = url.searchParams.get("settingsApp");
+        if (app && !state.modules.some(item => item.id === app)) {
+          throw new Error("This app is no longer installed on the selected computer.");
+        }
+      }
+      restoringSettingsRoute = true;
+      if (kind === "catalog") {
+        state.browseRouteError = "";
+        state.browseRouteRetry = false;
+        selectView("catalog");
+        const canonical = routedUrl(new URL(location.href));
+        history.replaceState({ ...history.state, orqellaSettingsRoute: true }, "", canonical);
+        Settings.focusCatalogPage();
+      } else {
+        state.settingsRouteError = "";
+        state.settingsRouteRetry = false;
+        if (app) state.settingsModule = app;
+        selectView("settings", Settings.pageForTask(requested));
+        Settings.focusPage(requested);
+      }
+    } catch (error) {
+      if (!current()) return;
+      if (error.code === "settings_draft") {
+        syncSettingsRoute(true);
+        return;
+      }
+      restoringSettingsRoute = true;
+      if (kind === "catalog") {
+        state.browseRouteError = error.message;
+        state.browseRouteRetry = error.retryable === true;
+        selectView("browse-unavailable");
+      } else {
+        state.settingsRouteError = error.message;
+        state.settingsRouteRetry = error.retryable === true;
+        selectView("settings-unavailable");
+      }
+    } finally {
+      restoringSettingsRoute = false;
+    }
+  }
+
+  window.addEventListener("popstate", () => {
+    // The app controller owns its opaque history marker and private return.
+    if (!settingsRoutingReady || state.app || history.state?.orqellaApp) return;
+    rememberedNavigationChanged();
+    const url = new URL(location.href);
+    if (url.searchParams.has("settings") || url.searchParams.has("browse")) {
+      void restoreSettingsRoute(url);
+    } else if (history.state?.orqellaSettingsRoute || state.view === "settings" ||
+        state.view === "settings-unavailable" || state.view === "catalog" || state.view === "browse-unavailable") {
+      settingsRouteGeneration++;
+      restoringSettingsRoute = true;
+      selectView("home");
+      restoringSettingsRoute = false;
+    }
+  });
 
   function saveDashboards() {
     Store.saveDashboards(state);
@@ -163,7 +344,10 @@
 
   function nativeDisconnect() {
     const adapter = window.OrqellaClient;
-    return adapter?.disconnect ? () => adapter.disconnect() : null;
+    return adapter?.disconnect ? async () => {
+      await window.OrqellaBuild?.clearSaved?.();
+      return adapter.disconnect();
+    } : null;
   }
 
   // Native shells that opt in expose a `keepScreenOn` getter and a
@@ -195,6 +379,11 @@
       get: () => native.backgroundKeepAlive === true,
       set: (enabled) => native.setBackgroundKeepAlive(enabled === true),
     };
+  }
+
+  function rememberedNavigationChanged() {
+    window.OrqellaRemembered?.abortReads?.("navigation");
+    window.dispatchEvent(new Event("orqella:navigation"));
   }
 
   let fullscreen;
@@ -299,12 +488,13 @@
     nativeDisconnect, nativeKeepScreenOn, nativeBackgroundKeepAlive,
     moduleKey, pageVisible, openPermissions, openCard: locateCard,
     moduleFrameSrc, moduleFrameSandbox, moduleUsable,
+    sameModuleDocument: (previous, next) => surfaceHost.sameModuleDocument(previous, next),
   };
 
   function loadSettings() {
     return loadingSettings ??= Promise.all([
       import("./js/settings.js"), import("./js/fleet.js"),
-      import("./js/recipes.js"), import("./js/history.js"),
+      import("./js/recipes.js"), import("./js/history.js"), import("./js/approvals.js"),
     ]).then(() => {
       window.OrqellaSettings.install(settingsContext);
       Settings = window.OrqellaSettings;
@@ -392,11 +582,31 @@
       const url = new URL(location.href);
       const requestedModule = url.searchParams.get("module");
       const requestedCard = url.searchParams.get("card");
-      const task = url.searchParams.get("settings");
-      if (task) {
-        url.searchParams.delete("settings");
+      const explicitRoute = url.searchParams.has("settings") || url.searchParams.has("browse");
+      const resume = state.settingsResume;
+      const catalogResume = state.catalogResume;
+      delete state.settingsResume;
+      delete state.catalogResume;
+      if (resume && !requestedModule && !requestedCard && !explicitRoute) {
+        url.searchParams.set("settings", resume.page);
+        url.searchParams.set("settingsHub", resume.hub);
+        url.searchParams.set("settingsNode", resume.node);
+        url.searchParams.set("settingsMachine", resume.machine);
+        if (resume.app) url.searchParams.set("settingsApp", resume.app);
         history.replaceState(null, "", url);
+        Object.assign(state, { node: "local", view: "home", module: null, modulePath: "" });
       }
+      if (catalogResume && !requestedModule && !requestedCard && !explicitRoute) {
+        url.searchParams.set("browse", "apps");
+        url.searchParams.set("browseHub", catalogResume.hub);
+        url.searchParams.set("browseNode", catalogResume.node);
+        url.searchParams.set("browseMachine", catalogResume.machine);
+        history.replaceState(null, "", url);
+        Object.assign(state, { node: "local", view: "home", module: null, modulePath: "" });
+      }
+      const task = url.searchParams.get("settings");
+      const browse = url.searchParams.get("browse");
+      const routeRequested = url.searchParams.has("settings") || url.searchParams.has("browse");
       if (requestedModule || requestedCard) {
         url.searchParams.delete("module");
         url.searchParams.delete("card");
@@ -408,7 +618,10 @@
         applyInventory(inventory, inventoryGeneration, true),
       ]);
       if (!window.__orqellaSessionReady) return;
-      window.OrqellaSearch.init({ state, toast, machineLabel, openModule: openModuleOnNode, openCard: locateCard, selectView,
+      window.OrqellaSearch.init({ state, toast, machineLabel,
+        openModule: (params, signal) => openModuleOnNode(params, signal, { rememberedLaunch: true }),
+        openCard: locateCard, selectView,
+        browseApps: () => browseApps(),
         selectNode: id => {
           const target = state.nodes.find(node => node.id === id);
           return target?.online === false ? wakeAndSelect(target) : switchNode(id);
@@ -420,11 +633,8 @@
       }
       // Show navigation only once it can be bound in this same task.
       revealShell();
-      if (task && !requestedModule && !requestedCard && !state.peerEnded) {
-        await loadSettings();
-        if (!window.__orqellaSessionReady) return;
-        selectView("settings");
-        Settings.openTask(task);
+      if (routeRequested && !requestedModule && !requestedCard && !state.peerEnded) {
+        await restoreSettingsRoute(url);
       } else if (requestedCard && !requestedModule) {
         showCard(requestedCard);
       } else if (!requestedModule || !selectModule(requestedModule)) {
@@ -439,6 +649,8 @@
       document.addEventListener("visibilitychange", () => {
         if (!document.hidden) void loadSharedDashboards();
       });
+      settingsRoutingReady = true;
+      syncSettingsRoute(true);
       window.dispatchEvent(new Event("orqella:shell-ready"));
       watchDashboard(state.info, pendingSaves);
       if (state.info.platform?.features?.includes("shell.focus")) void discoverFocus();
@@ -535,6 +747,7 @@
   }
 
   async function refresh() {
+    rememberedNavigationChanged();
     const generation = ++inventoryGeneration;
     if (!await applyInventory(await readInventory(), generation)) return;
     const coreView = $("coreView");
@@ -550,6 +763,7 @@
 
   function peerEnded(id, reason) {
     if (id === "local" || state.node !== id || !window.__orqellaSessionReady) return;
+    rememberedNavigationChanged();
     inventoryGeneration++;
     if (permissionSheet?.target === id) closePermissions();
     if (state.wake) void finishWake(false, "Machine access ended.");
@@ -583,10 +797,25 @@
       const reason = targetWithdrawal(nodes, state.node);
       if (reason) {
         peerEnded(state.node, reason);
-      } else if (state.view === "home" && !state.app) {
-        Ecosystem.nodesChanged(previous);
+      } else {
+        const purged = Settings?.reconcileOwner?.();
+        if (purged && (state.view === "settings" || state.view === "catalog")) {
+          if (state.view === "settings") {
+            state.settingsRouteError = "The computer in this settings link is unavailable or its identity has changed.";
+            state.settingsRouteRetry = false;
+            selectView("settings-unavailable");
+          } else {
+            state.browseRouteError = "The computer in this Browse apps link is unavailable or its identity has changed.";
+            state.browseRouteRetry = false;
+            selectView("browse-unavailable");
+          }
+          return;
+        }
+        if (state.view === "home" && !state.app) {
+          Ecosystem.nodesChanged(previous);
+        }
+        if (!state.app && dashboardIdFromView(state.view)) Dashboard.nodesChanged(previous);
       }
-      if (!state.app && dashboardIdFromView(state.view)) Dashboard.nodesChanged(previous);
     } catch {
       // A transient failure is not evidence the selected machine went offline.
     } finally {
@@ -736,12 +965,17 @@
   }
 
   function releaseInactiveViews() {
-    const core = $("coreView");
+    const core = $("corePage");
+    const settingsActive = !state.app && state.view === "settings";
+    const catalogActive = !state.app && state.view === "catalog";
+    $("settingsView").hidden = !settingsActive;
+    $("catalogView").hidden = !catalogActive;
+    core.hidden = !state.app && (state.view === "settings" || state.view === "catalog");
     if (state.app || state.view !== "home") Ecosystem.unmount();
     if (state.app || !dashboardIdFromView(state.view)) Dashboard.unmount();
-    if (state.app || state.view !== "settings") Settings?.unmount();
+    Settings?.reconcileOwner();
     if (state.app || state.view !== "build") Build.unmount();
-    // CSS hiding keeps cards and settings iframes polling in the background.
+    // Cards are retired; retained settings/catalog documents explicitly pause access.
     if ((state.app || state.view.startsWith("module:")) && core.firstChild) core.replaceChildren();
   }
 
@@ -777,7 +1011,7 @@
         unloadModuleFrame();
         $("moduleHost").hidden = true;
         $("coreView").hidden = false;
-        $("coreView").innerHTML = `<div class="empty"><h2>Module origin unavailable</h2><p>This client requires an isolated module origin. Enable module origins and reload.</p></div>`;
+        $("corePage").innerHTML = `<div class="empty"><h2>Module origin unavailable</h2><p>This client requires an isolated module origin. Enable module origins and reload.</p></div>`;
         return;
       }
       if (module && module.has_page) {
@@ -915,7 +1149,7 @@
     const board = state.dashboards.find(d => dashboardView(d.id) === state.view);
     const node = state.app?.node || (page ? tabNode || state.node : board || state.view === "home" ? "local" : state.node);
     const task = state.app?.title || page?.name || board?.name ||
-      ({ home: "Home", settings: "Hub settings", build: "Build" })[state.view] || "Orqella";
+      ({ home: "Home", settings: "Hub settings", catalog: "Browse apps", build: "Build" })[state.view] || "Orqella";
     document.title = `${task} · ${machineLabel(node)}${node === "local" ? "" : ` via ${machineLabel("local")}`}`;
   }
 
@@ -1007,7 +1241,9 @@
     button.setAttribute("aria-label", `Switch machine (current: ${machineLabel(selectedId)})`);
   }
 
-  function selectView(view, settingsTab = "general") {
+  function selectView(view, settingsTab) {
+    if (!restoringSettingsRoute) settingsRouteGeneration++;
+    rememberedNavigationChanged();
     cancelSwitch();
     $("cardReturn").hidden = true;
     microphone?.cancelAll();
@@ -1025,7 +1261,8 @@
     state.module = null;
     state.modulePath = "";
     state.overviewEditing = false;
-    if (view === "settings") state.settingsTab = settingsTab;
+    if (view === "settings") state.settingsTab = settingsTab ||
+      (window.matchMedia("(max-width: 680px)").matches ? "index" : "general");
     render();
     saveViewState();
   }
@@ -1147,6 +1384,7 @@
   // arrives. Never render an old module or deliver its RPC on the new machine.
   async function switchNode(nodeId, requiredPage = "", caller, reload = false, expected) {
     caller?.throwIfAborted();
+    rememberedNavigationChanged();
     cancelSwitch();
     if (!reload && state.node === nodeId && !state.modulesError &&
         (!requiredPage || state.modules.some(m => m.id === requiredPage && m.enabled && m.has_page))) return true;
@@ -1162,6 +1400,9 @@
       if (requiredPage && !modules.some(m => m.id === requiredPage && m.enabled && m.has_page &&
           (!expected || surfaceHost.matchesInstance(m, expected)))) {
         throw new Error("This app isn't available on the selected machine.");
+      }
+      if (Settings && !Settings.confirmTargetChange(nodeId)) {
+        throw Object.assign(new Error("Machine switch cancelled. Your Settings drafts are unchanged."), { code: "settings_draft" });
       }
       inventoryGeneration++;
       microphone?.cancelAll();
@@ -1325,7 +1566,7 @@
     return { ok: true, module: moduleId, path };
   }
 
-  async function openModuleOnNode(params, signal = new AbortController().signal) {
+  async function openModuleOnNode(params, signal = new AbortController().signal, { rememberedLaunch = false } = {}) {
     const moduleId = typeof params.module === "string" ? params.module : "";
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/.test(moduleId)) {
       throw new Error("invalid module id");
@@ -1355,6 +1596,13 @@
     if (!module) throw new Error("module is not installed on this machine");
     if (!module.has_page) throw new Error("this module only provides an overview card");
     if (!module.enabled) throw new Error("module is disabled");
+    if (rememberedLaunch && node === "local" && state.node === "local" && !woke && (!path || path === "/") &&
+        !module.remote_node && window.OrqellaRemembered?.localEligible(state)) {
+      const remembered = await window.OrqellaRemembered.openLocalModule({ state, module, signal });
+      if (remembered.handled) {
+        return { ok: true, module: moduleId, node, path, woke, native: true, rememberedState: remembered.state };
+      }
+    }
     if (!selectModule(moduleId, path)) throw new Error("could not open the module page");
     return { ok: true, module: moduleId, node, path, woke };
   }
@@ -1567,21 +1815,28 @@
     }
   });
 
-  function browseApps(query = "") {
-    selectView("settings");
-    if (Settings) Settings.openModuleIndex(query, !!query);
-    else $("loadingSettings").dataset.browse = query;
+  async function browseApps(query = "") {
+    try {
+      await loadSettings();
+      if (!window.__orqellaSessionReady) return;
+      Settings.openModuleIndex(query, !!query);
+    } catch (error) {
+      toast("Could not open Browse apps", error.message, "bad");
+    }
   }
 
   $("coreView").addEventListener("click", (event) => {
     const browse = event.target.closest("[data-browse-apps]");
-    if (browse) browseApps(browse.dataset.browseApps);
+    if (browse) void browseApps(browse.dataset.browseApps || "");
     if (event.target.closest("[data-setup-agent]")) selectView("settings", "agents");
   });
 
   async function applyNodeSelection(nodeId, reload = false) {
+    settingsRouteGeneration++;
     const previousModule = currentModule();
     const preserveBuild = state.view === "build" && !state.app;
+    const preserveCatalog = state.view === "catalog" && !state.app;
+    const settingsTab = state.view === "settings" && !state.app ? state.settingsTab : null;
     const preserveModule = state.view.startsWith("module:") && !state.app && previousModule;
     try {
       if (!await switchNode(nodeId, "", undefined, reload)) return false;
@@ -1598,7 +1853,7 @@
       saveViewState();
       return true;
     }
-    selectView(preserveBuild ? "build" : "home");
+    selectView(settingsTab ? "settings" : preserveCatalog ? "catalog" : preserveBuild ? "build" : "home", settingsTab);
     return true;
   }
 
@@ -1758,9 +2013,29 @@
 
   function renderCore() {
     const view = state.view;
+    if (view === "settings-unavailable") {
+      const retry = state.settingsRouteRetry
+        ? '<button class="button" id="settingsRetry" type="button">Try again</button>' : "";
+      $("corePage").innerHTML = `<div class="empty"><h2>Settings unavailable</h2>
+        <p>${esc(state.settingsRouteError)}</p><div class="row wrap">${retry}<button class="button${retry ? " ghost" : ""}" id="settingsHome" type="button">Open this hub</button></div></div>`;
+      $("settingsRetry")?.addEventListener("click", retrySettingsRoute);
+      $("settingsHome").onclick = () => selectView("home");
+      ($("settingsRetry") || $("settingsHome")).focus();
+      return;
+    }
+    if (view === "browse-unavailable") {
+      const retry = state.browseRouteRetry
+        ? '<button class="button" id="browseRetry" type="button">Try again</button>' : "";
+      $("corePage").innerHTML = `<div class="empty"><h2>Browse apps unavailable</h2>
+        <p>${esc(state.browseRouteError)}</p><div class="row wrap">${retry}<button class="button${retry ? " ghost" : ""}" id="browseHome" type="button">Open this hub</button></div></div>`;
+      $("browseRetry")?.addEventListener("click", retrySettingsRoute);
+      $("browseHome").onclick = () => selectView("home");
+      ($("browseRetry") || $("browseHome")).focus();
+      return;
+    }
     if (view === "peer-ended") {
       const { name, reason } = state.peerEnded;
-      $("coreView").innerHTML = `<div class="empty"><h2>Machine access ended</h2>
+      $("corePage").innerHTML = `<div class="empty"><h2>Machine access ended</h2>
         <p>${esc(name)} ${reason === "denied" ? "denied access" : "was removed from this hub"}. Its views were closed.</p>
         <button class="button" id="peerHome">Open this hub</button></div>`;
       $("peerHome").onclick = () => selectView("home");
@@ -1771,7 +2046,7 @@
       const source = state.returnLauncher;
       const launcher = source?.node === state.node && state.modules.find(entry =>
         entry.id === source.id && entry.enabled && entry.has_page);
-      $("coreView").innerHTML = `<div class="empty"><h2>${view === "module-return"
+      $("corePage").innerHTML = `<div class="empty"><h2>${view === "module-return"
         ? "The private page wasn’t saved" : "Application closed"}</h2>
         ${view === "module-return" ? `<p>${launcher
           ? `You can reopen ${esc(launcher.name)} at its start page.`
@@ -1785,17 +2060,31 @@
       return;
     }
     if (view === "build") return renderBuild();
+    if (view === "catalog") {
+      if (Settings) return Settings.renderSettingsCatalog();
+      const pending = document.createElement("p");
+      pending.id = "loadingCatalog";
+      pending.setAttribute("role", "status");
+      pending.textContent = "Loading Browse apps…";
+      $("catalogView").replaceChildren(pending);
+      loadSettings().then(() => {
+        if (!pending.isConnected || !window.__orqellaSessionReady || state.view !== "catalog" || state.app) return;
+        Settings.renderSettingsCatalog();
+      }, () => {
+        pending.textContent = "Browse apps couldn’t load. Save your work and reload the dashboard.";
+      });
+      return;
+    }
     if (view === "settings") {
       if (Settings) return Settings.renderSettings();
       const pending = document.createElement("p");
       pending.id = "loadingSettings";
       pending.setAttribute("role", "status");
       pending.textContent = "Loading settings…";
-      $("coreView").replaceChildren(pending);
+      $("settingsView").replaceChildren(pending);
       loadSettings().then(() => {
         if (!pending.isConnected || !window.__orqellaSessionReady || state.view !== "settings" || state.app) return;
         Settings.renderSettings();
-        if (pending.dataset.browse !== undefined) Settings.openModuleIndex(pending.dataset.browse, !!pending.dataset.browse);
       }, () => {
         pending.textContent = "Settings couldn’t load. Save your work and reload the dashboard.";
       });
@@ -1923,6 +2212,7 @@
     const blockers = [
       "onboarding",
       "permissionModal",
+      "rememberedModal",
       "wakeModal",
       "pickDirModal",
       "mobileMenu",

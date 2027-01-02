@@ -1,7 +1,7 @@
 {
-  "core": "9571c4cd7b19968eec626b5759d2c21d7be4a782",
+  "core": "3ddcf618b0334cc82856e802153f19db2edb04d0",
   "connect": "b18d28211b7317bcd76e10a6f20bfb4bb6d1b89a",
   "connect_fixture": "9571c4cd7b19968eec626b5759d2c21d7be4a782",
-  "sdk_sha256": "a54dca90bc0d8c89a2a2bc8861eb7b8e25c257511a1d41ed583414b5bd98a0f5",
+  "sdk_sha256": "cc8717f9df6e62821dbfb999f6a21f944c5f460ab5414fd275a4e6e2696f47a0",
   "playwright": "1.64.1"
 }

@@ -83,6 +83,8 @@
         // Take the user to the log control. Only the existing Show log
         // action should request potentially sensitive sidecar output.
         target = document.querySelector("#settingsModulePanel [data-sidecar-log]") || target;
+        const details = target?.closest("details");
+        if (details) details.open = true;
       }
       target?.focus();
       target?.scrollIntoView({ block: "center" });
@@ -107,9 +109,7 @@
       } else if (action.startsWith("update.") || action === "peer.update") {
         main.append(element("small", "", "No manual rollback here."));
         actions.append(button("Update controls", () => {
-          const control = document.querySelector('[data-machine-action="local"]');
-          control?.focus();
-          control?.scrollIntoView({ block: "center" });
+          global.OrqellaSettings.openTask("updates");
         }));
       } else if (installed && !action.startsWith("backup.")) {
         actions.append(button("Module settings", localAction(() => modules(id))));
